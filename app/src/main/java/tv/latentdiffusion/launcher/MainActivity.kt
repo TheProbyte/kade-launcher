@@ -290,7 +290,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun openApp(app: AppEntry, bounds: Rect) {
         store.pushRecent(app.key)
-        val opts = ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out).toBundle()
+        val opts = when (store.openAnim) {
+            3 -> if (bounds.isEmpty) ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, 0)
+                 else ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height())
+            4 -> ActivityOptions.makeCustomAnimation(this, 0, 0)
+            2 -> ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, 0)
+            else -> ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out)
+        }.toBundle()
         repo.launch(app, bounds, opts)
     }
 

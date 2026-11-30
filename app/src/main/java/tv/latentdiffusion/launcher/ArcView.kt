@@ -587,6 +587,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun startReveal(app: AppEntry, color: Int, origin: PointF, now: Long) {
+        if (host.prefs.openAnim >= 2) {
+            // Fade / zoom / instant: no color flood, just hand off to Android right away.
+            buzz(CONFIRM)
+            val size = (56f * d).toInt()
+            host.openApp(app, Rect((origin.x - size / 2).toInt(), (origin.y - size / 2).toInt(), (origin.x + size / 2).toInt(), (origin.y + size / 2).toInt()))
+            return
+        }
         revealing = true
         revealLaunched = false
         revealStart = now
@@ -1215,7 +1222,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fill.color = Retro.withAlpha(revealColor, alpha)
         c.drawCircle(revealX, revealY, lerp(28f * d, maxR, eased), fill)
         val ta = ((t - 0.4f) / 0.6f).coerceIn(0f, 1f) * alpha
-        if (ta > 0f) {
+        if (ta > 0f && host.prefs.openAnim == 0) {
             revealPaint.color = Retro.withAlpha(Retro.BG, ta)
             val shown = TextUtils.ellipsize(app.label, revealPaint, width - 64f * d, TextUtils.TruncateAt.END).toString()
             c.drawText(shown, width / 2f, height / 2f + 8f * d * (1f - ta), revealPaint)

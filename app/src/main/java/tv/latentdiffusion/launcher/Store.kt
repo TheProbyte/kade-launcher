@@ -55,6 +55,11 @@ class Store(ctx: Context) {
         get() = int("anim_speed", 1)
         set(v) = setInt("anim_speed", v)
 
+    /** How apps open: 0 color + name, 1 color, 2 fade, 3 zoom from icon, 4 instant. */
+    var openAnim: Int
+        get() = int("open_anim", 0)
+        set(v) = setInt("open_anim", v)
+
     /** 0 none, 1 film grain, 2 photo (+ grain). */
     var backdrop: Int
         get() = int("backdrop", 0)

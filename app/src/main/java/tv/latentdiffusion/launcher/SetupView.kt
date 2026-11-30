@@ -251,6 +251,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
         section("FEEL")
         choice("Vibration", { arrayOf("Off", "Light", "Strong")[store.haptics.coerceIn(0, 2)] }) { store.haptics = (store.haptics + 1) % 3 }
+        choice("Opening apps", { arrayOf("Color + name", "Color", "Fade", "Zoom from icon", "Instant")[store.openAnim.coerceIn(0, 4)] }) {
+            store.openAnim = (store.openAnim + 1) % 5
+        }
         choice("Animation", { arrayOf("Calm", "Normal", "Snappy")[store.animSpeed.coerceIn(0, 2)] }) { store.animSpeed = (store.animSpeed + 1) % 3 }
 
         section("APPS & UPDATES")
