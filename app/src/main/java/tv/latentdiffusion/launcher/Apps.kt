@@ -27,6 +27,10 @@ class AppEntry(
 ) {
     val letter: String = label.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 
+    /** A one-color logo mask made from the real icon, for apps that don't ship a themed icon. */
+    var autoGlyph: android.graphics.Bitmap? = null
+    var autoGlyphTried = false
+
     /** True when the icon is mostly light, so the duotone flips to keep a dark background. */
     var lightIcon: Boolean? = null
 }
@@ -84,6 +88,100 @@ object Glyph {
         return Retro.blend(base, accent, sel.coerceIn(0f, 1f))
     }
 
+    private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val maskDst = android.graphics.RectF()
+
+    /** The logo of [app] as a one-color shape (made once, then cached). */
+    fun autoGlyph(app: AppEntry): android.graphics.Bitmap? {
+        if (!app.autoGlyphTried) {
+            app.autoGlyphTried = true
+            app.autoGlyph = try { makeGlyph(app.icon) } catch (e: Exception) { null }
+        }
+        return app.autoGlyph
+    }
+
+    /** Draws a mask centered at (cx, cy), scaled so every logo comes out the same size. */
+    fun drawMask(c: Canvas, mask: android.graphics.Bitmap, cx: Float, cy: Float, discR: Float, color: Int) {
+        val target = discR * 1.02f
+        val s = target / maxOf(mask.width, mask.height)
+        val w = mask.width * s
+        val h = mask.height * s
+        maskDst.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+        maskPaint.color = color
+        c.drawBitmap(mask, null, maskDst, maskPaint)
+    }
+
+    private fun makeGlyph(icon: Drawable?): android.graphics.Bitmap? {
+        if (icon == null) return null
+        val n = 144
+        val alpha = IntArray(n * n)
+        var done = false
+        // 1) Adaptive icons: the foreground layer is usually just the logo on transparency.
+        if (icon is AdaptiveIconDrawable) {
+            val fg = icon.foreground?.constantState?.newDrawable()?.mutate()
+            if (fg != null) {
+                val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+                fg.setBounds(-n / 4, -n / 4, n + n / 4, n + n / 4)
+                fg.draw(Canvas(b))
+                val px = IntArray(n * n)
+                b.getPixels(px, 0, n, 0, 0, n, n)
+                var cover = 0
+                for (i in px.indices) { val a = px[i] ushr 24; alpha[i] = a; if (a > 128) cover++ }
+                val frac = cover / (n * n).toFloat()
+                // Logo-on-transparent: use its shape. Mostly solid: it's a picture, try contrast instead.
+                done = frac in 0.02f..0.45f
+                // Light details on a solid foreground (e.g. a white mark on a colored square) need contrast too.
+            }
+        }
+        // 2) Otherwise: whatever stands out from the icon's background color becomes the logo.
+        if (!done) {
+            val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+            val cv = Canvas(b)
+            val old = icon.bounds
+            icon.setBounds(0, 0, n, n)
+            icon.colorFilter = null
+            icon.alpha = 255
+            icon.draw(cv)
+            icon.bounds = old
+            val px = IntArray(n * n)
+            b.getPixels(px, 0, n, 0, 0, n, n)
+            // Background = median color on a ring just inside the edge.
+            val rs = IntArray(48); val gs = IntArray(48); val bs = IntArray(48)
+            for (k in 0 until 48) {
+                val t = k * Math.PI * 2 / 48
+                val x = (n / 2 + Math.cos(t) * n * 0.41).toInt().coerceIn(0, n - 1)
+                val y = (n / 2 + Math.sin(t) * n * 0.41).toInt().coerceIn(0, n - 1)
+                val p = px[y * n + x]
+                rs[k] = (p shr 16) and 255; gs[k] = (p shr 8) and 255; bs[k] = p and 255
+            }
+            rs.sort(); gs.sort(); bs.sort()
+            val br = rs[24]; val bg = gs[24]; val bb = bs[24]
+            val rr = n * 0.45f
+            for (y in 0 until n) for (x in 0 until n) {
+                val i = y * n + x
+                val p = px[i]
+                val dx = x - n / 2f; val dy = y - n / 2f
+                if ((p ushr 24) < 160 || dx * dx + dy * dy > rr * rr) { alpha[i] = 0; continue }
+                val dist = Math.abs(((p shr 16) and 255) - br) + Math.abs(((p shr 8) and 255) - bg) + Math.abs((p and 255) - bb)
+                alpha[i] = ((dist - 60) * 2.2f).toInt().coerceIn(0, 255)
+            }
+        }
+        // Trim to the logo's own bounds so every logo can be drawn at the same size.
+        var minX = n; var minY = n; var maxX = -1; var maxY = -1
+        for (y in 0 until n) for (x in 0 until n) if (alpha[y * n + x] > 60) {
+            if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y
+        }
+        if (maxX < 0) return null
+        val w = maxX - minX + 1
+        val h = maxY - minY + 1
+        if (w < 6 || h < 6) return null
+        val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val op = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) op[y * w + x] = (alpha[(y + minY) * n + (x + minX)] shl 24) or 0xFFFFFF
+        out.setPixels(op, 0, w, 0, 0, w, h)
+        return out.extractAlpha()
+    }
+
     /** Just the first letter, in the display font. */
     fun drawLetter(c: Canvas, app: AppEntry, cx: Float, cy: Float, size: Float, color: Int) {
         letterPaint.typeface = Fonts.display
@@ -124,6 +222,8 @@ object Glyph {
         when {
             s == 3 -> drawLetter(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(light, alpha))
             s == 2 && icon != null -> drawIconRound(c, icon, cx, cy, r, alpha, null)
+            s == 0 && app.mono == null && autoGlyph(app) != null ->
+                drawMask(c, autoGlyph(app)!!, cx, cy, discR, Retro.withAlpha(light, alpha))
             icon != null && (s == 1 || app.mono == null) ->
                 drawIconRound(c, icon, cx, cy, r, alpha, duotoneFilter(app, icon, Retro.CHIP, light))
             else -> draw(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(light, alpha))
@@ -136,6 +236,11 @@ object Glyph {
         val s = styleFor(app)
         when {
             s == 2 && icon != null -> drawIconRound(c, icon, cx, cy, radius, alpha, null)
+            s == 0 && app.mono == null && autoGlyph(app) != null -> {
+                chip.color = Retro.withAlpha(Retro.blend(Retro.CHIP, accent, sel), alpha)
+                c.drawCircle(cx, cy, radius, chip)
+                drawMask(c, autoGlyph(app)!!, cx, cy, radius * 0.92f, Retro.withAlpha(tone(accent, sel), alpha))
+            }
             s != 3 && icon != null && (s == 1 || app.mono == null) -> {
                 drawDuotone(c, app, icon, cx, cy, radius, alpha, Retro.CHIP, tone(accent, sel))
             }

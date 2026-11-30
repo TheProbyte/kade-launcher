@@ -133,6 +133,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         )))
     })
     private var qDragging = false
+    private var swallow = false
     private var qStartRot = 0f
     private var qStartTarget = 0
 
@@ -435,6 +436,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val now = SystemClock.uptimeMillis()
         if (placing) { onPlacingTouch(e); return true }
+        if (swallow) {
+            // The rest of a tap that only closed the app menu: ignore it entirely.
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) swallow = false
+            return true
+        }
         if (menuOpen) { onMenuTouch(e); return true }
         if (folder != null) { onFolderTouch(e, now); return true }
         when (e.actionMasked) {
@@ -492,7 +498,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 if (qSwipe && host.prefs.quickSets == 2) {
                     val dx = e.x - qDownX
                     val dy = e.y - qDownY
-                    if (!qDragging && abs(dy) > 10f * d && abs(dy) > abs(dx) * 1.2f) {
+                    if (!qDragging && quickDown < 0 && abs(dy) > 16f * d && abs(dy) > abs(dx) * 1.3f ||
+                        !qDragging && abs(dy) > 22f * d && abs(dy) > abs(dx) * 1.3f) {
                         qDragging = true
                         cancelQuick()
                         qStartRot = quickRot.value
@@ -1531,6 +1538,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     // ---------------------------------------------------------------- hold-an-app menu
 
     private fun openMenu(m: AppMenu) {
+        qSwipe = false
+        qDragging = false
         menu = m
         menuOpen = true
         menuDown = -1
@@ -1589,7 +1598,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val r = menuRowAt(e.x, e.y)
-                if (r == -2) { closeMenu(); return }
+                if (r == -2) { closeMenu(); swallow = true; return }
                 menuDown = r
                 invalidate()
             }
