@@ -28,6 +28,11 @@ class Store(ctx: Context) {
         get() = int("icon_style", if (bool("full_color_icons", false)) 2 else 0)
         set(v) = setInt("icon_style", v)
 
+    /** 0 icons sit inside frosted discs (all the same size), 1 icons fill the circle. */
+    var iconFit: Int
+        get() = int("icon_fit", 0)
+        set(v) = setInt("icon_fit", v)
+
     var hideStatusBar: Boolean
         get() = bool("hide_status_bar", true)
         set(v) = setBool("hide_status_bar", v)

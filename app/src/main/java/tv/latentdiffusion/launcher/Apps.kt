@@ -76,6 +76,39 @@ object Glyph {
     val fullColor get() = style == 2
     private val chip = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    private val clip = android.graphics.Path()
+
+    /** Draws [icon] into a circle of radius [r], clipped round (fixes square/squircle legacy icons). */
+    private fun drawIconRound(c: Canvas, icon: Drawable, cx: Float, cy: Float, r: Float, alpha: Float, filter: android.graphics.ColorFilter?) {
+        val legacy = icon !is AdaptiveIconDrawable
+        val k = if (legacy) r * 1.16f else r
+        c.save()
+        clip.reset()
+        clip.addCircle(cx, cy, r, android.graphics.Path.Direction.CW)
+        c.clipPath(clip)
+        icon.setBounds((cx - k).toInt(), (cy - k).toInt(), (cx + k).toInt(), (cy + k).toInt())
+        icon.alpha = (255 * alpha.coerceIn(0f, 1f)).toInt()
+        icon.colorFilter = filter
+        icon.draw(c)
+        icon.colorFilter = null
+        c.restore()
+    }
+
+    /**
+     * Draws just the app's picture, sized to sit inside a disc of [discR]:
+     * themed one-color glyph, a duotone of the real icon, or the full-color icon — all the same size.
+     */
+    fun drawInside(c: Canvas, app: AppEntry, cx: Float, cy: Float, discR: Float, alpha: Float, accent: Int, sel: Float) {
+        val icon = app.icon
+        val r = discR * 0.74f
+        when {
+            style == 2 && icon != null -> drawIconRound(c, icon, cx, cy, r, alpha, null)
+            icon != null && (style == 1 || app.mono == null) ->
+                drawIconRound(c, icon, cx, cy, r, alpha, duotoneFilter(app, icon, Retro.CHIP, Retro.blend(Retro.INK, accent, sel.coerceIn(0f, 1f))))
+            else -> draw(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(Retro.blend(Retro.INK, accent, sel.coerceIn(0f, 1f)), alpha))
+        }
+    }
+
     /** Draws an app filling a circle of [radius], in the chosen icon style. */
     fun drawStyled(c: Canvas, app: AppEntry, cx: Float, cy: Float, radius: Float, alpha: Float, accent: Int, sel: Float) {
         val icon = app.icon
@@ -95,6 +128,10 @@ object Glyph {
 
     /** The app's real icon remapped to two retro tones (dark chip + cream), so any icon fits the theme. */
     private fun drawDuotone(c: Canvas, app: AppEntry, icon: Drawable, cx: Float, cy: Float, radius: Float, alpha: Float, dark: Int, light: Int) {
+        drawIconRound(c, icon, cx, cy, radius, alpha, duotoneFilter(app, icon, dark, light))
+    }
+
+    private fun duotoneFilter(app: AppEntry, icon: Drawable, dark: Int, light: Int): android.graphics.ColorFilter {
         val invert = app.lightIcon ?: measureLight(icon).also { app.lightIcon = it }
         val lo = if (invert) light else dark
         val hi = if (invert) dark else light
@@ -110,11 +147,7 @@ object Glyph {
         }
         rows[18] = 1f
         m.set(rows)
-        icon.setBounds((cx - radius).toInt(), (cy - radius).toInt(), (cx + radius).toInt(), (cy + radius).toInt())
-        icon.alpha = (255 * alpha.coerceIn(0f, 1f)).toInt()
-        icon.colorFilter = android.graphics.ColorMatrixColorFilter(m)
-        icon.draw(c)
-        icon.colorFilter = null
+        return android.graphics.ColorMatrixColorFilter(m)
     }
 
     private fun measureLight(icon: Drawable): Boolean = try {
@@ -145,10 +178,7 @@ object Glyph {
     fun drawFull(c: Canvas, app: AppEntry, cx: Float, cy: Float, radius: Float, alpha: Float): Boolean {
         val icon = app.icon
         if (style != 2 || icon == null) return false
-        icon.setBounds((cx - radius).toInt(), (cy - radius).toInt(), (cx + radius).toInt(), (cy + radius).toInt())
-        icon.alpha = (255 * alpha.coerceIn(0f, 1f)).toInt()
-        icon.colorFilter = null
-        icon.draw(c)
+        drawIconRound(c, icon, cx, cy, radius, alpha, null)
         return true
     }
 

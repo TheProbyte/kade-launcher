@@ -148,6 +148,20 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     // Glass rings over a photo
     private var glassSrc: Bitmap? = null
+    private var glassShader: BitmapShader? = null
+    private var glassW = 0
+    private var glassH = 0
+    private val glassFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glassDiscFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
+        setSaturation(0.5f)
+        postConcat(android.graphics.ColorMatrix().apply { setScale(0.7f, 0.7f, 0.7f, 1f) })
+    })
+    private val tether = android.graphics.Path()
+    private val printPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val printOval = RectF()
+    private val dragX = Spring(0f, 650f, 0.78f)
+    private val dragY = Spring(0f, 650f, 0.78f)
     private var glassSmall: Bitmap? = null
     private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glassFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
@@ -474,6 +488,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         dragging = true
         fx = x
         fy = y
+        dragX.snap(x)
+        dragY.snap(y)
         fingerDist = 0f
         movedOut = false
         cat = -1
@@ -492,6 +508,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private fun onDragMove(x: Float, y: Float, now: Long) {
         fx = x
         fy = y
+        dragX.to(x)
+        dragY.to(y)
         fingerDist = hypot(x - ax, y - ay)
         if (fingerDist > 90f * d) movedOut = true
         val ang = fanAngle(x, y)
@@ -765,6 +783,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = quickVis.step(dt, now) or moving
         moving = revealFade.step(dt, now) or moving
         moving = folderP.step(dt, now) or moving
+        moving = dragX.step(dt, now) or moving
+        moving = dragY.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (i in 0 until maxRings) {
             moving = catP[i].step(dt, now) or moving
@@ -1010,13 +1030,22 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         c.restore()
     }
 
+    /** True when the frosted-glass look is on (photo backdrop + glass ring style), with the blur ready. */
+    private fun glassReady(): Boolean {
+        if (host.prefs.backdrop != 2 || host.prefs.ringStyle != 0) return false
+        val photo = host.backdropBitmap() ?: return false
+        if (host.backdropBlurred() == null) return false
+        prepareGlass(photo)
+        return glassShader != null
+    }
+
     private fun drawRings(c: Canvas) {
         val b = bloom.value
         if (b <= 0.005f) return
         val a = b.coerceIn(0f, 1f)
         val r = slotRadius * (0.5f + 0.5f * b)
         val style = host.prefs.ringStyle
-        val photo = if (host.prefs.backdrop == 2) host.backdropBitmap() else null
+        val glass = glassReady()
         when {
             style == 2 -> {
                 stroke.color = Retro.withAlpha(Retro.INK, 0.18f * a)
@@ -1024,22 +1053,20 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 c.drawCircle(ax, ay, r - 30f * d, stroke)
                 c.drawCircle(ax, ay, r + 30f * d, stroke)
             }
-            style == 0 && photo != null && host.backdropBlurred() != null -> {
-                // Frosted glass: a blurred copy of your photo inside the band, lightly tinted, with soft edges.
-                prepareGlass(photo)
-                glassPaint.alpha = (255 * a).toInt()
-                glassPaint.strokeWidth = 60f * d
-                glassPaint.colorFilter = glassFilter
-                c.drawCircle(ax, ay, r, glassPaint)
-                // A faint frost and hairline edges, like smoked glass.
-                stroke.color = Retro.withAlpha(Retro.INK, 0.05f * a)
-                stroke.strokeWidth = 60f * d
-                c.drawCircle(ax, ay, r, stroke)
-                stroke.color = Retro.withAlpha(Retro.INK, 0.14f * a)
-                stroke.strokeWidth = 1f * d
-                c.drawCircle(ax, ay, r - 30f * d, stroke)
-                stroke.color = Retro.withAlpha(Retro.INK, 0.07f * a)
-                c.drawCircle(ax, ay, r + 30f * d, stroke)
+            glass -> {
+                // Frosted glass band that melts into the photo: soft inside edge, longer fade outside.
+                val inner = max(1f, r - 48f * d)
+                val outer = r + 70f * d
+                val mask = android.graphics.RadialGradient(
+                    ax, ay, outer,
+                    intArrayOf(0x00000000, 0xFF000000.toInt(), 0xFF000000.toInt(), 0x00000000),
+                    floatArrayOf(inner / outer, (r - 24f * d) / outer, (r + 14f * d) / outer, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                bandPaint.shader = android.graphics.ComposeShader(glassShader!!, mask, android.graphics.PorterDuff.Mode.DST_IN)
+                bandPaint.colorFilter = glassFilter
+                bandPaint.alpha = (255 * a).toInt()
+                c.drawCircle(ax, ay, outer, bandPaint)
             }
             else -> {
                 stroke.color = Retro.withAlpha(Retro.BAND, a * (if (style == 0) 0.8f else 0.95f))
@@ -1047,20 +1074,24 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 c.drawCircle(ax, ay, r, stroke)
             }
         }
-        stroke.color = Retro.withAlpha(Retro.GUIDE, a)
-        stroke.strokeWidth = 1f * d
-        c.drawCircle(ax, ay, catRadius * (0.4f + 0.6f * b), stroke)
-        if (dragging) {
-            stroke.color = Retro.withAlpha(Retro.GUIDE, a * 0.8f)
-            c.drawCircle(ax, ay, cancelR, stroke)
+        if (!glass) {
+            stroke.color = Retro.withAlpha(Retro.GUIDE, a)
+            stroke.strokeWidth = 1f * d
+            c.drawCircle(ax, ay, catRadius * (0.4f + 0.6f * b), stroke)
+            if (dragging) {
+                stroke.color = Retro.withAlpha(Retro.GUIDE, a * 0.8f)
+                c.drawCircle(ax, ay, cancelR, stroke)
+            }
         }
     }
 
     private fun prepareGlass(photo: Bitmap) {
         val g = host.backdropBlurred() ?: return
-        if (glassSrc === g && glassPaint.shader != null && glassSmall === photo) return
+        if (glassSrc === g && glassShader != null && glassSmall === photo && glassW == width && glassH == height) return
         glassSrc = g
         glassSmall = photo
+        glassW = width
+        glassH = height
         val vw = width.toFloat()
         val vh = height.toFloat()
         val s = max(vw / photo.width, vh / photo.height)
@@ -1072,7 +1103,34 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         m.postScale(s / f, s / f)
         val shader = BitmapShader(g, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         shader.setLocalMatrix(m)
+        glassShader = shader
         glassPaint.shader = shader
+        glassFill.shader = shader
+        glassFill.colorFilter = glassDiscFilter
+    }
+
+    /** A round backing for an app: frosted glass over a photo, or a dark chip otherwise. */
+    private fun drawDisc(c: Canvas, x: Float, y: Float, r: Float, a: Float, sel: Float, accent: Int, glass: Boolean, faint: Boolean = false) {
+        val s = sel.coerceIn(0f, 1f)
+        if (glass) {
+            glassFill.alpha = (255 * a * (if (faint) 0.6f else 1f)).toInt()
+            c.drawCircle(x, y, r, glassFill)
+            fill.color = Retro.withAlpha(Retro.INK, a * (if (faint) 0.03f else 0.07f))
+            c.drawCircle(x, y, r, fill)
+            if (s > 0.01f) {
+                fill.color = Retro.withAlpha(accent, a * 0.38f * s)
+                c.drawCircle(x, y, r, fill)
+            }
+            stroke.color = Retro.withAlpha(Retro.blend(Retro.INK, accent, s), a * (0.2f + 0.6f * s))
+            stroke.strokeWidth = (1f + 1.5f * s) * d
+            c.drawCircle(x, y, r, stroke)
+        } else {
+            fill.color = Retro.withAlpha(Retro.blend(Retro.CHIP, accent, 0.4f * s), a * (if (faint) 0.5f else 1f))
+            c.drawCircle(x, y, r, fill)
+            stroke.color = Retro.withAlpha(accent, a * (0.3f + 0.7f * s))
+            stroke.strokeWidth = (1.5f + 1.5f * s) * d
+            c.drawCircle(x, y, r, stroke)
+        }
     }
 
     private fun drawFolder(c: Canvas) {
@@ -1122,19 +1180,29 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun drawAppCircle(c: Canvas, app: AppEntry?, x: Float, y: Float, radius: Float, a: Float, sel: Float, ringColor: Int) {
+        val glass = glassReady()
         if (app != null) {
-            Glyph.drawStyled(c, app, x, y, radius, a, ringColor, sel)
-            stroke.color = Retro.withAlpha(ringColor, a * (0.3f + 0.7f * sel))
-            stroke.strokeWidth = (1.5f + 1.5f * sel) * d
-            c.drawCircle(x, y, radius + 1.5f * d * sel, stroke)
-        } else {
-            if (sel > 0.01f) {
-                fill.color = Retro.withAlpha(ringColor, a * sel.coerceIn(0f, 1f))
-                c.drawCircle(x, y, radius, fill)
+            if (host.prefs.iconFit == 1) {
+                Glyph.drawStyled(c, app, x, y, radius, a, ringColor, sel)
+                stroke.color = Retro.withAlpha(ringColor, a * (0.3f + 0.7f * sel))
+                stroke.strokeWidth = (1.5f + 1.5f * sel) * d
+                c.drawCircle(x, y, radius + 1.5f * d * sel, stroke)
+            } else {
+                drawDisc(c, x, y, radius, a, sel, ringColor, glass)
+                Glyph.drawInside(c, app, x, y, radius, a, ringColor, sel)
             }
-            dashed.color = Retro.withAlpha(Retro.DASH, a * (1f - sel.coerceIn(0f, 1f)))
-            c.drawCircle(x, y, radius, dashed)
-            stroke.color = Retro.withAlpha(Retro.blend(Retro.FAINT, Retro.BG, sel), a)
+        } else {
+            if (glass) {
+                drawDisc(c, x, y, radius, a, sel, ringColor, true, faint = true)
+            } else {
+                if (sel > 0.01f) {
+                    fill.color = Retro.withAlpha(ringColor, a * sel.coerceIn(0f, 1f))
+                    c.drawCircle(x, y, radius, fill)
+                }
+                dashed.color = Retro.withAlpha(Retro.DASH, a * (1f - sel.coerceIn(0f, 1f)))
+                c.drawCircle(x, y, radius, dashed)
+            }
+            stroke.color = Retro.withAlpha(if (glass) Retro.INK else Retro.blend(Retro.FAINT, Retro.BG, sel), a * (if (glass) 0.6f else 1f))
             stroke.strokeWidth = 1.6f * d
             val k = radius * 0.32f
             c.drawLine(x - k, y, x + k, y, stroke)
@@ -1144,17 +1212,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** A folder looks like a slot with up to four tiny apps inside. */
     private fun drawFolderCircle(c: Canvas, f: FolderInfo, x: Float, y: Float, radius: Float, a: Float, sel: Float, ringColor: Int) {
-        fill.color = Retro.withAlpha(Retro.blend(Retro.CHIP, ringColor, sel * 0.6f), a)
-        c.drawCircle(x, y, radius, fill)
-        stroke.color = Retro.withAlpha(ringColor, a * (0.5f + 0.5f * sel))
-        stroke.strokeWidth = 1.5f * d
-        c.drawCircle(x, y, radius, stroke)
+        drawDisc(c, x, y, radius, a, sel * 0.6f, ringColor, glassReady())
         val q = radius * 0.42f
         val offs = arrayOf(floatArrayOf(-1f, -1f), floatArrayOf(1f, -1f), floatArrayOf(-1f, 1f), floatArrayOf(1f, 1f))
         for (k in 0 until min(4, f.apps.size)) {
             val cx = x + offs[k][0] * q * 0.95f
             val cy = y + offs[k][1] * q * 0.95f
-            Glyph.drawStyled(c, f.apps[k], cx, cy, q * 0.82f, a, ringColor, 0f)
+            Glyph.drawInside(c, f.apps[k], cx, cy, q, a, ringColor, 0f)
         }
     }
 
@@ -1187,18 +1251,53 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
     }
 
+    /** A gooey glass trail from the dot to your thumb; the thumb blob lags a touch behind for a draggy feel. */
     private fun drawFinger(c: Canvas) {
         val a = bloom.value.coerceIn(0f, 1f)
         if (!dragging || a <= 0.01f) return
-        val col = if (cat >= 0) Retro.RING[cat] else Retro.INK
-        stroke.color = Retro.withAlpha(col, 0.4f * a)
-        stroke.strokeWidth = 2f * d
-        c.drawLine(ax, ay, fx, fy, stroke)
-        fill.color = Retro.withAlpha(Retro.INK, 0.14f * a)
-        c.drawCircle(fx, fy, 23f * d, fill)
-        stroke.color = Retro.withAlpha(Retro.INK, 0.45f * a)
+        val glass = glassReady()
+        val gx = dragX.value
+        val gy = dragY.value
+        val pr = 30f * d * (1f - 0.18f * press.value)
+        val fr = 24f * d
+        val dist = hypot(gx - ax, gy - ay)
+        tether.reset()
+        val steps = (dist / (5f * d)).toInt().coerceIn(2, 80)
+        val pinchAmt = 0.6f * min(1f, dist / (110f * d))
+        for (k in 0..steps) {
+            val t = k / steps.toFloat()
+            val base = lerp(pr * 0.62f, fr * 0.72f, t)
+            val pinch = 1f - pinchAmt * sin(Math.PI * t).toFloat()
+            tether.addCircle(lerp(ax, gx, t), lerp(ay, gy, t), base * pinch, android.graphics.Path.Direction.CW)
+        }
+        tether.addCircle(gx, gy, fr, android.graphics.Path.Direction.CW)
+        if (glass) {
+            glassFill.alpha = (235 * a).toInt()
+            c.drawPath(tether, glassFill)
+            fill.color = Retro.withAlpha(Retro.INK, 0.09f * a)
+        } else {
+            fill.color = Retro.withAlpha(Retro.INK, 0.14f * a)
+        }
+        c.drawPath(tether, fill)
+        if (cat >= 0) {
+            fill.color = Retro.withAlpha(Retro.RING[cat], 0.28f * a * catHi[cat].value.coerceIn(0f, 1f))
+            c.drawCircle(gx, gy, fr, fill)
+        }
+        stroke.color = Retro.withAlpha(Retro.INK, 0.35f * a)
         stroke.strokeWidth = 1f * d
-        c.drawCircle(fx, fy, 23f * d, stroke)
+        c.drawCircle(gx, gy, fr, stroke)
+    }
+
+    private fun drawFingerprint(c: Canvas, cx: Float, cy: Float, scale: Float, color: Int) {
+        printPaint.color = color
+        printPaint.strokeWidth = 1.5f * d * scale
+        val starts = floatArrayOf(200f, 150f, 230f, 170f, 250f)
+        val sweeps = floatArrayOf(140f, 250f, 220f, 280f, 200f)
+        for (k in 0 until 5) {
+            val r = (3.5f + k * 3.6f) * d * scale
+            printOval.set(cx - r, cy - r * 1.12f, cx + r, cy + r * 1.12f)
+            c.drawArc(printOval, starts[k], sweeps[k], false, printPaint)
+        }
     }
 
     private fun drawPuck(c: Canvas) {
@@ -1208,9 +1307,27 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             stroke.strokeWidth = 1.5f * d
             c.drawCircle(ax, ay, 44f * d, stroke)
         }
-        val col = if (cat >= 0) Retro.blend(Retro.INK, Retro.RING[cat], catHi[cat].value) else Retro.INK
-        fill.color = col
-        c.drawCircle(ax, ay, 30f * d * (1f - 0.18f * press.value), fill)
+        val scale = 1f - 0.18f * press.value
+        val r = 30f * d * scale
+        val hi = if (cat >= 0) catHi[cat].value.coerceIn(0f, 1f) else 0f
+        if (glassReady()) {
+            glassFill.alpha = 255
+            c.drawCircle(ax, ay, r, glassFill)
+            fill.color = Retro.withAlpha(Retro.INK, 0.12f)
+            c.drawCircle(ax, ay, r, fill)
+            if (cat >= 0) {
+                fill.color = Retro.withAlpha(Retro.RING[cat], 0.4f * hi)
+                c.drawCircle(ax, ay, r, fill)
+            }
+            stroke.color = Retro.withAlpha(Retro.INK, 0.32f)
+            stroke.strokeWidth = 1f * d
+            c.drawCircle(ax, ay, r, stroke)
+            drawFingerprint(c, ax, ay, scale, Retro.withAlpha(Retro.INK, 0.75f))
+        } else {
+            fill.color = if (cat >= 0) Retro.blend(Retro.INK, Retro.RING[cat], hi) else Retro.INK
+            c.drawCircle(ax, ay, r, fill)
+            drawFingerprint(c, ax, ay, scale, Retro.withAlpha(Retro.BG, 0.5f))
+        }
     }
 
     /** Returns true while the reveal is animating. */
