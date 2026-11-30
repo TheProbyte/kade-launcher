@@ -10,7 +10,11 @@ A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL
 - **Let go on a ring** to open its first slot.
 - **Hold on a filled slot** for a moment to swap or clear it.
 - **Flick straight up** from the dot to search every app.
-- **Flick up from the dot to search.** Hold an app in search to select it, tap more, then Hide.
+- **Home info** (top left, all optional): tap the clock for alarms, the date for your calendar,
+  the weather for your weather app; a battery pill; what's playing (only while something plays).
+- **Swipe down anywhere** for notifications. **Double-tap empty space** to lock.
+- **Folders:** any slot can hold a folder; let go on it and tap an app.
+- **Flick up from the dot to search** — recent apps first, plus settings, math, contacts and web. Hold an app in search to select it, tap more, then Hide.
 - **Hold anywhere else on the home screen** for Settings: ring and slot counts, quick apps, ring size,
   move the dot anywhere, themed or full-color icons, clock font, backdrop (film grain or your photo),
   hide the status bar, vibration strength, animation speed, hidden apps, updates.

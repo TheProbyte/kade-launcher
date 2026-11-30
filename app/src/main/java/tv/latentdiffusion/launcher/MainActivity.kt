@@ -84,6 +84,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         setContentView(root)
 
         if (!store.setupDone) setup.show(first = true)
+        else if (reopenSettings) { reopenSettings = false; setup.show(first = false) }
 
         getSystemService(LauncherApps::class.java)?.registerCallback(appsCallback, Handler(Looper.getMainLooper()))
 
@@ -431,6 +432,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun appFontChanged() {
         Fonts.init(this, store.appFont)
+        reopenSettings = true
         recreate()
     }
 
@@ -475,6 +477,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     companion object {
+        /** Set before recreating for a font change, so Settings comes back open. */
+        private var reopenSettings = false
         private const val REQ_PHOTO = 41
         private const val REQ_LOCATION = 43
     }
