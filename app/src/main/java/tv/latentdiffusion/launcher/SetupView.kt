@@ -154,11 +154,11 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         row.addView(l, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(v)
-        val refresh = {
+        refreshers.add {
             v.text = value()
             styleValue?.invoke(v)
+            Unit
         }
-        refreshers.add(refresh)
         row.setOnClickListener {
             onTap()
             refreshAll()
