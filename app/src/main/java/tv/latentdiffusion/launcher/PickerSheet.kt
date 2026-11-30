@@ -584,10 +584,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             val a = app ?: return
             val inset = if (picked) 6f * resources.displayMetrics.density else 0f
             val r = width / 2f - inset
-            if (!Glyph.drawFull(canvas, a, width / 2f, height / 2f, r, if (picked) 0.6f else 1f)) {
-                canvas.drawCircle(width / 2f, height / 2f, r, paint)
-                Glyph.draw(canvas, a, width / 2f, height / 2f, r * 0.9f, Retro.INK)
-            }
+            Glyph.drawStyled(canvas, a, width / 2f, height / 2f, r, if (picked) 0.6f else 1f, Retro.RING[1], 0f)
             if (picked) canvas.drawCircle(width / 2f, height / 2f, width / 2f - ring.strokeWidth / 2f, ring)
         }
     }

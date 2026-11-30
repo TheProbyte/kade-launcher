@@ -150,6 +150,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var glassSrc: Bitmap? = null
     private var glassSmall: Bitmap? = null
     private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glassFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
+        setSaturation(0.45f)
+        postConcat(android.graphics.ColorMatrix().apply { setScale(0.58f, 0.58f, 0.58f, 1f) })
+    })
 
     // Quick-app press state
     private var quickDown = -1
@@ -497,6 +501,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         var newSlot = -1
         when {
             fingerDist < cancelR -> newCat = -1 // back on the dot: cancel
+            // A picked ring stays picked anywhere out here, so you can slide across the other
+            // ring names to reach any of its slots. Pull back toward the dot to switch rings.
+            cat >= 0 && fingerDist > catRadius * 0.72f -> {
+                newCat = cat
+                if (fingerDist >= switchR) newSlot = nearestSlot(ang)
+            }
             fingerDist < switchR -> newCat = nearestCat(ang) // inner band: choose a ring
             else -> {
                 // Outer band: the ring is locked, so you can sweep across to any of its slots.
@@ -983,7 +993,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             cat >= 0 && slot >= 0 && slotApp != null && host.prefs.lockLayout -> "let go to open"
             cat >= 0 && slot >= 0 && slotApp != null -> "let go to open · hold to change"
             cat >= 0 && slot >= 0 -> "let go to pick an app for this slot"
-            cat >= 0 -> host.slotApp(cat, 0)?.let { "let go: ${it.label} · or slide out" } ?: "slide out to fill a slot"
+            cat >= 0 -> host.slotApp(cat, 0)?.let { "let go: ${it.label} · slide out · back to switch" } ?: "slide out to fill a slot · back to switch"
             armSearch -> "let go to search"
             canceling -> "let go to close"
             else -> "slide to a ring"
@@ -1019,13 +1029,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 prepareGlass(photo)
                 glassPaint.alpha = (255 * a).toInt()
                 glassPaint.strokeWidth = 60f * d
+                glassPaint.colorFilter = glassFilter
                 c.drawCircle(ax, ay, r, glassPaint)
-                stroke.color = Retro.withAlpha(Retro.BG, 0.28f * a)
+                // A faint frost and hairline edges, like smoked glass.
+                stroke.color = Retro.withAlpha(Retro.INK, 0.05f * a)
                 stroke.strokeWidth = 60f * d
                 c.drawCircle(ax, ay, r, stroke)
-                stroke.color = Retro.withAlpha(Retro.INK, 0.16f * a)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.14f * a)
                 stroke.strokeWidth = 1f * d
                 c.drawCircle(ax, ay, r - 30f * d, stroke)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.07f * a)
                 c.drawCircle(ax, ay, r + 30f * d, stroke)
             }
             else -> {
@@ -1109,20 +1122,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun drawAppCircle(c: Canvas, app: AppEntry?, x: Float, y: Float, radius: Float, a: Float, sel: Float, ringColor: Int) {
-        if (app != null && Glyph.fullColor && app.icon != null) {
-            Glyph.drawFull(c, app, x, y, radius, a)
-            if (sel > 0.01f) {
-                stroke.color = Retro.withAlpha(ringColor, a * sel.coerceIn(0f, 1f))
-                stroke.strokeWidth = 3f * d
-                c.drawCircle(x, y, radius + 4f * d, stroke)
-            }
-        } else if (app != null) {
-            fill.color = Retro.withAlpha(Retro.blend(Retro.CHIP, ringColor, sel), a)
-            c.drawCircle(x, y, radius, fill)
-            stroke.color = Retro.withAlpha(ringColor, a * (0.35f + 0.65f * sel))
-            stroke.strokeWidth = 1.5f * d
-            c.drawCircle(x, y, radius, stroke)
-            Glyph.draw(c, app, x, y, radius * 0.9f, Retro.withAlpha(Retro.blend(Retro.INK, Retro.BG, sel), a))
+        if (app != null) {
+            Glyph.drawStyled(c, app, x, y, radius, a, ringColor, sel)
+            stroke.color = Retro.withAlpha(ringColor, a * (0.3f + 0.7f * sel))
+            stroke.strokeWidth = (1.5f + 1.5f * sel) * d
+            c.drawCircle(x, y, radius + 1.5f * d * sel, stroke)
         } else {
             if (sel > 0.01f) {
                 fill.color = Retro.withAlpha(ringColor, a * sel.coerceIn(0f, 1f))
@@ -1150,8 +1154,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         for (k in 0 until min(4, f.apps.size)) {
             val cx = x + offs[k][0] * q * 0.95f
             val cy = y + offs[k][1] * q * 0.95f
-            val app = f.apps[k]
-            if (!Glyph.drawFull(c, app, cx, cy, q * 0.8f, a)) Glyph.draw(c, app, cx, cy, q * 0.75f, Retro.withAlpha(Retro.INK, a))
+            Glyph.drawStyled(c, f.apps[k], cx, cy, q * 0.82f, a, ringColor, 0f)
         }
     }
 

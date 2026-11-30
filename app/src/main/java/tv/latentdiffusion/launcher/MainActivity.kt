@@ -68,7 +68,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         Fonts.init(this, store.appFont)
         window.setDecorFitsSystemWindows(false)
 
-        Glyph.fullColor = store.fullColorIcons
+        Glyph.style = store.iconStyle
         repo = AppRepo(this)
         repo.reload()
         loadBackdrop()
@@ -380,7 +380,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun settingsChanged() {
-        Glyph.fullColor = store.fullColorIcons
+        Glyph.style = store.iconStyle
         applyStatusBar()
         if (!store.showMusic) glanceImpl.stopMedia() else glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)

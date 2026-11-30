@@ -23,6 +23,11 @@ class Store(ctx: Context) {
         get() = bool("full_color_icons", false)
         set(v) = setBool("full_color_icons", v)
 
+    /** 0 themed, 1 retro duotone, 2 full color. */
+    var iconStyle: Int
+        get() = int("icon_style", if (bool("full_color_icons", false)) 2 else 0)
+        set(v) = setInt("icon_style", v)
+
     var hideStatusBar: Boolean
         get() = bool("hide_status_bar", true)
         set(v) = setBool("hide_status_bar", v)

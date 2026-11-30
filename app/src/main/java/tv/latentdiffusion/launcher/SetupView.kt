@@ -210,7 +210,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         link({ "Reset the dot's position" }) { store.resetAnchor(); actions.settingsChanged(); status.text = "Dot moved back to the right edge." }
 
         section("LOOK")
-        choice("Icons", { if (store.fullColorIcons) "Full color" else "Themed" }) { store.fullColorIcons = !store.fullColorIcons }
+        choice("Icons", { arrayOf("Themed", "Retro duotone", "Full color")[store.iconStyle.coerceIn(0, 2)] }) { store.iconStyle = (store.iconStyle + 1) % 3 }
         choice("App font", { Fonts.clockNames[store.appFont.coerceIn(0, Fonts.clockNames.size - 1)] },
             styleValue = { it.typeface = Fonts.clock(store.appFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
             store.appFont = (store.appFont + 1) % Fonts.clockNames.size
