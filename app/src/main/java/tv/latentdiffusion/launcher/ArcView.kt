@@ -54,6 +54,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun openSearch()
         fun openSettings()
         fun backdropBitmap(): Bitmap?
+        fun backdropBlurred(): Bitmap?
         val glance: Glance
         fun slotFolder(ring: Int, slot: Int): FolderInfo?
         fun editFolder(ring: Int, slot: Int)
@@ -995,7 +996,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 c.drawCircle(ax, ay, r - 30f * d, stroke)
                 c.drawCircle(ax, ay, r + 30f * d, stroke)
             }
-            style == 0 && photo != null -> {
+            style == 0 && photo != null && host.backdropBlurred() != null -> {
                 // Frosted glass: a blurred copy of your photo inside the band, lightly tinted, with soft edges.
                 prepareGlass(photo)
                 glassPaint.alpha = (255 * a).toInt()
@@ -1025,12 +1026,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun prepareGlass(photo: Bitmap) {
-        if (glassSrc !== photo || glassSmall == null) {
-            glassSrc = photo
-            val small = Bitmap.createScaledBitmap(photo, max(1, photo.width / 28), max(1, photo.height / 28), true)
-            glassSmall = Bitmap.createScaledBitmap(small, max(1, photo.width / 10), max(1, photo.height / 10), true)
-        }
-        val g = glassSmall ?: return
+        val g = host.backdropBlurred() ?: return
+        if (glassSrc === g && glassPaint.shader != null && glassSmall === photo) return
+        glassSrc = g
+        glassSmall = photo
         val vw = width.toFloat()
         val vh = height.toFloat()
         val s = max(vw / photo.width, vh / photo.height)

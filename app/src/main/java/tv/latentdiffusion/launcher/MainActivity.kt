@@ -44,6 +44,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var setup: SetupView
     private lateinit var glanceImpl: Glance
     private var backdrop: Bitmap? = null
+    @Volatile private var backdropBlur: Bitmap? = null
     private val backdropFile by lazy { File(filesDir, "backdrop.jpg") }
 
     override val prefs: Store get() = store
@@ -200,9 +201,22 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         } else {
             null
         }
+        backdropBlur = null
+        val src = backdrop ?: return
+        Thread {
+            val b = Blur.make(src)
+            runOnUiThread {
+                if (backdrop === src) {
+                    backdropBlur = b
+                    if (::arc.isInitialized) arc.invalidate()
+                }
+            }
+        }.start()
     }
 
     override fun backdropBitmap(): Bitmap? = backdrop
+
+    override fun backdropBlurred(): Bitmap? = backdropBlur
 
     override fun pickPhoto() {
         try {
