@@ -10,6 +10,10 @@ class Store(ctx: Context) {
         get() = prefs.getBoolean("setup_done", false)
         set(v) = prefs.edit().putBoolean("setup_done", v).apply()
 
+    var wallpaperMatched: Boolean
+        get() = prefs.getBoolean("wallpaper_matched", false)
+        set(v) = prefs.edit().putBoolean("wallpaper_matched", v).apply()
+
     fun rawName(ring: Int): String = prefs.getString("ring_$ring", "") ?: ""
 
     fun name(ring: Int): String = rawName(ring).trim().ifEmpty { Retro.DEFAULT_NAMES[ring] }

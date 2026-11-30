@@ -19,7 +19,13 @@ import android.widget.TextView
 
 /** First-launch screen (and later, long-press the clock): name your three rings. */
 @SuppressLint("ViewConstructor")
-class SetupView(ctx: Context, private val store: Store, private val onDone: () -> Unit) : ScrollView(ctx) {
+class SetupView(
+    ctx: Context,
+    private val store: Store,
+    private val onDone: () -> Unit,
+    private val onCheckUpdates: ((String) -> Unit) -> Unit,
+    private val onMatchWallpaper: ((String) -> Unit) -> Unit,
+) : ScrollView(ctx) {
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -29,6 +35,8 @@ class SetupView(ctx: Context, private val store: Store, private val onDone: () -
     private val body = TextView(ctx)
     private val fields = Array(Store.RINGS) { EditText(ctx) }
     private val start = TextView(ctx)
+    private val extras = LinearLayout(ctx)
+    private val status = TextView(ctx)
 
     init {
         setBackgroundColor(Retro.BG)
@@ -92,6 +100,23 @@ class SetupView(ctx: Context, private val store: Store, private val onDone: () -
         start.setOnClickListener { finish() }
         content.addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        extras.orientation = LinearLayout.VERTICAL
+        fun link(text: String, onClick: () -> Unit) = TextView(ctx).apply {
+            this.text = text
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Retro.INK)
+            setPadding(0, dp(12), 0, dp(12))
+            setOnClickListener { onClick() }
+        }
+        extras.addView(link("Check for updates") { onCheckUpdates { status.text = it } })
+        extras.addView(link("Match home wallpaper to the launcher") { onMatchWallpaper { status.text = it } })
+        status.typeface = Fonts.body
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        status.setTextColor(Retro.DIM)
+        extras.addView(status)
+        content.addView(extras, lp().apply { topMargin = dp(28) })
+
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         setOnApplyWindowInsetsListener { _, insets ->
@@ -110,6 +135,8 @@ class SetupView(ctx: Context, private val store: Store, private val onDone: () -
         title.text = if (first) "Name your\nthree rings." else "Rename your\nrings."
         start.text = if (first) "Start  →" else "Done"
         for (i in 0 until Store.RINGS) fields[i].setText(store.rawName(i))
+        extras.visibility = if (first) GONE else VISIBLE
+        status.text = "Version ${Updater.versionName(context)}"
         visibility = VISIBLE
         alpha = 0f
         translationY = 24f * d

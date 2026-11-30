@@ -48,7 +48,17 @@ class MainActivity : Activity(), ArcView.Host {
         val root = FrameLayout(this)
         arc = ArcView(this, this)
         sheet = PickerSheet(this, repo)
-        setup = SetupView(this, store) { arc.invalidate() }
+        setup = SetupView(
+            this, store,
+            onDone = { arc.invalidate(); matchWallpaperOnce() },
+            onCheckUpdates = { report -> Updater.check(this, force = true, report = report) },
+            onMatchWallpaper = { report ->
+                Updater.matchWallpaper(this) { ok ->
+                    if (ok) store.wallpaperMatched = true
+                    report(if (ok) "Home wallpaper matched." else "Couldn't set the wallpaper.")
+                }
+            },
+        )
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))
         root.addView(sheet, FrameLayout.LayoutParams(match, match))
@@ -86,6 +96,17 @@ class MainActivity : Activity(), ArcView.Host {
     override fun onResume() {
         super.onResume()
         arc.onReturned()
+        if (store.setupDone) {
+            matchWallpaperOnce()
+            Updater.check(this, force = false)
+        }
+    }
+
+    /** Going home briefly shows the system wallpaper; make it the launcher's own background color (home screen only). */
+    private fun matchWallpaperOnce() {
+        if (store.wallpaperMatched) return
+        store.wallpaperMatched = true
+        Updater.matchWallpaper(this)
     }
 
     override fun onNewIntent(intent: Intent) {
