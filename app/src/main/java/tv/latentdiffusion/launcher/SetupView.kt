@@ -17,7 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** First-launch screen (and later, long-press the clock): name your three rings. */
+/** First-launch screen, and later the Settings screen (hold anywhere on the home screen). */
 @SuppressLint("ViewConstructor")
 class SetupView(
     ctx: Context,
@@ -25,6 +25,8 @@ class SetupView(
     private val onDone: () -> Unit,
     private val onCheckUpdates: ((String) -> Unit) -> Unit,
     private val onMatchWallpaper: ((String) -> Unit) -> Unit,
+    private val onMoveDot: () -> Unit,
+    private val onIconsChanged: () -> Unit,
 ) : ScrollView(ctx) {
 
     private val d = resources.displayMetrics.density
@@ -37,6 +39,7 @@ class SetupView(
     private val start = TextView(ctx)
     private val extras = LinearLayout(ctx)
     private val status = TextView(ctx)
+    private lateinit var iconsLink: TextView
 
     init {
         setBackgroundColor(Retro.BG)
@@ -63,8 +66,6 @@ class SetupView(
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         body.setTextColor(Retro.DIM)
         body.setLineSpacing(0f, 1.25f)
-        body.text = "Apps start empty. The first time you drag to a slot, you pick what lives there. " +
-            "Hold on a filled slot to swap it. Long-press the clock to come back here."
         content.addView(body, lp().apply { topMargin = dp(16) })
 
         for (i in 0 until Store.RINGS) {
@@ -90,6 +91,39 @@ class SetupView(
             content.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply { marginStart = dp(28) })
         }
 
+        extras.orientation = LinearLayout.VERTICAL
+        fun link(text: String, onClick: () -> Unit) = TextView(ctx).apply {
+            this.text = text
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Retro.INK)
+            setPadding(0, dp(12), 0, dp(12))
+            setOnClickListener { onClick() }
+        }
+        val section = TextView(ctx).apply {
+            text = "SETTINGS"
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            letterSpacing = 0.16f
+            setTextColor(Retro.DIM)
+            setPadding(0, 0, 0, dp(4))
+        }
+        extras.addView(section)
+        extras.addView(link("Move the dot") { saveNames(); hide(); onMoveDot() })
+        iconsLink = link("") {
+            store.fullColorIcons = !store.fullColorIcons
+            refreshIconsLink()
+            onIconsChanged()
+        }
+        extras.addView(iconsLink)
+        extras.addView(link("Check for updates") { onCheckUpdates { status.text = it } })
+        extras.addView(link("Match home wallpaper to the launcher") { onMatchWallpaper { status.text = it } })
+        status.typeface = Fonts.body
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        status.setTextColor(Retro.DIM)
+        extras.addView(status)
+        content.addView(extras, lp().apply { topMargin = dp(28) })
+
         content.addView(View(ctx), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(32) })
 
         start.typeface = Fonts.bodyMedium
@@ -100,22 +134,6 @@ class SetupView(
         start.setOnClickListener { finish() }
         content.addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        extras.orientation = LinearLayout.VERTICAL
-        fun link(text: String, onClick: () -> Unit) = TextView(ctx).apply {
-            this.text = text
-            typeface = Fonts.bodyMedium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTextColor(Retro.INK)
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { onClick() }
-        }
-        extras.addView(link("Check for updates") { onCheckUpdates { status.text = it } })
-        extras.addView(link("Match home wallpaper to the launcher") { onMatchWallpaper { status.text = it } })
-        status.typeface = Fonts.body
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        status.setTextColor(Retro.DIM)
-        extras.addView(status)
-        content.addView(extras, lp().apply { topMargin = dp(28) })
 
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -132,7 +150,14 @@ class SetupView(
     val isShowing get() = visibility == VISIBLE
 
     fun show(first: Boolean) {
-        title.text = if (first) "Name your\nthree rings." else "Rename your\nrings."
+        title.text = if (first) "Name your\nthree rings." else "Your rings."
+        body.text = if (first) {
+            "Apps start empty. The first time you drag to a slot, you pick what lives there. " +
+                "Hold on a filled slot to swap it. Hold anywhere on the home screen for settings."
+        } else {
+            "Rename your rings, or change how the launcher works below."
+        }
+        refreshIconsLink()
         start.text = if (first) "Start  →" else "Done"
         for (i in 0 until Store.RINGS) fields[i].setText(store.rawName(i))
         extras.visibility = if (first) GONE else VISIBLE
@@ -148,8 +173,16 @@ class SetupView(
         animate().alpha(0f).translationY(-16f * d).setDuration(240L).withEndAction { visibility = GONE }.start()
     }
 
-    private fun finish() {
+    private fun refreshIconsLink() {
+        iconsLink.text = if (store.fullColorIcons) "Icons: full color  ·  tap for themed" else "Icons: themed  ·  tap for full color"
+    }
+
+    private fun saveNames() {
         for (i in 0 until Store.RINGS) store.setName(i, fields[i].text?.toString() ?: "")
+    }
+
+    private fun finish() {
+        saveNames()
         store.setupDone = true
         hide()
         onDone()

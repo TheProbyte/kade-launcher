@@ -14,6 +14,20 @@ class Store(ctx: Context) {
         get() = prefs.getBoolean("wallpaper_matched", false)
         set(v) = prefs.edit().putBoolean("wallpaper_matched", v).apply()
 
+    var fullColorIcons: Boolean
+        get() = prefs.getBoolean("full_color_icons", false)
+        set(v) = prefs.edit().putBoolean("full_color_icons", v).apply()
+
+    /** Which edge the dot sits on: true = right, false = left. */
+    var anchorRight: Boolean
+        get() = prefs.getBoolean("anchor_right", true)
+        set(v) = prefs.edit().putBoolean("anchor_right", v).apply()
+
+    /** The dot's height as a fraction of the screen (0 = top, 1 = bottom). */
+    var anchorY: Float
+        get() = prefs.getFloat("anchor_y", 0.66f)
+        set(v) = prefs.edit().putFloat("anchor_y", v).apply()
+
     fun rawName(ring: Int): String = prefs.getString("ring_$ring", "") ?: ""
 
     fun name(ring: Int): String = rawName(ring).trim().ifEmpty { Retro.DEFAULT_NAMES[ring] }

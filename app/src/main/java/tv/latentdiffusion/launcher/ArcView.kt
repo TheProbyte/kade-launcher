@@ -40,15 +40,22 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun pickForSlot(ring: Int, slot: Int, editing: Boolean)
         fun openSearch()
         fun editRings()
+        fun anchorRight(): Boolean
+        fun anchorY(): Float
+        fun saveAnchor(right: Boolean, y: Float)
     }
 
     private val d = resources.displayMetrics.density
     private val rings = Store.RINGS
     private val slots = Store.SLOTS
 
-    // Geometry (px). Anchor sits on the right edge, about two-thirds down.
+    // Geometry (px). The dot sits on the left or right edge; rings fan toward the middle,
+    // tilted up or down when needed so every slot stays on screen.
     private var ax = 0f
     private var ay = 0f
+    private var side = 1f // 1 = dot on the right edge, -1 = left
+    private var tilt = 0f
+    private val edgeInset = 12f * d
     private val catRadius = 150f * d
     private val slotRadius = 272f * d
     private val catAngles = floatArrayOf(45f, 0f, -45f)
@@ -63,6 +70,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val slotP = Array(rings) { Array(slots) { Spring(0f, 320f, 0.58f) } }
     private val slotSel = Array(rings) { Array(slots) { Spring(0f, 560f, 0.5f) } }
     private val revealFade = Spring(0f, 200f, 1f)
+
+    // Moving the dot (from Settings)
+    private var placing = false
+    private var placingGrab = false
+    private val doneRect = android.graphics.RectF()
 
     // Drag state
     private var dragging = false
@@ -133,14 +145,50 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         invalidate()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        ax = w - 12f * d
-        ay = h * 0.66f
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = loadAnchor()
+
+    /** Re-reads the dot's saved spot. */
+    fun loadAnchor() {
+        if (width == 0) return
+        val right = host.anchorRight()
+        side = if (right) 1f else -1f
+        ax = if (right) width - edgeInset else edgeInset
+        ay = (host.anchorY() * height).coerceIn(minY(), maxY())
+        tilt = bestTilt()
+        invalidate()
     }
 
+    private fun minY() = height * 0.28f
+    private fun maxY() = height - 70f * d
+
     private fun pt(r: Float, deg: Float): PointF {
-        val a = Math.toRadians(deg.toDouble())
-        return PointF(ax - r * cos(a).toFloat(), ay - r * sin(a).toFloat())
+        val a = Math.toRadians((deg + tilt).toDouble())
+        return PointF(ax - side * r * cos(a).toFloat(), ay - r * sin(a).toFloat())
+    }
+
+    /** Smallest tilt (degrees) that keeps all slots and ring names on screen. */
+    private fun bestTilt(): Float {
+        val top = 40f * d
+        val bottom = height - 40f * d
+        val pad = 30f * d
+        var best = 0f
+        var bestOver = Float.MAX_VALUE
+        for (k in 0..120) {
+            val t = if (k % 2 == 0) k / 2f else -(k + 1) / 2f // 0, -1, 1, -2, 2, ...
+            var over = 0f
+            fun check(r: Float, deg: Float) {
+                val a = Math.toRadians((deg + t).toDouble())
+                val x = ax - side * r * cos(a).toFloat()
+                val y = ay - r * sin(a).toFloat()
+                over += max(0f, top - (y - pad)) + max(0f, (y + pad) - bottom)
+                over += max(0f, pad - x) + max(0f, x + pad - width)
+            }
+            for (j in 0 until slots) check(slotRadius, slotAngle(j))
+            for (i in 0 until rings) check(catRadius, catAngles[i])
+            if (over < 0.5f) return t
+            if (over < bestOver) { bestOver = over; best = t }
+        }
+        return best
     }
 
     private fun catPt(i: Int) = pt(catRadius, catAngles[i])
@@ -154,15 +202,65 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     // ---------------------------------------------------------------- touch
 
+    /** Shows the rings faintly and lets you drag the dot anywhere; it snaps to the nearest edge. */
+    fun startPlacing() {
+        reset()
+        placing = true
+        placingGrab = false
+        bloom.to(1f)
+        invalidate()
+    }
+
+    private fun stopPlacing() {
+        placing = false
+        placingGrab = false
+        bloom.to(0f)
+        host.saveAnchor(side > 0f, ay / height)
+        performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        invalidate()
+    }
+
+    private fun onPlacingTouch(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (doneRect.contains(e.x, e.y)) { stopPlacing(); return }
+                placingGrab = true
+                press.to(1f)
+                movePlacing(e.x, e.y)
+            }
+            MotionEvent.ACTION_MOVE -> if (placingGrab) movePlacing(e.x, e.y)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!placingGrab) return
+                placingGrab = false
+                press.to(0f)
+                ax = if (side > 0f) width - edgeInset else edgeInset
+                tilt = bestTilt()
+                tick()
+                invalidate()
+            }
+        }
+    }
+
+    private fun movePlacing(x: Float, y: Float) {
+        val newSide = if (x > width / 2f) 1f else -1f
+        if (newSide != side) tick()
+        side = newSide
+        ax = x.coerceIn(edgeInset, width - edgeInset)
+        ay = y.coerceIn(minY(), maxY())
+        tilt = bestTilt()
+        invalidate()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val now = SystemClock.uptimeMillis()
+        if (placing) { onPlacingTouch(e); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (revealing) return true
                 if (hypot(e.x - ax, e.y - ay) < 84f * d) {
                     startDrag(e.x, e.y, now)
-                } else if (e.y < 260f * d) {
+                } else {
                     clockPressing = true
                     clockDownX = e.x
                     clockDownY = e.y
@@ -317,6 +415,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     /** Home pressed while already home: put everything away. */
     fun reset() {
         val now = SystemClock.uptimeMillis()
+        if (placing) stopPlacing()
         if (dragging) endDrag(now)
         if (revealing) { revealing = false; revealFade.to(0f) }
         invalidate()
@@ -345,8 +444,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
 
         canvas.drawColor(Retro.BG)
-        drawRestTop(canvas)
-        drawDragTop(canvas)
+        if (placing) {
+            drawPlacing(canvas)
+        } else {
+            drawRestTop(canvas)
+            drawDragTop(canvas)
+        }
         drawRings(canvas)
         drawCategories(canvas)
         drawSlots(canvas)
@@ -359,6 +462,45 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private val padX get() = 32f * d
     private val topY get() = 84f * d
+
+    private fun drawPlacing(c: Canvas) {
+        datePaint.color = Retro.DIM
+        datePaint.textSize = 13f * d
+        c.drawText("SETTINGS", padX, topY + 14f * d, datePaint)
+        labelPaint.color = Retro.INK
+        c.drawText("Move the dot", padX - 2f * d, topY + 76f * d, labelPaint)
+        datePaint.textSize = 15f * d
+        c.drawText("Drag it to where your thumb rests.", padX, topY + 110f * d, datePaint)
+        c.drawText("Left or right edge, any height.", padX, topY + 132f * d, datePaint)
+        datePaint.textSize = 16f * d
+        // Done pill
+        val w = 104f * d
+        val h = 48f * d
+        doneRect.set(padX, topY + 156f * d, padX + w, topY + 156f * d + h)
+        fill.color = Retro.RING[0]
+        c.drawRoundRect(doneRect, h / 2f, h / 2f, fill)
+        hintPaint.color = Retro.BG
+        hintPaint.textAlign = Paint.Align.CENTER
+        hintPaint.textSize = 15f * d
+        hintPaint.letterSpacing = 0.04f
+        val fm = hintPaint.fontMetrics
+        c.drawText("Done", doneRect.centerX(), doneRect.centerY() - (fm.ascent + fm.descent) / 2f, hintPaint)
+        hintPaint.textAlign = Paint.Align.LEFT
+        hintPaint.textSize = 12f * d
+        hintPaint.letterSpacing = 0.16f
+        // Faint preview of where the rings and slots will land
+        for (i in 0 until rings) {
+            val p = catPt(i)
+            catPaint.color = Retro.withAlpha(Retro.RING[i], 0.7f)
+            val cfm = catPaint.fontMetrics
+            c.drawText(host.ringName(i), p.x, p.y - (cfm.ascent + cfm.descent) / 2f, catPaint)
+        }
+        for (j in 0 until slots) {
+            val p = slotPt(j)
+            dashed.color = Retro.DASH
+            c.drawCircle(p.x, p.y, 28f * d, dashed)
+        }
+    }
 
     private fun drawRestTop(c: Canvas) {
         val a = 1f - topFade.value.coerceIn(0f, 1f)
@@ -382,6 +524,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             hintPaint.color = Retro.withAlpha(Retro.FAINT, a)
             c.drawText("HOLD THE DOT · DRAG TO A RING", padX, sy + 40f * d, hintPaint)
             c.drawText("FLICK UP FROM IT TO SEARCH", padX, sy + 60f * d, hintPaint)
+            c.drawText("HOLD ANYWHERE ELSE FOR SETTINGS", padX, sy + 80f * d, hintPaint)
         }
         c.restore()
     }
@@ -470,7 +613,14 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val a = p.coerceIn(0f, 1f)
             val ringColor = Retro.RING[r]
             val app = host.slotApp(r, j)
-            if (app != null) {
+            if (app != null && Glyph.fullColor && app.icon != null) {
+                Glyph.drawFull(c, app, x, y, radius, a)
+                if (sel > 0.01f) {
+                    stroke.color = Retro.withAlpha(ringColor, a * sel.coerceIn(0f, 1f))
+                    stroke.strokeWidth = 3f * d
+                    c.drawCircle(x, y, radius + 4f * d, stroke)
+                }
+            } else if (app != null) {
                 fill.color = Retro.withAlpha(Retro.blend(Retro.CHIP, ringColor, sel), a)
                 c.drawCircle(x, y, radius, fill)
                 stroke.color = Retro.withAlpha(ringColor, a * (0.35f + 0.65f * sel))

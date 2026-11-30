@@ -42,6 +42,7 @@ class MainActivity : Activity(), ArcView.Host {
         window.setDecorFitsSystemWindows(false)
 
         store = Store(this)
+        Glyph.fullColor = store.fullColorIcons
         repo = AppRepo(this)
         repo.reload()
 
@@ -58,6 +59,8 @@ class MainActivity : Activity(), ArcView.Host {
                     report(if (ok) "Home wallpaper matched." else "Couldn't set the wallpaper.")
                 }
             },
+            onMoveDot = { arc.startPlacing() },
+            onIconsChanged = { Glyph.fullColor = store.fullColorIcons; arc.invalidate() },
         )
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))
@@ -164,5 +167,14 @@ class MainActivity : Activity(), ArcView.Host {
 
     override fun editRings() {
         if (!setup.isShowing) setup.show(first = false)
+    }
+
+    override fun anchorRight(): Boolean = store.anchorRight
+
+    override fun anchorY(): Float = store.anchorY
+
+    override fun saveAnchor(right: Boolean, y: Float) {
+        store.anchorRight = right
+        store.anchorY = y
     }
 }

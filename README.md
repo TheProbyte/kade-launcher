@@ -8,7 +8,10 @@ A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL
 - **Let go on a ring** to open its first slot.
 - **Hold on a filled slot** for a moment to swap or clear it.
 - **Flick straight up** from the dot to search every app.
-- **Long-press the clock** to rename your rings.
+- **Hold anywhere else on the home screen** for Settings: rename rings, move the dot
+  (left or right edge, any height; the rings tilt to stay on screen), switch between themed
+  and full-color icons, check for updates, match the wallpaper.
+- Updates itself from this repo's Releases every few hours.
 - Haptic ticks as your thumb crosses each ring and slot.
 
 ## Install on your phone

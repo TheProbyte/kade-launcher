@@ -22,6 +22,8 @@ class AppEntry(
     val user: UserHandle,
     /** The app's themed (monochrome) icon layer, if it ships one. */
     val mono: Drawable?,
+    /** The app's normal full-color icon. */
+    val icon: Drawable?,
 ) {
     val letter: String = label.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 }
@@ -45,7 +47,7 @@ class AppRepo(private val ctx: Context) {
             .map { info ->
                 val icon = try { info.getIcon(0) } catch (e: Exception) { null }
                 val mono = (icon as? AdaptiveIconDrawable)?.monochrome?.mutate()
-                AppEntry(info.componentName.flattenToString(), info.label.toString(), info.componentName, user, mono)
+                AppEntry(info.componentName.flattenToString(), info.label.toString(), info.componentName, user, mono, icon?.mutate())
             }
             .sortedBy { it.label.lowercase() }
         apps = list
@@ -66,6 +68,20 @@ class AppRepo(private val ctx: Context) {
 
 /** Draws an app as a single-color glyph: its themed icon, or its first letter in Fraunces. */
 object Glyph {
+    /** Settings toggle: draw apps with their real full-color icons instead. */
+    var fullColor = false
+
+    /** Draws the app's full-color icon filling a circle of [radius]. Returns false if there is none (or the toggle is off). */
+    fun drawFull(c: Canvas, app: AppEntry, cx: Float, cy: Float, radius: Float, alpha: Float): Boolean {
+        val icon = app.icon
+        if (!fullColor || icon == null) return false
+        icon.setBounds((cx - radius).toInt(), (cy - radius).toInt(), (cx + radius).toInt(), (cy + radius).toInt())
+        icon.alpha = (255 * alpha.coerceIn(0f, 1f)).toInt()
+        icon.colorFilter = null
+        icon.draw(c)
+        return true
+    }
+
     private val letterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
     fun draw(c: Canvas, app: AppEntry, cx: Float, cy: Float, size: Float, color: Int) {

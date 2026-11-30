@@ -268,8 +268,10 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
 
         override fun onDraw(canvas: Canvas) {
             val r = width / 2f
+            val a = app ?: return
+            if (Glyph.drawFull(canvas, a, r, height / 2f, r, 1f)) return
             canvas.drawCircle(r, height / 2f, r, paint)
-            app?.let { Glyph.draw(canvas, it, r, height / 2f, r * 0.9f, Retro.INK) }
+            Glyph.draw(canvas, a, r, height / 2f, r * 0.9f, Retro.INK)
         }
     }
 }
