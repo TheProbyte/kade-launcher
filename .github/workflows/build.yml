@@ -29,12 +29,15 @@ jobs:
           fetch() {
             url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
               "https://api.github.com/repos/google/fonts/contents/ofl/$1" \
-              | jq -r '[.[] | select(.name|endswith(".ttf")) | select(.name|test("Italic")|not)][0].download_url')
+              | jq -r '[.[] | select(.name|endswith(".ttf")) | select(.name|test("Italic")|not)] | ((map(select(.name|test("\\[|-Regular"))) + .)[0].download_url)')
             echo "$1 -> $url"
             [ -n "$url" ] && [ "$url" != "null" ] && curl -fsSL "$url" -o "app/src/main/assets/fonts/$2" || echo "could not fetch $1"
           }
           fetch fraunces Fraunces.ttf
           fetch outfit Outfit.ttf
+          fetch righteous Righteous.ttf
+          fetch spacegrotesk SpaceGrotesk.ttf
+          fetch spacemono SpaceMono.ttf
           ls -la app/src/main/assets/fonts
 
       - name: Build

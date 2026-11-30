@@ -29,9 +29,9 @@ import kotlin.math.max
 
 /** Bottom sheet used to pick an app for a slot, swap/clear a slot, or search everything. */
 @SuppressLint("ViewConstructor")
-class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
+class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: Store) : FrameLayout(ctx) {
 
-    enum class Mode { PICK, EDIT, SEARCH }
+    enum class Mode { PICK, EDIT, SEARCH, HIDDEN }
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -41,6 +41,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
     private val kicker = TextView(ctx)
     private val title = TextView(ctx)
     private val cancel = TextView(ctx)
+    private val action = TextView(ctx)
+    private val selected = LinkedHashSet<String>()
+    private var selecting = false
+    private var baseKicker = ""
+    private var baseColor = Retro.INK
     private val clear = TextView(ctx)
     private val search = EditText(ctx)
     private val grid = GridView(ctx)
@@ -89,6 +94,14 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
         titles.addView(kicker)
         titles.addView(title)
         header.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        action.typeface = Fonts.bodyMedium
+        action.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        action.setTextColor(Retro.BG)
+        action.background = GradientDrawable().apply { setColor(Retro.RING[0]); cornerRadius = 22f * d }
+        action.setPadding(dp(18), dp(12), dp(18), dp(12))
+        action.visibility = GONE
+        action.setOnClickListener { applySelection() }
+        header.addView(action)
         cancel.text = "Cancel"
         cancel.typeface = Fonts.body
         cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -145,7 +158,21 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
         grid.clipToPadding = false
         grid.setPadding(0, dp(16), 0, dp(16))
         grid.adapter = adapter
-        grid.setOnItemClickListener { _, _, position, _ -> filtered.getOrNull(position)?.let { choose(it) } }
+        grid.setOnItemClickListener { _, _, position, _ ->
+            val app = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            if (selecting || mode == Mode.HIDDEN) toggle(app) else choose(app)
+        }
+        grid.setOnItemLongClickListener { _, _, position, _ ->
+            val app = filtered.getOrNull(position)
+            if (app != null && (mode == Mode.SEARCH || mode == Mode.HIDDEN)) {
+                selecting = true
+                toggle(app)
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                true
+            } else {
+                false
+            }
+        }
         panel.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.BOTTOM))
@@ -169,12 +196,15 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
         this.mode = mode
         this.onChoose = onChoose
         this.onClear = onClear
-        kicker.text = kickerText
-        kicker.setTextColor(color)
+        baseKicker = kickerText
+        baseColor = color
+        selected.clear()
+        selecting = false
         title.text = titleText
         clear.visibility = if (mode == Mode.EDIT) VISIBLE else GONE
         search.setText("")
         refilter("")
+        updateHeader()
         grid.setSelection(0)
 
         val h = resources.displayMetrics.heightPixels
@@ -209,6 +239,42 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
 
     fun refresh() = refilter(search.text?.toString() ?: "")
 
+    private fun toggle(app: AppEntry) {
+        if (!selected.add(app.key)) selected.remove(app.key)
+        if (selected.isEmpty() && mode != Mode.HIDDEN) selecting = false
+        adapter.notifyDataSetChanged()
+        updateHeader()
+    }
+
+    private fun updateHeader() {
+        val n = selected.size
+        if (n > 0) {
+            kicker.text = "$n SELECTED · TAP MORE"
+            kicker.setTextColor(Retro.RING[1])
+            action.text = if (mode == Mode.HIDDEN) "Unhide $n" else "Hide $n"
+            action.visibility = VISIBLE
+        } else {
+            kicker.text = when {
+                mode == Mode.HIDDEN && filtered.isEmpty() -> "NOTHING HIDDEN YET"
+                mode == Mode.HIDDEN -> "TAP APPS TO SELECT · THEN UNHIDE"
+                mode == Mode.SEARCH -> "$baseKicker · HOLD AN APP TO HIDE IT"
+                else -> baseKicker
+            }
+            kicker.setTextColor(baseColor)
+            action.visibility = GONE
+        }
+    }
+
+    private fun applySelection() {
+        val now = store.hidden.toMutableSet()
+        if (mode == Mode.HIDDEN) now.removeAll(selected) else now.addAll(selected)
+        store.hidden = now
+        selected.clear()
+        selecting = false
+        refresh()
+        updateHeader()
+    }
+
     private fun choose(app: AppEntry) {
         val cb = onChoose
         hide()
@@ -217,9 +283,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
 
     private fun refilter(q: String) {
         val needle = q.trim().lowercase()
-        filtered = if (needle.isEmpty()) repo.apps else {
-            val starts = repo.apps.filter { it.label.lowercase().startsWith(needle) }
-            val contains = repo.apps.filter { !it.label.lowercase().startsWith(needle) && it.label.lowercase().contains(needle) }
+        val hidden = store.hidden
+        val base = if (mode == Mode.HIDDEN) repo.apps.filter { it.key in hidden } else repo.apps.filter { it.key !in hidden }
+        filtered = if (needle.isEmpty()) base else {
+            val starts = base.filter { it.label.lowercase().startsWith(needle) }
+            val contains = base.filter { !it.label.lowercase().startsWith(needle) && it.label.lowercase().contains(needle) }
             starts + contains
         }
         adapter.notifyDataSetChanged()
@@ -231,7 +299,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val cell = (convertView as? AppCell) ?: AppCell(context)
-            cell.bind(filtered[position])
+            val app = filtered[position]
+            cell.bind(app, app.key in selected)
             return cell
         }
     }
@@ -254,24 +323,36 @@ class PickerSheet(ctx: Context, private val repo: AppRepo) : FrameLayout(ctx) {
             addView(label, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (6 * d).toInt() })
         }
 
-        fun bind(app: AppEntry) {
+        fun bind(app: AppEntry, isSelected: Boolean) {
             glyph.app = app
+            glyph.picked = isSelected
             label.text = app.label
+            label.setTextColor(if (isSelected) Retro.RING[1] else Color.parseColor("#D8CBB6"))
             contentDescription = app.label
         }
     }
 
     private class GlyphView(ctx: Context) : View(ctx) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Retro.CHIP }
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Retro.RING[1]
+            strokeWidth = 3f * resources.displayMetrics.density
+        }
         var app: AppEntry? = null
+            set(v) { field = v; invalidate() }
+        var picked = false
             set(v) { field = v; invalidate() }
 
         override fun onDraw(canvas: Canvas) {
-            val r = width / 2f
             val a = app ?: return
-            if (Glyph.drawFull(canvas, a, r, height / 2f, r, 1f)) return
-            canvas.drawCircle(r, height / 2f, r, paint)
-            Glyph.draw(canvas, a, r, height / 2f, r * 0.9f, Retro.INK)
+            val inset = if (picked) 6f * resources.displayMetrics.density else 0f
+            val r = width / 2f - inset
+            if (!Glyph.drawFull(canvas, a, width / 2f, height / 2f, r, if (picked) 0.6f else 1f)) {
+                canvas.drawCircle(width / 2f, height / 2f, r, paint)
+                Glyph.draw(canvas, a, width / 2f, height / 2f, r * 0.9f, Retro.INK)
+            }
+            if (picked) canvas.drawCircle(width / 2f, height / 2f, width / 2f - ring.strokeWidth / 2f, ring)
         }
     }
 }

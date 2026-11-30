@@ -2,15 +2,18 @@
 
 A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL.
 
-- A clock, and a dot on the right edge. **Hold the dot and drag.**
-- Three rings bloom out (you name them on first launch). Slide onto one and its five slots fly out.
+- A clock, a dot, and up to 5 **quick apps** in a small arc around the dot: tap to open, hold to swap.
+- **Hold the dot and drag.**
+- 3–5 rings bloom out (you name them). Slide onto one and its 5–7 slots fly out. Once you're past
+  the ring names the ring locks, so you can sweep across to any slot. Slide back onto the dot to cancel.
 - **Let go on a slot** to open its app. Empty slots ask which app should live there, then remember it.
 - **Let go on a ring** to open its first slot.
 - **Hold on a filled slot** for a moment to swap or clear it.
 - **Flick straight up** from the dot to search every app.
-- **Hold anywhere else on the home screen** for Settings: rename rings, move the dot
-  (left or right edge, any height; the rings tilt to stay on screen), switch between themed
-  and full-color icons, check for updates, match the wallpaper.
+- **Flick up from the dot to search.** Hold an app in search to select it, tap more, then Hide.
+- **Hold anywhere else on the home screen** for Settings: ring and slot counts, quick apps, ring size,
+  move the dot anywhere, themed or full-color icons, clock font, backdrop (film grain or your photo),
+  hide the status bar, vibration strength, animation speed, hidden apps, updates.
 - Updates itself from this repo's Releases every few hours.
 - Haptic ticks as your thumb crosses each ring and slot.
 

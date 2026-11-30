@@ -19,9 +19,12 @@ object Retro {
         Color.parseColor("#E2702F"), // burnt orange
         Color.parseColor("#E8B53A"), // mustard
         Color.parseColor("#3E9E94"), // teal
+        Color.parseColor("#C9553F"), // brick
+        Color.parseColor("#9AA04A"), // avocado
     )
+    val QUICK = Color.parseColor("#F3E7D3")
     val STRIPE = intArrayOf(Color.parseColor("#8A4B2A"), RING[0], RING[1], RING[2])
-    val DEFAULT_NAMES = arrayOf("Make", "People", "Everyday")
+    val DEFAULT_NAMES = arrayOf("Make", "People", "Everyday", "Watch", "Tools")
 
     fun withAlpha(color: Int, alpha: Float): Int {
         val a = (Color.alpha(color) * alpha.coerceIn(0f, 1f)).toInt()
@@ -50,6 +53,10 @@ object Fonts {
         private set
     private var ready = false
 
+    val clockNames = arrayOf("Soft serif", "Retro", "Grotesk", "Mono", "Thin")
+    private val clocks = arrayOfNulls<Typeface>(5)
+    fun clock(i: Int): Typeface = clocks[i.coerceIn(0, clocks.size - 1)] ?: displayBig
+
     fun init(ctx: Context) {
         if (ready) return
         val serif = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
@@ -59,12 +66,19 @@ object Fonts {
         body = load(ctx, "fonts/Outfit.ttf", "'wght' 400") ?: sans
         bodyMedium = load(ctx, "fonts/Outfit.ttf", "'wght' 500")
             ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        clocks[0] = displayBig
+        clocks[1] = load(ctx, "fonts/Righteous.ttf", "") ?: Typeface.create("sans-serif-black", Typeface.NORMAL)
+        clocks[2] = load(ctx, "fonts/SpaceGrotesk.ttf", "'wght' 500") ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        clocks[3] = load(ctx, "fonts/SpaceMono.ttf", "") ?: Typeface.MONOSPACE
+        clocks[4] = load(ctx, "fonts/Outfit.ttf", "'wght' 200") ?: Typeface.create("sans-serif-thin", Typeface.NORMAL)
         ready = true
     }
 
     private fun load(ctx: Context, path: String, axes: String): Typeface? = try {
         ctx.assets.open(path).close()
-        Typeface.Builder(ctx.assets, path).setFontVariationSettings(axes).build()
+        val b = Typeface.Builder(ctx.assets, path)
+        if (axes.isNotEmpty()) b.setFontVariationSettings(axes)
+        b.build()
     } catch (e: Exception) {
         null
     }

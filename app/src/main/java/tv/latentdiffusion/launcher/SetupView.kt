@@ -19,15 +19,17 @@ import android.widget.TextView
 
 /** First-launch screen, and later the Settings screen (hold anywhere on the home screen). */
 @SuppressLint("ViewConstructor")
-class SetupView(
-    ctx: Context,
-    private val store: Store,
-    private val onDone: () -> Unit,
-    private val onCheckUpdates: ((String) -> Unit) -> Unit,
-    private val onMatchWallpaper: ((String) -> Unit) -> Unit,
-    private val onMoveDot: () -> Unit,
-    private val onIconsChanged: () -> Unit,
-) : ScrollView(ctx) {
+class SetupView(ctx: Context, private val store: Store, private val actions: Actions) : ScrollView(ctx) {
+
+    interface Actions {
+        fun onDone()
+        fun settingsChanged()
+        fun checkUpdates(report: (String) -> Unit)
+        fun matchWallpaper(report: (String) -> Unit)
+        fun moveDot()
+        fun openHidden()
+        fun pickPhoto()
+    }
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -35,11 +37,12 @@ class SetupView(
     private val content = LinearLayout(ctx)
     private val title = TextView(ctx)
     private val body = TextView(ctx)
-    private val fields = Array(Store.RINGS) { EditText(ctx) }
+    private val fieldRows = ArrayList<View>()
+    private val fields = Array(Store.MAX_RINGS) { EditText(ctx) }
     private val start = TextView(ctx)
     private val extras = LinearLayout(ctx)
     private val status = TextView(ctx)
-    private lateinit var iconsLink: TextView
+    private val refreshers = ArrayList<() -> Unit>()
 
     init {
         setBackgroundColor(Retro.BG)
@@ -68,7 +71,8 @@ class SetupView(
         body.setLineSpacing(0f, 1.25f)
         content.addView(body, lp().apply { topMargin = dp(16) })
 
-        for (i in 0 until Store.RINGS) {
+        for (i in 0 until Store.MAX_RINGS) {
+            val group = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val dot = View(ctx).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Retro.RING[i]) }
@@ -82,47 +86,19 @@ class SetupView(
             f.hint = Retro.DEFAULT_NAMES[i]
             f.isSingleLine = true
             f.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-            f.imeOptions = if (i < Store.RINGS - 1) EditorInfo.IME_ACTION_NEXT else EditorInfo.IME_ACTION_DONE
+            f.imeOptions = EditorInfo.IME_ACTION_NEXT
             f.background = null
             f.setPadding(0, dp(8), 0, dp(8))
             row.addView(f, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            content.addView(row, lp().apply { topMargin = dp(if (i == 0) 28 else 10) })
-            val line = View(ctx).apply { setBackgroundColor(Retro.GUIDE) }
-            content.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply { marginStart = dp(28) })
+            group.addView(row)
+            group.addView(View(ctx).apply { setBackgroundColor(Retro.GUIDE) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply { marginStart = dp(28) })
+            fieldRows.add(group)
+            content.addView(group, lp().apply { topMargin = dp(if (i == 0) 28 else 10) })
         }
 
-        extras.orientation = LinearLayout.VERTICAL
-        fun link(text: String, onClick: () -> Unit) = TextView(ctx).apply {
-            this.text = text
-            typeface = Fonts.bodyMedium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTextColor(Retro.INK)
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { onClick() }
-        }
-        val section = TextView(ctx).apply {
-            text = "SETTINGS"
-            typeface = Fonts.bodyMedium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            letterSpacing = 0.16f
-            setTextColor(Retro.DIM)
-            setPadding(0, 0, 0, dp(4))
-        }
-        extras.addView(section)
-        extras.addView(link("Move the dot") { saveNames(); hide(); onMoveDot() })
-        iconsLink = link("") {
-            store.fullColorIcons = !store.fullColorIcons
-            refreshIconsLink()
-            onIconsChanged()
-        }
-        extras.addView(iconsLink)
-        extras.addView(link("Check for updates") { onCheckUpdates { status.text = it } })
-        extras.addView(link("Match home wallpaper to the launcher") { onMatchWallpaper { status.text = it } })
-        status.typeface = Fonts.body
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        status.setTextColor(Retro.DIM)
-        extras.addView(status)
-        content.addView(extras, lp().apply { topMargin = dp(28) })
+        buildExtras()
+        content.addView(extras, lp().apply { topMargin = dp(32) })
 
         content.addView(View(ctx), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(32) })
 
@@ -133,7 +109,6 @@ class SetupView(
         start.setPadding(dp(28), dp(16), dp(28), dp(16))
         start.setOnClickListener { finish() }
         content.addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
 
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -147,21 +122,134 @@ class SetupView(
 
     private fun lp() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
+    private fun section(text: String) {
+        extras.addView(TextView(context).apply {
+            this.text = text
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            letterSpacing = 0.16f
+            setTextColor(Retro.DIM)
+            setPadding(0, dp(22), 0, dp(4))
+        })
+    }
+
+    /** A row like "Rings ........ 4" that changes when tapped. */
+    private fun choice(label: String, value: () -> String, styleValue: ((TextView) -> Unit)? = null, onTap: () -> Unit): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(13), 0, dp(13))
+            isClickable = true
+        }
+        val l = TextView(context).apply {
+            text = label
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Retro.INK)
+        }
+        val v = TextView(context).apply {
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Retro.RING[1])
+        }
+        row.addView(l, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(v)
+        val refresh = {
+            v.text = value()
+            styleValue?.invoke(v)
+        }
+        refreshers.add(refresh)
+        row.setOnClickListener {
+            onTap()
+            refreshAll()
+            actions.settingsChanged()
+        }
+        extras.addView(row)
+        return row
+    }
+
+    private fun link(text: () -> String, onTap: () -> Unit): View {
+        val t = TextView(context).apply {
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Retro.INK)
+            setPadding(0, dp(13), 0, dp(13))
+            setOnClickListener { onTap() }
+        }
+        refreshers.add { t.text = text() }
+        extras.addView(t)
+        return t
+    }
+
+    private lateinit var photoRow: View
+
+    private fun buildExtras() {
+        extras.orientation = LinearLayout.VERTICAL
+
+        section("RINGS")
+        choice("Rings", { "${store.ringCount}" }) { store.ringCount = if (store.ringCount >= Store.MAX_RINGS) 3 else store.ringCount + 1 }
+        choice("Slots per ring", { "${store.slotCount}" }) { store.slotCount = if (store.slotCount >= Store.MAX_SLOTS) 5 else store.slotCount + 1 }
+        choice("Quick apps by the dot", { if (store.quickCount == 0) "Off" else "${store.quickCount}" }) {
+            store.quickCount = when (store.quickCount) { 5 -> 3; 3 -> 0; else -> 5 }
+        }
+        choice("Ring size", { arrayOf("Small", "Medium", "Large")[store.ringSize.coerceIn(0, 2)] }) { store.ringSize = (store.ringSize + 1) % 3 }
+        link({ "Move the dot" }) { saveNames(); hide(); actions.moveDot() }
+        link({ "Reset the dot's position" }) { store.resetAnchor(); actions.settingsChanged(); status.text = "Dot moved back to the right edge." }
+
+        section("LOOK")
+        choice("Icons", { if (store.fullColorIcons) "Full color" else "Themed" }) { store.fullColorIcons = !store.fullColorIcons }
+        choice("Clock font", { Fonts.clockNames[store.clockFont.coerceIn(0, Fonts.clockNames.size - 1)] },
+            styleValue = { it.typeface = Fonts.clock(store.clockFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
+            store.clockFont = (store.clockFont + 1) % Fonts.clockNames.size
+        }
+        choice("Backdrop", { arrayOf("None", "Film grain", "Photo")[store.backdrop.coerceIn(0, 2)] }) {
+            when (store.backdrop) {
+                0 -> store.backdrop = 1
+                1 -> actions.pickPhoto() // becomes "Photo" once you pick one
+                else -> store.backdrop = 0
+            }
+        }
+        photoRow = link({ "Change backdrop photo" }) { actions.pickPhoto() }
+        choice("Status bar on home", { if (store.hideStatusBar) "Hidden" else "Shown" }) { store.hideStatusBar = !store.hideStatusBar }
+
+        section("FEEL")
+        choice("Vibration", { arrayOf("Off", "Light", "Strong")[store.haptics.coerceIn(0, 2)] }) { store.haptics = (store.haptics + 1) % 3 }
+        choice("Animation", { arrayOf("Calm", "Normal", "Snappy")[store.animSpeed.coerceIn(0, 2)] }) { store.animSpeed = (store.animSpeed + 1) % 3 }
+
+        section("APPS & UPDATES")
+        link({ "Hidden apps (${store.hidden.size})" }) { saveNames(); hide(); actions.openHidden() }
+        link({ "Check for updates" }) { actions.checkUpdates { status.text = it } }
+        link({ "Match home wallpaper to the launcher" }) { actions.matchWallpaper { status.text = it } }
+
+        status.typeface = Fonts.body
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        status.setTextColor(Retro.DIM)
+        status.setPadding(0, dp(8), 0, 0)
+        extras.addView(status)
+    }
+
+    fun refreshAll() {
+        refreshers.forEach { it() }
+        for (i in 0 until Store.MAX_RINGS) fieldRows[i].visibility = if (i < store.ringCount) VISIBLE else GONE
+        photoRow.visibility = if (store.backdrop == 2) VISIBLE else GONE
+    }
+
     val isShowing get() = visibility == VISIBLE
 
     fun show(first: Boolean) {
-        title.text = if (first) "Name your\nthree rings." else "Your rings."
+        title.text = if (first) "Name your\nthree rings." else "Settings"
         body.text = if (first) {
             "Apps start empty. The first time you drag to a slot, you pick what lives there. " +
                 "Hold on a filled slot to swap it. Hold anywhere on the home screen for settings."
         } else {
-            "Rename your rings, or change how the launcher works below."
+            "Your rings"
         }
-        refreshIconsLink()
         start.text = if (first) "Start  →" else "Done"
-        for (i in 0 until Store.RINGS) fields[i].setText(store.rawName(i))
+        for (i in 0 until Store.MAX_RINGS) fields[i].setText(store.rawName(i))
         extras.visibility = if (first) GONE else VISIBLE
         status.text = "Version ${Updater.versionName(context)}"
+        refreshAll()
+        scrollTo(0, 0)
         visibility = VISIBLE
         alpha = 0f
         translationY = 24f * d
@@ -173,18 +261,19 @@ class SetupView(
         animate().alpha(0f).translationY(-16f * d).setDuration(240L).withEndAction { visibility = GONE }.start()
     }
 
-    private fun refreshIconsLink() {
-        iconsLink.text = if (store.fullColorIcons) "Icons: full color  ·  tap for themed" else "Icons: themed  ·  tap for full color"
+    fun setStatus(text: String) {
+        status.text = text
+        refreshAll()
     }
 
     private fun saveNames() {
-        for (i in 0 until Store.RINGS) store.setName(i, fields[i].text?.toString() ?: "")
+        for (i in 0 until Store.MAX_RINGS) store.setName(i, fields[i].text?.toString() ?: "")
     }
 
     private fun finish() {
         saveNames()
         store.setupDone = true
         hide()
-        onDone()
+        actions.onDone()
     }
 }
