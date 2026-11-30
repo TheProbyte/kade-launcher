@@ -95,6 +95,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun onStop() {
         super.onStop()
+        arc.clearReveal()
         try { unregisterReceiver(timeReceiver) } catch (e: Exception) { }
     }
 

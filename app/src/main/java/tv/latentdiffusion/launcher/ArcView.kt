@@ -512,13 +512,17 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         invalidate()
     }
 
-    /** Called when the launcher comes back to the front. */
+    /** Called when the launcher comes back to the front: never replay the open animation. */
     fun onReturned() {
-        if (revealing && revealLaunched) {
-            revealing = false
-            revealFade.to(0f)
-            invalidate()
-        }
+        if (revealLaunched) clearReveal()
+    }
+
+    /** Drops the color flood instantly (the app it opened now covers us). */
+    fun clearReveal() {
+        revealing = false
+        revealApp = null
+        revealFade.snap(0f)
+        invalidate()
     }
 
     /** Home pressed while already home: put everything away. */
