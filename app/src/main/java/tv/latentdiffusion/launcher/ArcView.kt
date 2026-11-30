@@ -104,6 +104,14 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val press = Spring(0f, 500f, 0.5f)
     private val quickVis = Spring(1f, 320f, 0.75f)
     private val quickPressS = Array(Store.MAX_QUICK) { Spring(0f, 600f, 0.5f) }
+    // Revolver: the quick arc spins half a turn around the dot to swap between two sets.
+    private val quickRot = Spring(0f, 150f, 0.78f)
+    private var quickRotTarget = 0
+    private var qSwipe = false
+    private var qDownX = 0f
+    private var qDownY = 0f
+    private fun quickPage() = Math.floorMod(quickRotTarget, 2).coerceAtMost(host.prefs.quickSets - 1)
+    private fun quickIndex(i: Int) = quickPage() * 5 + i
     private val catP = Array(maxRings) { Spring(0f, 340f, 0.62f) }
     private val catHi = Array(maxRings) { Spring(0f, 520f, 0.55f) }
     private val slotP = Array(maxRings) { Array(maxSlots) { Spring(0f, 320f, 0.58f) } }
@@ -217,7 +225,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             quickDown = -1
             quickPressS[i].to(0f)
             buzz(LONG)
-            host.pickForQuick(i, host.quickApp(i) != null)
+            host.pickForQuick(quickIndex(i), host.quickApp(quickIndex(i)) != null)
             invalidate()
         }
     }
@@ -397,6 +405,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     startDrag(e.x, e.y, now)
                     return true
                 }
+                val qd = hypot(e.x - ax, e.y - ay)
+                val inQuickZone = quickN > 0 && qd < quickRadius + 44f * d
+                if (inQuickZone) {
+                    qSwipe = true
+                    qDownX = e.x
+                    qDownY = e.y
+                }
                 val qi = quickHit(e.x, e.y)
                 if (qi >= 0) {
                     quickDown = qi
@@ -407,6 +422,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     invalidate()
                     return true
                 }
+                if (inQuickZone) return true
                 bgPressing = true
                 bgTapCandidate = true
                 bgSwiped = false
@@ -434,11 +450,21 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                         }
                     }
                 }
+                if (qSwipe) {
+                    val dx = e.x - qDownX
+                    val dy = e.y - qDownY
+                    if (abs(dy) > 34f * d && abs(dy) > abs(dx) * 1.2f) {
+                        qSwipe = false
+                        cancelQuick()
+                        flipQuick(if (dy < 0) 1 else -1)
+                    }
+                }
                 if (quickDown >= 0 && hypot(e.x - quickDownX, e.y - quickDownY) > 16f * d) cancelQuick()
                 if (dragging) onDragMove(e.x, e.y, now)
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                qSwipe = false
                 val wasTap = bgTapCandidate && !bgSwiped && now - bgDownTime < 350L
                 bgTracking = false
                 cancelBg()
@@ -447,8 +473,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 if (quickDown >= 0) {
                     val i = quickDown
                     cancelQuick()
-                    val app = host.quickApp(i)
-                    if (app != null) startReveal(app, Retro.QUICK, quickPt(i), now) else host.pickForQuick(i, false)
+                    val app = host.quickApp(quickIndex(i))
+                    if (app != null) startReveal(app, Retro.QUICK, quickPt(i), now) else host.pickForQuick(quickIndex(i), false)
                 }
                 if (dragging) onDragEnd(now)
                 return true
@@ -481,6 +507,14 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             lastTapX = x
             lastTapY = y
         }
+    }
+
+    private fun flipQuick(dir: Int) {
+        if (host.prefs.quickSets < 2) return
+        quickRotTarget += dir
+        quickRot.to(quickRotTarget.toFloat())
+        buzz(TICK)
+        invalidate()
     }
 
     private fun quickHit(x: Float, y: Float): Int {
@@ -801,6 +835,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = revealFade.step(dt, now) or moving
         moving = folderP.step(dt, now) or moving
         moving = dragX.step(dt, now) or moving
+        moving = quickRot.step(dt, now) or moving
         moving = dragY.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (i in 0 until maxRings) {
@@ -1054,7 +1089,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     /** True when the frosted-glass look is on (photo backdrop + glass ring style), with the blur ready. */
     private fun glassReady(): Boolean {
         val rs = host.prefs.ringStyle
-        if (host.prefs.backdrop != 2 || !(rs == 0 || rs == 3 || rs == 4)) return false
+        if (host.prefs.backdrop != 2 || !(rs == 0 || rs == 3 || rs == 4 || rs == 5)) return false
         val photo = host.backdropBitmap() ?: return false
         if (host.backdropBlurred() == null) return false
         prepareGlass(photo)
@@ -1069,6 +1104,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val style = host.prefs.ringStyle
         val glass = glassReady()
         when {
+            style == 5 -> {
+                // Discs only: no band, just a faint arc the frosted discs sit on.
+                stroke.color = Retro.withAlpha(Retro.INK, 0.12f * a)
+                stroke.strokeWidth = 1f * d
+                c.drawCircle(ax, ay, r, stroke)
+            }
             style == 2 -> {
                 stroke.color = Retro.withAlpha(Retro.INK, 0.18f * a)
                 stroke.strokeWidth = 1f * d
@@ -1292,13 +1333,32 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private fun drawQuick(c: Canvas) {
         val v = quickVis.value
         if (quickN <= 0 || v <= 0.01f || placing) return
-        for (i in 0 until quickN) {
-            val target = quickPt(i)
-            val x = lerp(ax, target.x, v)
-            val y = lerp(ay, target.y, v)
-            val pr = quickPressS[i].value
-            val radius = quickR0 * (0.5f + 0.5f * v) * (1f - 0.12f * pr)
-            drawAppCircle(c, host.quickApp(i), x, y, radius, v.coerceIn(0f, 1f), pr * 0.5f, Retro.QUICK)
+        val sets = host.prefs.quickSets
+        val rot = quickRot.value
+        val page = quickPage()
+        for (p in 0 until sets) {
+            // The copy of set p closest to the current spin: it sits at a multiple of half a turn.
+            var m = Math.round(rot)
+            if (Math.floorMod(m, 2) != p) m += if (rot > m) 1 else -1
+            val off = if (sets == 1) 0f else (m - rot) * 180f
+            if (abs(off) > 175f) continue
+            val fade = (1f - ((abs(off) - 50f) / 110f)).coerceIn(0f, 1f)
+            for (i in 0 until quickN) {
+                val target = pt(quickRadius, quickAngle(i) + off)
+                val x = lerp(ax, target.x, v)
+                val y = lerp(ay, target.y, v)
+                val pr = if (p == page) quickPressS[i].value else 0f
+                val radius = quickR0 * (0.5f + 0.5f * v) * (1f - 0.12f * pr)
+                drawAppCircle(c, host.quickApp(p * 5 + i), x, y, radius, v.coerceIn(0f, 1f) * fade, pr * 0.5f, Retro.QUICK)
+            }
+        }
+        if (sets == 2 && v > 0.01f) {
+            // Two tiny dots under the arc show which set you're on.
+            for (k in 0..1) {
+                val q = pt(quickRadius, quickAngle(quickN - 1) - 22f - k * 7f)
+                fill.color = Retro.withAlpha(Retro.INK, v * (if (k == page) 0.85f else 0.25f))
+                c.drawCircle(q.x, q.y, 2.6f * d, fill)
+            }
         }
     }
 

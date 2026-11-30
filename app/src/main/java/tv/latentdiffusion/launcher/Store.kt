@@ -61,6 +61,11 @@ class Store(ctx: Context) {
         get() = int("quick_count", 5)
         set(v) = setInt("quick_count", v)
 
+    /** How many sets of quick apps you can swipe between (1 or 2). */
+    var quickSets: Int
+        get() = int("quick_sets", 2).coerceIn(1, 2)
+        set(v) = setInt("quick_sets", v)
+
     /** 0 small, 1 medium, 2 large. */
     var ringSize: Int
         get() = int("ring_size", 1)
@@ -203,6 +208,6 @@ class Store(ctx: Context) {
     companion object {
         const val MAX_RINGS = 5
         const val MAX_SLOTS = 7
-        const val MAX_QUICK = 5
+        const val MAX_QUICK = 10 // two sets of five
     }
 }

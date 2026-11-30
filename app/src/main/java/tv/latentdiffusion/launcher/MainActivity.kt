@@ -322,7 +322,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun pickForQuick(index: Int, editing: Boolean) {
         sheet.show(
             mode = if (editing) PickerSheet.Mode.EDIT else PickerSheet.Mode.PICK,
-            kickerText = "QUICK APP ${index + 1}",
+            kickerText = "QUICK SET ${index / 5 + 1} · APP ${index % 5 + 1}",
             color = Retro.INK,
             titleText = if (editing) "Swap or clear" else "One tap opens…",
             onChoose = { app -> store.setQuick(index, app.key); arc.invalidate() },

@@ -236,9 +236,10 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         choice("Quick apps by the dot", { if (store.quickCount == 0) "Off" else "${store.quickCount}" }) {
             store.quickCount = when (store.quickCount) { 5 -> 3; 3 -> 0; else -> 5 }
         }
+        choice("Quick app sets (swipe to switch)", { "${store.quickSets}" }) { store.quickSets = if (store.quickSets == 2) 1 else 2 }
         choice("Ring size", { arrayOf("Small", "Medium", "Large")[store.ringSize.coerceIn(0, 2)] }) { store.ringSize = (store.ringSize + 1) % 3 }
-        choice("Ring style", { arrayOf("Glass", "Solid", "Outline", "Soft glass", "Glass pane")[store.ringStyle.coerceIn(0, 4)] }) {
-            store.ringStyle = (store.ringStyle + 1) % 5
+        choice("Ring style", { arrayOf("Glass", "Solid", "Outline", "Soft glass", "Glass pane", "Discs only")[store.ringStyle.coerceIn(0, 5)] }) {
+            store.ringStyle = (store.ringStyle + 1) % 6
         }
         choice("Lock layout (no accidental swaps)", { if (store.lockLayout) "On" else "Off" }) { store.lockLayout = !store.lockLayout }
         link({ "Fill empty slots with my most-used apps" }) { actions.fillRings { status.text = it; refreshAll() } }
