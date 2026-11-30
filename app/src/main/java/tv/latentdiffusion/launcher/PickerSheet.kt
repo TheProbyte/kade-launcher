@@ -344,6 +344,61 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     fun refresh() = refilter(search.text?.toString() ?: "")
 
+    // Swipe down anywhere on the sheet to close it (the list only gives way when it's scrolled to the top).
+    private var dragStartY = 0f
+    private var dragStartX = 0f
+    private var draggingSheet = false
+    private var dragStartTime = 0L
+
+    override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (!isOpen) return false
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                dragStartY = ev.rawY
+                dragStartX = ev.rawX
+                dragStartTime = ev.eventTime
+                draggingSheet = false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val dy = ev.rawY - dragStartY
+                val dx = ev.rawX - dragStartX
+                if (dy > 18f * d && dy > kotlin.math.abs(dx) * 1.3f) {
+                    val loc = IntArray(2)
+                    grid.getLocationOnScreen(loc)
+                    val inGrid = ev.rawY >= loc[1] && ev.rawY <= loc[1] + grid.height
+                    if (!inGrid || !grid.canScrollVertically(-1)) {
+                        draggingSheet = true
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (!draggingSheet) return super.onTouchEvent(ev)
+        val dy = (ev.rawY - dragStartY).coerceAtLeast(0f)
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_MOVE -> {
+                panel.translationY = dy
+                scrim.alpha = (1f - dy / (panel.height.coerceAtLeast(1))).coerceIn(0f, 1f)
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                draggingSheet = false
+                val fast = dy / kotlin.math.max(1L, ev.eventTime - dragStartTime) > 0.9f
+                if (dy > 110f * d || fast) {
+                    hide()
+                } else {
+                    panel.animate().translationY(0f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
+                    scrim.animate().alpha(1f).setDuration(220L).start()
+                }
+            }
+        }
+        return true
+    }
+
     /** Edit a folder: name it and tap the apps that go in it. */
     fun showFolder(name: String, keys: List<String>, color: Int, onSave: (String, List<String>) -> Unit, onRemove: () -> Unit) {
         show(Mode.FOLDER, "FOLDER", color, "Folder", onChoose = { }, onClear = onRemove)
@@ -508,6 +563,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             return
         }
         if (n > 0) {
+            kicker.visibility = VISIBLE
             kicker.text = "$n SELECTED · TAP MORE"
             kicker.setTextColor(Retro.RING[1])
             action.text = if (mode == Mode.HIDDEN) "Unhide $n" else "Hide $n"
@@ -516,10 +572,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             kicker.text = when {
                 mode == Mode.HIDDEN && filtered.isEmpty() -> "NOTHING HIDDEN YET"
                 mode == Mode.HIDDEN -> "TAP APPS TO SELECT · THEN UNHIDE"
-                mode == Mode.SEARCH -> "$baseKicker · HOLD AN APP TO HIDE IT"
+                mode == Mode.SEARCH -> ""
                 else -> baseKicker
             }
             kicker.setTextColor(baseColor)
+            kicker.visibility = if (kicker.text.isNullOrEmpty()) GONE else VISIBLE
             action.visibility = GONE
         }
     }

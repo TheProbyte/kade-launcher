@@ -377,6 +377,33 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         glanceImpl.openPlayer()
     }
 
+    override fun openAppInfo(app: AppEntry) {
+        startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + app.component.packageName)))
+    }
+
+    override fun clearQuick(index: Int) {
+        store.setQuick(index, null)
+        arc.invalidate()
+    }
+
+    override fun clearSlot(ring: Int, slot: Int) {
+        store.setSlot(ring, slot, null)
+        arc.invalidate()
+    }
+
+    override fun iconStyleLabel(app: AppEntry): String {
+        val ov = store.iconOverride(app.key)
+        return if (ov < 0) "Auto" else Glyph.styleNames[ov.coerceIn(0, 3)]
+    }
+
+    override fun cycleIconStyle(app: AppEntry): String {
+        val next = store.iconOverride(app.key) + 1
+        store.setIconOverride(app.key, if (next > 3) -1 else next)
+        Glyph.overrides = store.iconOverrides()
+        arc.invalidate()
+        return iconStyleLabel(app)
+    }
+
     // ---------------------------------------------------------------- SetupView.Actions
 
     override fun onDone() {

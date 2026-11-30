@@ -64,6 +64,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun openCalendar()
         fun openWeather()
         fun openPlayer()
+        fun openAppInfo(app: AppEntry)
+        fun clearQuick(index: Int)
+        fun clearSlot(ring: Int, slot: Int)
+        /** Steps this app's icon style (Auto → Themed → … ) and returns the new label. */
+        fun cycleIconStyle(app: AppEntry): String
+        fun iconStyleLabel(app: AppEntry): String
     }
 
     class FolderInfo(val id: Int, val name: String, val apps: List<AppEntry>)
@@ -104,6 +110,32 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val press = Spring(0f, 500f, 0.5f)
     private val quickVis = Spring(1f, 320f, 0.75f)
     private val quickPressS = Array(Store.MAX_QUICK) { Spring(0f, 600f, 0.5f) }
+    // Hold-an-app menu (frosted glass bubble)
+    private class AppMenu(val app: AppEntry, val quick: Int, val ring: Int, val slot: Int, val x: Float, val y: Float)
+    private var menu: AppMenu? = null
+    private var menuOpen = false
+    private val menuP = Spring(0f, 420f, 0.72f)
+    private val menuRect = RectF()
+    private val menuLabels = ArrayList<String>()
+    private val menuActions = ArrayList<() -> Unit>()
+    private var menuDown = -1
+    private val menuRowH get() = 50f * d
+    private val menuHeadH get() = 36f * d
+    private val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val lensFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
+        setSaturation(0.8f)
+        postConcat(android.graphics.ColorMatrix(floatArrayOf(
+            0.5f, 0f, 0f, 0f, 14f,
+            0f, 0.5f, 0f, 0f, 12f,
+            0f, 0f, 0.5f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f,
+        )))
+    })
+    private var qDragging = false
+    private var qStartRot = 0f
+    private var qStartTarget = 0
+
     // Revolver: the quick arc spins half a turn around the dot to swap between two sets.
     private val quickRot = Spring(0f, 150f, 0.78f)
     private var quickRotTarget = 0
@@ -225,7 +257,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             quickDown = -1
             quickPressS[i].to(0f)
             buzz(LONG)
-            host.pickForQuick(quickIndex(i), host.quickApp(quickIndex(i)) != null)
+            val app = host.quickApp(quickIndex(i))
+            if (app != null) {
+                val p = quickPt(i)
+                openMenu(AppMenu(app, quickIndex(i), -1, -1, p.x, p.y))
+            } else {
+                host.pickForQuick(quickIndex(i), false)
+            }
             invalidate()
         }
     }
@@ -397,6 +435,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val now = SystemClock.uptimeMillis()
         if (placing) { onPlacingTouch(e); return true }
+        if (menuOpen) { onMenuTouch(e); return true }
         if (folder != null) { onFolderTouch(e, now); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -450,13 +489,19 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                         }
                     }
                 }
-                if (qSwipe) {
+                if (qSwipe && host.prefs.quickSets == 2) {
                     val dx = e.x - qDownX
                     val dy = e.y - qDownY
-                    if (abs(dy) > 34f * d && abs(dy) > abs(dx) * 1.2f) {
-                        qSwipe = false
+                    if (!qDragging && abs(dy) > 10f * d && abs(dy) > abs(dx) * 1.2f) {
+                        qDragging = true
                         cancelQuick()
-                        flipQuick(if (dy < 0) 1 else -1)
+                        qStartRot = quickRot.value
+                        qStartTarget = quickRotTarget
+                    }
+                    if (qDragging) {
+                        // The arc turns with your finger: drag down and the apps roll down.
+                        quickRot.snap(qStartRot + dy / (230f * d))
+                        invalidate()
                     }
                 }
                 if (quickDown >= 0 && hypot(e.x - quickDownX, e.y - quickDownY) > 16f * d) cancelQuick()
@@ -465,6 +510,20 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             }
             MotionEvent.ACTION_UP -> {
                 qSwipe = false
+                if (qDragging) {
+                    qDragging = false
+                    val delta = quickRot.value - qStartRot
+                    val step = when {
+                        delta > 0.18f -> 1
+                        delta < -0.18f -> -1
+                        else -> 0
+                    }
+                    quickRotTarget = qStartTarget + step
+                    quickRot.to(quickRotTarget.toFloat())
+                    if (step != 0) buzz(TICK)
+                    invalidate()
+                    return true
+                }
                 val wasTap = bgTapCandidate && !bgSwiped && now - bgDownTime < 350L
                 bgTracking = false
                 cancelBg()
@@ -481,6 +540,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 bgTracking = false
+                if (qDragging) { qDragging = false; quickRot.to(quickRotTarget.toFloat()) }
                 cancelBg()
                 cancelQuick()
                 if (dragging) endDrag(now)
@@ -635,6 +695,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             endDrag(now)
             when {
                 edit && s >= 0 && fold != null -> host.editFolder(c, s)
+                edit && s >= 0 && app != null -> openMenu(AppMenu(app, -1, c, s, origin.x, origin.y))
                 edit && s >= 0 -> host.pickForSlot(c, s, true)
                 fold != null -> openFolder(fold, c, j)
                 app != null -> startReveal(app, Retro.RING[c], origin, now)
@@ -760,6 +821,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun reset() {
         val now = SystemClock.uptimeMillis()
         if (placing) stopPlacing()
+        if (menuOpen) closeMenu()
         if (folder != null) closeFolder()
         if (dragging) endDrag(now)
         if (revealing) { revealing = false; revealFade.to(0f) }
@@ -836,6 +898,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = folderP.step(dt, now) or moving
         moving = dragX.step(dt, now) or moving
         moving = quickRot.step(dt, now) or moving
+        moving = menuP.step(dt, now) or moving
         moving = dragY.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (i in 0 until maxRings) {
@@ -869,6 +932,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         drawQuick(canvas)
         drawFinger(canvas)
         drawPuck(canvas)
+        drawMenu(canvas)
         if (drawReveal(canvas, now)) moving = true
 
         if (moving) postInvalidateOnAnimation() else lastFrame = 0L
@@ -1128,11 +1192,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     c.drawCircle(ax, ay, r, p)
                     p.style = Paint.Style.FILL
                 }, a)
-                stroke.color = Retro.withAlpha(Retro.INK, 0.18f * a)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.12f * a)
                 stroke.strokeWidth = 1f * d
                 c.drawCircle(ax, ay, r - 30f * d, stroke)
-                stroke.color = Retro.withAlpha(Retro.INK, 0.10f * a)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.07f * a)
                 c.drawCircle(ax, ay, r + 30f * d, stroke)
+                glintCircle(c, ax, ay, r - 30f * d, a, 1.4f)
+                glintCircle(c, ax, ay, r + 30f * d, a * 0.8f, 1.2f)
             }
             glass && style == 4 -> {
                 // One frosted pane behind everything, with a crisp edge.
@@ -1213,9 +1279,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 fill.color = Retro.withAlpha(accent, a * 0.38f * s)
                 c.drawCircle(x, y, r, fill)
             }
-            stroke.color = Retro.withAlpha(Retro.blend(Retro.INK, accent, s), a * (0.2f + 0.6f * s))
+            stroke.color = Retro.withAlpha(Retro.blend(Retro.INK, accent, s), a * (0.14f + 0.6f * s))
             stroke.strokeWidth = (1f + 1.5f * s) * d
             c.drawCircle(x, y, r, stroke)
+            glintCircle(c, x, y, r, a)
         } else {
             fill.color = Retro.withAlpha(Retro.blend(Retro.CHIP, accent, 0.4f * s), a * (if (faint) 0.5f else 1f))
             c.drawCircle(x, y, r, fill)
@@ -1362,27 +1429,76 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
     }
 
-    /** A gooey glass trail from the dot to your thumb; the thumb blob lags a touch behind for a draggy feel. */
+    /** Light catching the top-left rim of a glass circle. */
+    private fun glintCircle(c: Canvas, x: Float, y: Float, r: Float, a: Float, width: Float = 1.3f) {
+        if (a <= 0.01f) return
+        glintPaint.strokeWidth = width * d
+        glintPaint.shader = android.graphics.LinearGradient(
+            x - r, y - r, x + r * 0.5f, y + r * 0.5f,
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.7f * a), Retro.withAlpha(Color.WHITE, 0.12f * a), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP,
+        )
+        c.drawCircle(x, y, r - width * d / 2f, glintPaint)
+        glintPaint.shader = null
+    }
+
+    /**
+     * The stretch between the dot and your thumb: one smooth glass shape that pinches in the middle
+     * and bends the photo behind it (magnified and pulled along the drag), with a glinting rim.
+     */
     private fun drawFinger(c: Canvas) {
         val a = bloom.value.coerceIn(0f, 1f)
         if (!dragging || a <= 0.01f) return
         val glass = glassReady()
         val gx = dragX.value
         val gy = dragY.value
-        val pr = 30f * d * (1f - 0.18f * press.value)
-        val fr = 24f * d
+        val r0 = 30f * d * (1f - 0.18f * press.value) * 0.92f
+        val r1 = 24f * d
         val dist = hypot(gx - ax, gy - ay)
         tether.reset()
-        val steps = (dist / (5f * d)).toInt().coerceIn(2, 80)
-        val pinchAmt = 0.6f * min(1f, dist / (110f * d))
-        for (k in 0..steps) {
-            val t = k / steps.toFloat()
-            val base = lerp(pr * 0.62f, fr * 0.72f, t)
-            val pinch = 1f - pinchAmt * sin(Math.PI * t).toFloat()
-            tether.addCircle(lerp(ax, gx, t), lerp(ay, gy, t), base * pinch, android.graphics.Path.Direction.CW)
+        if (dist < 6f * d) {
+            tether.addCircle(gx, gy, max(r0, r1), android.graphics.Path.Direction.CW)
+        } else {
+            val ux = (gx - ax) / dist
+            val uy = (gy - ay) / dist
+            val nx = -uy
+            val ny = ux
+            val pinch = 0.62f * min(1f, dist / (120f * d))
+            val rm = min(r0, r1) * (1f - pinch)
+            val k = dist * 0.38f
+            val angU = Math.toDegrees(atan2(uy, ux).toDouble()).toFloat()
+            tether.moveTo(ax + nx * r0, ay + ny * r0)
+            tether.cubicTo(ax + ux * k + nx * rm, ay + uy * k + ny * rm, gx - ux * k + nx * rm, gy - uy * k + ny * rm, gx + nx * r1, gy + ny * r1)
+            tether.arcTo(RectF(gx - r1, gy - r1, gx + r1, gy + r1), angU + 90f, -180f)
+            tether.cubicTo(gx - ux * k - nx * rm, gy - uy * k - ny * rm, ax + ux * k - nx * rm, ay + uy * k - ny * rm, ax - nx * r0, ay - ny * r0)
+            tether.arcTo(RectF(ax - r0, ay - r0, ax + r0, ay + r0), angU - 90f, -180f)
+            tether.close()
         }
-        tether.addCircle(gx, gy, fr, android.graphics.Path.Direction.CW)
-        if (glass) {
+        val photo = if (glass) host.backdropBitmap() else null
+        if (photo != null) {
+            // Refraction: the sharp photo, magnified and stretched along the pull, seen through the glass.
+            val vw = width.toFloat()
+            val vh = height.toFloat()
+            val s0 = max(vw / photo.width, vh / photo.height)
+            val m = android.graphics.Matrix()
+            m.setTranslate(-(photo.width - vw / s0) / 2f, -(photo.height - vh / s0) / 2f)
+            m.postScale(s0, s0)
+            val cx = (ax + gx) / 2f
+            val cy = (ay + gy) / 2f
+            val ang = Math.toDegrees(atan2((gy - ay).toDouble(), (gx - ax).toDouble())).toFloat()
+            val stretch = 1.12f + 0.18f * min(1f, dist / (200f * d))
+            m.postRotate(-ang, cx, cy)
+            m.postScale(stretch, 1.1f, cx, cy)
+            m.postRotate(ang, cx, cy)
+            val sh = BitmapShader(photo, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            sh.setLocalMatrix(m)
+            lensPaint.shader = sh
+            lensPaint.colorFilter = lensFilter
+            lensPaint.alpha = (255 * a).toInt()
+            c.drawPath(tether, lensPaint)
+            fill.color = Retro.withAlpha(Retro.INK, 0.05f * a)
+            c.drawPath(tether, fill)
+        } else if (glass) {
             glassFill.alpha = (235 * a).toInt()
             c.drawPath(tether, glassFill)
             frost({ p -> c.drawPath(tether, p) }, a)
@@ -1391,14 +1507,151 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.drawPath(tether, fill)
         }
         if (cat >= 0) {
-            fill.color = Retro.withAlpha(Retro.RING[cat], 0.28f * a * catHi[cat].value.coerceIn(0f, 1f))
-            c.drawCircle(gx, gy, fr, fill)
+            fill.color = Retro.withAlpha(Retro.RING[cat], 0.25f * a * catHi[cat].value.coerceIn(0f, 1f))
+            c.drawCircle(gx, gy, r1, fill)
         }
-        stroke.color = Retro.withAlpha(Retro.INK, 0.35f * a)
+        // Rim: a faint outline plus a glint along the top-left.
+        stroke.color = Retro.withAlpha(Retro.INK, 0.2f * a)
         stroke.strokeWidth = 1f * d
-        c.drawCircle(gx, gy, fr, stroke)
+        c.drawPath(tether, stroke)
+        val b = RectF()
+        tether.computeBounds(b, true)
+        glintPaint.strokeWidth = 1.4f * d
+        glintPaint.shader = android.graphics.LinearGradient(
+            b.left, b.top, b.left + b.width() * 0.6f, b.top + b.height() * 0.6f,
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.65f * a), Retro.withAlpha(Color.WHITE, 0.1f * a), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
+        )
+        c.drawPath(tether, glintPaint)
+        glintPaint.shader = null
         // The print only shows while you're holding, right under your thumb.
         drawFingerprint(c, gx, gy, 1f, Retro.withAlpha(Retro.INK, 0.85f * a))
+    }
+
+    // ---------------------------------------------------------------- hold-an-app menu
+
+    private fun openMenu(m: AppMenu) {
+        menu = m
+        menuOpen = true
+        menuDown = -1
+        buildMenu()
+        menuP.snap(0f)
+        menuP.to(1f)
+        invalidate()
+    }
+
+    private fun closeMenu() {
+        menuOpen = false
+        menuDown = -1
+        menuP.to(0f)
+        invalidate()
+    }
+
+    private fun buildMenu() {
+        val m = menu ?: return
+        menuLabels.clear()
+        menuActions.clear()
+        fun add(label: String, action: () -> Unit) { menuLabels.add(label); menuActions.add(action) }
+        add("Replace") {
+            closeMenu()
+            if (m.quick >= 0) host.pickForQuick(m.quick, false) else host.pickForSlot(m.ring, m.slot, false)
+        }
+        add("Icon: " + host.iconStyleLabel(m.app)) {
+            host.cycleIconStyle(m.app)
+            buildMenu()
+            invalidate()
+        }
+        add("App info") { closeMenu(); host.openAppInfo(m.app) }
+        add("Remove") {
+            closeMenu()
+            if (m.quick >= 0) host.clearQuick(m.quick) else host.clearSlot(m.ring, m.slot)
+        }
+    }
+
+    private fun layoutMenu() {
+        val m = menu ?: return
+        val w = 212f * d
+        val h = menuHeadH + menuLabels.size * menuRowH + 8f * d
+        var left = m.x - 30f * d - w
+        if (left < 14f * d) left = m.x + 34f * d
+        left = left.coerceIn(14f * d, width - w - 14f * d)
+        val top = (m.y - h / 2f).coerceIn(56f * d, height - h - 40f * d)
+        menuRect.set(left, top, left + w, top + h)
+    }
+
+    private fun menuRowAt(x: Float, y: Float): Int {
+        if (!menuRect.contains(x, y)) return -2
+        val row = ((y - menuRect.top - menuHeadH) / menuRowH).toInt()
+        return if (y < menuRect.top + menuHeadH || row !in menuLabels.indices) -1 else row
+    }
+
+    private fun onMenuTouch(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val r = menuRowAt(e.x, e.y)
+                if (r == -2) { closeMenu(); return }
+                menuDown = r
+                invalidate()
+            }
+            MotionEvent.ACTION_UP -> {
+                val r = menuRowAt(e.x, e.y)
+                val down = menuDown
+                menuDown = -1
+                if (r >= 0 && r == down) { buzz(TICK); menuActions[r]() }
+                invalidate()
+            }
+            MotionEvent.ACTION_CANCEL -> { menuDown = -1; invalidate() }
+        }
+    }
+
+    private fun drawMenu(c: Canvas) {
+        val p = menuP.value
+        val m = menu ?: return
+        if (p <= 0.01f) { if (!menuOpen) menu = null; return }
+        layoutMenu()
+        val a = p.coerceIn(0f, 1f)
+        fill.color = Retro.withAlpha(Retro.BG, 0.3f * a)
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+        c.save()
+        val pivotX = if (menuRect.right < m.x) menuRect.right else menuRect.left
+        c.scale(0.6f + 0.4f * p, 0.6f + 0.4f * p, pivotX, m.y.coerceIn(menuRect.top, menuRect.bottom))
+        val rad = 22f * d
+        if (glassReady()) {
+            glassFill.alpha = (255 * a).toInt()
+            c.drawRoundRect(menuRect, rad, rad, glassFill)
+            frost({ pt -> c.drawRoundRect(menuRect, rad, rad, pt) }, a * 1.3f)
+        } else {
+            fill.color = Retro.withAlpha(Retro.SHEET, a)
+            c.drawRoundRect(menuRect, rad, rad, fill)
+        }
+        stroke.color = Retro.withAlpha(Retro.INK, 0.16f * a)
+        stroke.strokeWidth = 1f * d
+        c.drawRoundRect(menuRect, rad, rad, stroke)
+        glintPaint.strokeWidth = 1.3f * d
+        glintPaint.shader = android.graphics.LinearGradient(
+            menuRect.left, menuRect.top, menuRect.left + menuRect.width() * 0.7f, menuRect.top + menuRect.height() * 0.5f,
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.6f * a), Retro.withAlpha(Color.WHITE, 0.08f * a), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
+        )
+        c.drawRoundRect(menuRect, rad, rad, glintPaint)
+        glintPaint.shader = null
+        // Header: the app's name
+        hintPaint.color = Retro.withAlpha(Retro.DIM, a)
+        val head = TextUtils.ellipsize(m.app.label.uppercase(), hintPaint, menuRect.width() - 36f * d, TextUtils.TruncateAt.END).toString()
+        c.drawText(head, menuRect.left + 18f * d, menuRect.top + 24f * d, hintPaint)
+        datePaint.textSize = 16f * d
+        for (k in menuLabels.indices) {
+            val top = menuRect.top + menuHeadH + k * menuRowH
+            if (k == menuDown) {
+                fill.color = Retro.withAlpha(Retro.INK, 0.1f * a)
+                c.drawRect(menuRect.left + 6f * d, top + 2f * d, menuRect.right - 6f * d, top + menuRowH - 2f * d, fill)
+            }
+            fill.color = Retro.withAlpha(Retro.INK, 0.1f * a)
+            c.drawRect(menuRect.left + 16f * d, top, menuRect.right - 16f * d, top + 1f * d, fill)
+            datePaint.color = Retro.withAlpha(if (menuLabels[k] == "Remove") Retro.RING[3] else Retro.INK, a)
+            c.drawText(menuLabels[k], menuRect.left + 18f * d, top + menuRowH / 2f + 6f * d, datePaint)
+        }
+        c.restore()
     }
 
     private fun drawFingerprint(c: Canvas, cx: Float, cy: Float, scale: Float, color: Int) {
@@ -1432,9 +1685,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 fill.color = Retro.withAlpha(Retro.RING[cat], 0.4f * hi)
                 c.drawCircle(ax, ay, r, fill)
             }
-            stroke.color = Retro.withAlpha(Retro.INK, 0.35f)
+            stroke.color = Retro.withAlpha(Retro.INK, 0.22f)
             stroke.strokeWidth = 1f * d
             c.drawCircle(ax, ay, r, stroke)
+            glintCircle(c, ax, ay, r, 1f)
         } else {
             fill.color = if (cat >= 0) Retro.blend(Retro.INK, Retro.RING[cat], hi) else Retro.INK
             c.drawCircle(ax, ay, r, fill)
