@@ -144,6 +144,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var bgDownTime = 0L
     private var bgTapCandidate = false
     private var bgSwiped = false
+    private var bgTracking = false
 
     // Glass rings over a photo
     private var glassSrc: Bitmap? = null
@@ -374,6 +375,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 bgPressing = true
                 bgTapCandidate = true
                 bgSwiped = false
+                bgTracking = true
                 bgDownX = e.x
                 bgDownY = e.y
                 bgDownTime = now
@@ -381,13 +383,20 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (bgTapCandidate || bgPressing) {
+                if (bgTracking) {
                     val dx = e.x - bgDownX
                     val dy = e.y - bgDownY
                     if (hypot(dx, dy) > 12f * d) { cancelBg(); bgTapCandidate = false }
-                    if (!bgSwiped && dy > 70f * d && abs(dx) < dy * 0.8f && host.prefs.swipeDownShade) {
-                        bgSwiped = true
-                        host.expandShade()
+                    if (!bgSwiped && abs(dy) > 64f * d && abs(dx) < abs(dy) * 0.8f) {
+                        if (dy > 0 && host.prefs.swipeDownShade) {
+                            bgSwiped = true
+                            buzz(TICK)
+                            host.expandShade()
+                        } else if (dy < 0) {
+                            bgSwiped = true
+                            buzz(TICK)
+                            host.openSearch()
+                        }
                     }
                 }
                 if (quickDown >= 0 && hypot(e.x - quickDownX, e.y - quickDownY) > 16f * d) cancelQuick()
@@ -395,7 +404,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val wasTap = bgTapCandidate && now - bgDownTime < 350L
+                val wasTap = bgTapCandidate && !bgSwiped && now - bgDownTime < 350L
+                bgTracking = false
                 cancelBg()
                 bgTapCandidate = false
                 if (wasTap) onBackgroundTap(e.x, e.y, now)
@@ -409,6 +419,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                bgTracking = false
                 cancelBg()
                 cancelQuick()
                 if (dragging) endDrag(now)
@@ -931,7 +942,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             hintPaint.color = Retro.withAlpha(Retro.FAINT, a)
             c.drawText("TAP A SMALL CIRCLE TO ADD A QUICK APP", padX, y, hintPaint)
             c.drawText("HOLD THE DOT · DRAG TO A RING", padX, y + 20f * d, hintPaint)
-            c.drawText("FLICK UP FROM IT TO SEARCH", padX, y + 40f * d, hintPaint)
+            c.drawText("SWIPE UP ANYWHERE TO SEARCH", padX, y + 40f * d, hintPaint)
             c.drawText("HOLD ANYWHERE ELSE FOR SETTINGS", padX, y + 60f * d, hintPaint)
         }
         c.restore()
@@ -968,7 +979,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             cat >= 0 -> host.slotApp(cat, 0)?.let { "let go: ${it.label} · or slide out" } ?: "slide out to fill a slot"
             armSearch -> "let go to search"
             canceling -> "let go to close"
-            else -> "slide to a ring · flick up to search"
+            else -> "slide to a ring"
         }
         datePaint.color = Retro.withAlpha(Retro.DIM, a)
         datePaint.textSize = 13f * d

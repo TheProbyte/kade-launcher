@@ -45,6 +45,8 @@ class MediaListener : NotificationListenerService()
 object SystemUi {
     /** Pulls down the notification shade. Tries the status bar directly, then the accessibility service. */
     fun expandNotifications(ctx: Context): Boolean {
+        // The accessibility action is the reliable one; the status-bar call is often silently ignored.
+        if (LockService.notifications()) return true
         try {
             val sb = ctx.getSystemService("statusbar")
             val m = Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel")
