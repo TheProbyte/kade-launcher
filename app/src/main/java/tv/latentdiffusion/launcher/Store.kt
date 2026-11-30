@@ -1,0 +1,33 @@
+package tv.latentdiffusion.launcher
+
+import android.content.Context
+
+/** Ring names and slot assignments, saved on the phone. */
+class Store(ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("kade_launcher", Context.MODE_PRIVATE)
+
+    var setupDone: Boolean
+        get() = prefs.getBoolean("setup_done", false)
+        set(v) = prefs.edit().putBoolean("setup_done", v).apply()
+
+    fun rawName(ring: Int): String = prefs.getString("ring_$ring", "") ?: ""
+
+    fun name(ring: Int): String = rawName(ring).trim().ifEmpty { Retro.DEFAULT_NAMES[ring] }
+
+    fun setName(ring: Int, value: String) = prefs.edit().putString("ring_$ring", value.trim()).apply()
+
+    fun slot(ring: Int, index: Int): String? = prefs.getString("slot_${ring}_$index", null)
+
+    fun setSlot(ring: Int, index: Int, key: String?) {
+        val e = prefs.edit()
+        if (key == null) e.remove("slot_${ring}_$index") else e.putString("slot_${ring}_$index", key)
+        e.apply()
+    }
+
+    fun anySlotFilled(): Boolean = (0 until RINGS).any { r -> (0 until SLOTS).any { j -> slot(r, j) != null } }
+
+    companion object {
+        const val RINGS = 3
+        const val SLOTS = 5
+    }
+}

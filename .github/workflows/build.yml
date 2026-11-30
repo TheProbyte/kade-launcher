@@ -1,0 +1,58 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Fetch fonts (Fraunces + Outfit from Google Fonts)
+        run: |
+          mkdir -p app/src/main/assets/fonts
+          fetch() {
+            url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+              "https://api.github.com/repos/google/fonts/contents/ofl/$1" \
+              | jq -r '[.[] | select(.name|endswith(".ttf")) | select(.name|test("Italic")|not)][0].download_url')
+            echo "$1 -> $url"
+            [ -n "$url" ] && [ "$url" != "null" ] && curl -fsSL "$url" -o "app/src/main/assets/fonts/$2" || echo "could not fetch $1"
+          }
+          fetch fraunces Fraunces.ttf
+          fetch outfit Outfit.ttf
+          ls -la app/src/main/assets/fonts
+
+      - name: Build
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk KadeLauncher-0.1.${{ github.run_number }}.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KadeLauncher-0.1.${{ github.run_number }}
+          path: KadeLauncher-*.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Kade Launcher 0.1.${{ github.run_number }}
+          body: Tap the .apk below to download and install. It installs over the previous version and keeps your rings and slots.
+          files: KadeLauncher-*.apk
+          make_latest: "true"
