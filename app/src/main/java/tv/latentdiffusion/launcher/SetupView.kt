@@ -215,7 +215,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(TextView(context).apply {
-            text = "›"
+            this.text = "›"
             typeface = Fonts.body
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             setTextColor(Retro.FAINT)
