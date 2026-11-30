@@ -136,8 +136,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Home pressed while already home.
+        // Home pressed (or swiped) while already home: close whatever is open.
         if (sheet.isOpen) sheet.hide()
+        if (setup.isShowing && store.setupDone) setup.hide()
         arc.reset()
     }
 

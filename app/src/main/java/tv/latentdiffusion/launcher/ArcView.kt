@@ -1032,7 +1032,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** True when the frosted-glass look is on (photo backdrop + glass ring style), with the blur ready. */
     private fun glassReady(): Boolean {
-        if (host.prefs.backdrop != 2 || host.prefs.ringStyle != 0) return false
+        val rs = host.prefs.ringStyle
+        if (host.prefs.backdrop != 2 || !(rs == 0 || rs == 3 || rs == 4)) return false
         val photo = host.backdropBitmap() ?: return false
         if (host.backdropBlurred() == null) return false
         prepareGlass(photo)
@@ -1053,8 +1054,35 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 c.drawCircle(ax, ay, r - 30f * d, stroke)
                 c.drawCircle(ax, ay, r + 30f * d, stroke)
             }
+            glass && style == 0 -> {
+                // Crisp frosted band: blurred photo, a whisper of frost, hairline edges.
+                glassPaint.alpha = (255 * a).toInt()
+                glassPaint.strokeWidth = 60f * d
+                glassPaint.colorFilter = glassDiscFilter
+                c.drawCircle(ax, ay, r, glassPaint)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.05f * a)
+                stroke.strokeWidth = 60f * d
+                c.drawCircle(ax, ay, r, stroke)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.18f * a)
+                stroke.strokeWidth = 1f * d
+                c.drawCircle(ax, ay, r - 30f * d, stroke)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.10f * a)
+                c.drawCircle(ax, ay, r + 30f * d, stroke)
+            }
+            glass && style == 4 -> {
+                // One frosted pane behind everything, with a crisp edge.
+                val pr = r + 40f * d
+                glassPaint.alpha = (255 * a).toInt()
+                glassFill.alpha = (255 * a).toInt()
+                c.drawCircle(ax, ay, pr, glassFill)
+                fill.color = Retro.withAlpha(Retro.BG, 0.25f * a)
+                c.drawCircle(ax, ay, pr, fill)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.2f * a)
+                stroke.strokeWidth = 1f * d
+                c.drawCircle(ax, ay, pr, stroke)
+            }
             glass -> {
-                // Frosted glass band that melts into the photo: soft inside edge, longer fade outside.
+                // Soft glass: the band melts into the photo, longer fade outside.
                 val inner = max(1f, r - 48f * d)
                 val outer = r + 70f * d
                 val mask = android.graphics.RadialGradient(

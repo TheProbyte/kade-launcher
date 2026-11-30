@@ -132,6 +132,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
     private fun lp() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
+    private var card: LinearLayout? = null
+
+    /** Starts a new rounded card of settings under a small heading. */
     private fun section(text: String) {
         extras.addView(TextView(context).apply {
             this.text = text
@@ -139,8 +142,24 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             letterSpacing = 0.16f
             setTextColor(Retro.DIM)
-            setPadding(0, dp(22), 0, dp(4))
+            setPadding(dp(6), dp(26), 0, dp(10))
         })
+        val c = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply { setColor(Retro.SHEET); cornerRadius = 22f * d }
+            setPadding(dp(18), dp(4), dp(18), dp(4))
+        }
+        extras.addView(c, lp())
+        card = c
+    }
+
+    private fun addRow(v: View) {
+        val c = card ?: extras
+        if (c.childCount > 0 && c !== extras) {
+            c.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.GUIDE, 0.7f)) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        }
+        c.addView(v, lp())
     }
 
     /** A row like "Rings ........ 4" that changes when tapped. */
@@ -148,14 +167,16 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(13), 0, dp(13))
+            minimumHeight = dp(56)
+            setPadding(0, dp(12), 0, dp(12))
             isClickable = true
         }
         val l = TextView(context).apply {
             text = label
             typeface = Fonts.body
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setTextColor(Retro.INK)
+            setPadding(0, 0, dp(12), 0)
         }
         val v = TextView(context).apply {
             typeface = Fonts.bodyMedium
@@ -174,21 +195,34 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             refreshAll()
             actions.settingsChanged()
         }
-        extras.addView(row)
+        addRow(row)
         return row
     }
 
     private fun link(text: () -> String, onTap: () -> Unit): View {
-        val t = TextView(context).apply {
-            typeface = Fonts.bodyMedium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTextColor(Retro.INK)
-            setPadding(0, dp(13), 0, dp(13))
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(0, dp(12), 0, dp(12))
+            isClickable = true
             setOnClickListener { onTap() }
         }
+        val t = TextView(context).apply {
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextColor(Retro.INK)
+        }
+        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(context).apply {
+            text = "›"
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextColor(Retro.FAINT)
+        })
         refreshers.add { t.text = text() }
-        extras.addView(t)
-        return t
+        addRow(row)
+        return row
     }
 
     private lateinit var photoRow: View
@@ -203,7 +237,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             store.quickCount = when (store.quickCount) { 5 -> 3; 3 -> 0; else -> 5 }
         }
         choice("Ring size", { arrayOf("Small", "Medium", "Large")[store.ringSize.coerceIn(0, 2)] }) { store.ringSize = (store.ringSize + 1) % 3 }
-        choice("Ring style", { arrayOf("Glass", "Solid", "Outline")[store.ringStyle.coerceIn(0, 2)] }) { store.ringStyle = (store.ringStyle + 1) % 3 }
+        choice("Ring style", { arrayOf("Glass", "Solid", "Outline", "Soft glass", "Glass pane")[store.ringStyle.coerceIn(0, 4)] }) {
+            store.ringStyle = (store.ringStyle + 1) % 5
+        }
         choice("Lock layout (no accidental swaps)", { if (store.lockLayout) "On" else "Off" }) { store.lockLayout = !store.lockLayout }
         link({ "Fill empty slots with my most-used apps" }) { actions.fillRings { status.text = it; refreshAll() } }
         link({ "Move the dot" }) { saveNames(); hide(); actions.moveDot() }
@@ -262,6 +298,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         link({ "Check for updates" }) { actions.checkUpdates { status.text = it } }
         link({ "Match home wallpaper to the launcher" }) { actions.matchWallpaper { status.text = it } }
 
+        card = null
         status.typeface = Fonts.body
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         status.setTextColor(Retro.DIM)
@@ -279,13 +316,16 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
     fun show(first: Boolean) {
         title.text = if (first) "Name your\nthree rings." else "Settings"
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (first) 44f else 40f)
         body.text = if (first) {
             "Apps start empty. The first time you drag to a slot, you pick what lives there. " +
                 "Hold on a filled slot to swap it. Hold anywhere on the home screen for settings."
         } else {
-            "Your rings"
+            "RING NAMES"
         }
         start.text = if (first) "Start  →" else "Done"
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (first) 15f else 12f)
+        body.letterSpacing = if (first) 0f else 0.16f
         for (i in 0 until Store.MAX_RINGS) fields[i].setText(store.rawName(i))
         extras.visibility = if (first) GONE else VISIBLE
         status.text = "Version ${Updater.versionName(context)}"
