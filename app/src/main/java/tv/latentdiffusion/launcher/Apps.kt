@@ -73,7 +73,25 @@ class AppRepo(private val ctx: Context) {
 object Glyph {
     /** 0 themed (one-color icon, or a retro duotone of the real icon), 1 duotone for all, 2 full color. */
     var style = 0
+    var tintRing = false
+    var overrides: Map<String, Int> = emptyMap()
     val fullColor get() = style == 2
+    val styleNames = arrayOf("Themed", "Retro duotone", "Full color", "Letters")
+
+    private fun styleFor(app: AppEntry) = overrides[app.key] ?: style
+    private fun tone(accent: Int, sel: Float): Int {
+        val base = if (tintRing) Retro.blend(Retro.INK, accent, 0.55f) else Retro.INK
+        return Retro.blend(base, accent, sel.coerceIn(0f, 1f))
+    }
+
+    /** Just the first letter, in the display font. */
+    fun drawLetter(c: Canvas, app: AppEntry, cx: Float, cy: Float, size: Float, color: Int) {
+        letterPaint.typeface = Fonts.display
+        letterPaint.textSize = size * 0.95f
+        letterPaint.color = color
+        val fm = letterPaint.fontMetrics
+        c.drawText(app.letter, cx, cy - (fm.ascent + fm.descent) / 2f, letterPaint)
+    }
     private val chip = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val clip = android.graphics.Path()
@@ -101,22 +119,30 @@ object Glyph {
     fun drawInside(c: Canvas, app: AppEntry, cx: Float, cy: Float, discR: Float, alpha: Float, accent: Int, sel: Float) {
         val icon = app.icon
         val r = discR * 0.74f
+        val s = styleFor(app)
+        val light = tone(accent, sel)
         when {
-            style == 2 && icon != null -> drawIconRound(c, icon, cx, cy, r, alpha, null)
-            icon != null && (style == 1 || app.mono == null) ->
-                drawIconRound(c, icon, cx, cy, r, alpha, duotoneFilter(app, icon, Retro.CHIP, Retro.blend(Retro.INK, accent, sel.coerceIn(0f, 1f))))
-            else -> draw(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(Retro.blend(Retro.INK, accent, sel.coerceIn(0f, 1f)), alpha))
+            s == 3 -> drawLetter(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(light, alpha))
+            s == 2 && icon != null -> drawIconRound(c, icon, cx, cy, r, alpha, null)
+            icon != null && (s == 1 || app.mono == null) ->
+                drawIconRound(c, icon, cx, cy, r, alpha, duotoneFilter(app, icon, Retro.CHIP, light))
+            else -> draw(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(light, alpha))
         }
     }
 
     /** Draws an app filling a circle of [radius], in the chosen icon style. */
     fun drawStyled(c: Canvas, app: AppEntry, cx: Float, cy: Float, radius: Float, alpha: Float, accent: Int, sel: Float) {
         val icon = app.icon
+        val s = styleFor(app)
         when {
-            style == 2 && icon != null -> drawFull(c, app, cx, cy, radius, alpha)
-            icon != null && (style == 1 || app.mono == null) -> {
-                val light = Retro.blend(Retro.INK, accent, sel.coerceIn(0f, 1f))
-                drawDuotone(c, app, icon, cx, cy, radius, alpha, Retro.CHIP, light)
+            s == 2 && icon != null -> drawIconRound(c, icon, cx, cy, radius, alpha, null)
+            s != 3 && icon != null && (s == 1 || app.mono == null) -> {
+                drawDuotone(c, app, icon, cx, cy, radius, alpha, Retro.CHIP, tone(accent, sel))
+            }
+            s == 3 -> {
+                chip.color = Retro.withAlpha(Retro.blend(Retro.CHIP, accent, sel), alpha)
+                c.drawCircle(cx, cy, radius, chip)
+                drawLetter(c, app, cx, cy, radius * 0.9f, Retro.withAlpha(tone(accent, 0f), alpha))
             }
             else -> {
                 chip.color = Retro.withAlpha(Retro.blend(Retro.CHIP, accent, sel), alpha)

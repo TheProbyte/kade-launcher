@@ -68,7 +68,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         Fonts.init(this, store.appFont)
         window.setDecorFitsSystemWindows(false)
 
-        Glyph.style = store.iconStyle
+        Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
         repo = AppRepo(this)
         repo.reload()
         loadBackdrop()
@@ -309,6 +309,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             titleText = if (editing) "Swap or clear" else "What goes here?",
             onChoose = { app -> store.setSlot(ring, slot, app.key); arc.invalidate() },
             onClear = { store.setSlot(ring, slot, null); arc.invalidate() },
+            currentKey = if (editing) store.slot(ring, slot) else null,
+            onIconChanged = { Glyph.overrides = store.iconOverrides(); arc.invalidate() },
             onMakeFolder = {
                 store.newFolder(ring, slot)
                 arc.invalidate()
@@ -325,6 +327,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             titleText = if (editing) "Swap or clear" else "One tap opens…",
             onChoose = { app -> store.setQuick(index, app.key); arc.invalidate() },
             onClear = { store.setQuick(index, null); arc.invalidate() },
+            currentKey = if (editing) store.quick(index) else null,
+            onIconChanged = { Glyph.overrides = store.iconOverrides(); arc.invalidate() },
         )
     }
 
@@ -381,7 +385,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun settingsChanged() {
-        Glyph.style = store.iconStyle
+        Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
         applyStatusBar()
         if (!store.showMusic) glanceImpl.stopMedia() else glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)

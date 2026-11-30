@@ -28,6 +28,17 @@ class Store(ctx: Context) {
         get() = int("icon_style", if (bool("full_color_icons", false)) 2 else 0)
         set(v) = setInt("icon_style", v)
 
+    /** Tint every icon toward its ring's color, for a more cohesive look. */
+    var iconTint: Boolean
+        get() = bool("icon_tint", false)
+        set(v) = setBool("icon_tint", v)
+
+    /** Per-app icon style override (-1 = follow the global setting). */
+    fun iconOverride(key: String): Int = int("iconov_$key", -1)
+    fun setIconOverride(key: String, v: Int) = if (v < 0) prefs.edit().remove("iconov_$key").apply() else setInt("iconov_$key", v)
+    fun iconOverrides(): Map<String, Int> = prefs.all.filterKeys { it.startsWith("iconov_") }
+        .mapNotNull { (k, v) -> (v as? Int)?.let { k.removePrefix("iconov_") to it } }.toMap()
+
     /** 0 icons sit inside frosted discs (all the same size), 1 icons fill the circle. */
     var iconFit: Int
         get() = int("icon_fit", 0)

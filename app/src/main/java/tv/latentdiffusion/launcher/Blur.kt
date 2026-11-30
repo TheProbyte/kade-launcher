@@ -13,7 +13,7 @@ object Blur {
         val px = IntArray(w * h)
         small.getPixels(px, 0, w, 0, 0, w, h)
         val tmp = IntArray(w * h)
-        val radius = max(4, w / 28)
+        val radius = max(3, w / 42)
         repeat(3) {
             boxH(px, tmp, w, h, radius)
             boxV(tmp, px, w, h, radius)

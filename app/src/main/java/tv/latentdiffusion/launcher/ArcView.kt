@@ -154,9 +154,26 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val glassFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassDiscFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
-        setSaturation(0.5f)
-        postConcat(android.graphics.ColorMatrix().apply { setScale(0.7f, 0.7f, 0.7f, 1f) })
+        setSaturation(0.55f)
+        // Darken a little, then lift everything toward cream: frosted rather than smoked.
+        postConcat(android.graphics.ColorMatrix(floatArrayOf(
+            0.74f, 0f, 0f, 0f, 26f,
+            0f, 0.74f, 0f, 0f, 23f,
+            0f, 0f, 0.74f, 0f, 19f,
+            0f, 0f, 0f, 1f, 0f,
+        )))
     })
+    private val frostGrain = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Fine grain plus a cream veil over glass, so it reads as frosted. */
+    private fun frost(draw: (Paint) -> Unit, a: Float) {
+        ensureGrain()
+        frostGrain.shader = grainPaint.shader
+        frostGrain.alpha = (40 * a).toInt().coerceIn(0, 255)
+        draw(frostGrain)
+        fill.color = Retro.withAlpha(Retro.INK, 0.08f * a)
+        draw(fill)
+    }
     private val tether = android.graphics.Path()
     private val printPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val printOval = RectF()
@@ -840,6 +857,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 c.drawRect(0f, 0f, vw, vh, fill)
             }
         }
+        ensureGrain()
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), grainPaint)
+    }
+
+    private fun ensureGrain() {
         if (!grainReady) {
             val n = 192
             val g = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
@@ -849,7 +871,6 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             grainPaint.alpha = 22
             grainReady = true
         }
-        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), grainPaint)
     }
 
     private fun timeText(): String =
@@ -1060,9 +1081,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 glassPaint.strokeWidth = 60f * d
                 glassPaint.colorFilter = glassDiscFilter
                 c.drawCircle(ax, ay, r, glassPaint)
-                stroke.color = Retro.withAlpha(Retro.INK, 0.05f * a)
-                stroke.strokeWidth = 60f * d
-                c.drawCircle(ax, ay, r, stroke)
+                frost({ p ->
+                    p.style = Paint.Style.STROKE
+                    p.strokeWidth = 60f * d
+                    c.drawCircle(ax, ay, r, p)
+                    p.style = Paint.Style.FILL
+                }, a)
                 stroke.color = Retro.withAlpha(Retro.INK, 0.18f * a)
                 stroke.strokeWidth = 1f * d
                 c.drawCircle(ax, ay, r - 30f * d, stroke)
@@ -1143,8 +1167,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (glass) {
             glassFill.alpha = (255 * a * (if (faint) 0.6f else 1f)).toInt()
             c.drawCircle(x, y, r, glassFill)
-            fill.color = Retro.withAlpha(Retro.INK, a * (if (faint) 0.03f else 0.07f))
-            c.drawCircle(x, y, r, fill)
+            frost({ p -> c.drawCircle(x, y, r, p) }, a * (if (faint) 0.5f else 1f))
             if (s > 0.01f) {
                 fill.color = Retro.withAlpha(accent, a * 0.38f * s)
                 c.drawCircle(x, y, r, fill)
@@ -1302,11 +1325,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (glass) {
             glassFill.alpha = (235 * a).toInt()
             c.drawPath(tether, glassFill)
-            fill.color = Retro.withAlpha(Retro.INK, 0.09f * a)
+            frost({ p -> c.drawPath(tether, p) }, a)
         } else {
             fill.color = Retro.withAlpha(Retro.INK, 0.14f * a)
+            c.drawPath(tether, fill)
         }
-        c.drawPath(tether, fill)
         if (cat >= 0) {
             fill.color = Retro.withAlpha(Retro.RING[cat], 0.28f * a * catHi[cat].value.coerceIn(0f, 1f))
             c.drawCircle(gx, gy, fr, fill)
@@ -1314,16 +1337,19 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         stroke.color = Retro.withAlpha(Retro.INK, 0.35f * a)
         stroke.strokeWidth = 1f * d
         c.drawCircle(gx, gy, fr, stroke)
+        // The print only shows while you're holding, right under your thumb.
+        drawFingerprint(c, gx, gy, 1f, Retro.withAlpha(Retro.INK, 0.85f * a))
     }
 
     private fun drawFingerprint(c: Canvas, cx: Float, cy: Float, scale: Float, color: Int) {
         printPaint.color = color
-        printPaint.strokeWidth = 1.5f * d * scale
-        val starts = floatArrayOf(200f, 150f, 230f, 170f, 250f)
-        val sweeps = floatArrayOf(140f, 250f, 220f, 280f, 200f)
-        for (k in 0 until 5) {
-            val r = (3.5f + k * 3.6f) * d * scale
-            printOval.set(cx - r, cy - r * 1.12f, cx + r, cy + r * 1.12f)
+        printPaint.strokeWidth = 1.6f * d * scale
+        // A whorl: tight core, then ridges that open up and break, like a real print.
+        val starts = floatArrayOf(250f, 190f, 215f, 160f, 200f, 145f, 185f)
+        val sweeps = floatArrayOf(160f, 240f, 250f, 285f, 255f, 300f, 240f)
+        for (k in starts.indices) {
+            val r = (2.2f + k * 2.7f) * d * scale
+            printOval.set(cx - r * 0.9f, cy - r * 1.1f, cx + r * 0.9f, cy + r * 1.1f)
             c.drawArc(printOval, starts[k], sweeps[k], false, printPaint)
         }
     }
@@ -1341,20 +1367,17 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (glassReady()) {
             glassFill.alpha = 255
             c.drawCircle(ax, ay, r, glassFill)
-            fill.color = Retro.withAlpha(Retro.INK, 0.12f)
-            c.drawCircle(ax, ay, r, fill)
+            frost({ p -> c.drawCircle(ax, ay, r, p) }, 1.4f)
             if (cat >= 0) {
                 fill.color = Retro.withAlpha(Retro.RING[cat], 0.4f * hi)
                 c.drawCircle(ax, ay, r, fill)
             }
-            stroke.color = Retro.withAlpha(Retro.INK, 0.32f)
+            stroke.color = Retro.withAlpha(Retro.INK, 0.35f)
             stroke.strokeWidth = 1f * d
             c.drawCircle(ax, ay, r, stroke)
-            drawFingerprint(c, ax, ay, scale, Retro.withAlpha(Retro.INK, 0.75f))
         } else {
             fill.color = if (cat >= 0) Retro.blend(Retro.INK, Retro.RING[cat], hi) else Retro.INK
             c.drawCircle(ax, ay, r, fill)
-            drawFingerprint(c, ax, ay, scale, Retro.withAlpha(Retro.BG, 0.5f))
         }
     }
 

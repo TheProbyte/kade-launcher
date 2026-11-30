@@ -63,6 +63,10 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     private val recentBox = LinearLayout(ctx)
     private val extrasBox = LinearLayout(ctx)
     private var onMakeFolder: (() -> Unit)? = null
+    private val iconRow = TextView(ctx)
+    private var currentKey: String? = null
+    private var onIconChanged: (() -> Unit)? = null
+    private var baseOrder: List<View> = emptyList()
     private var onSaveFolder: ((String, List<String>) -> Unit)? = null
     private val search = EditText(ctx)
     private val grid = GridView(ctx)
@@ -208,6 +212,19 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         }
         panel.addView(makeFolder)
 
+        iconRow.typeface = Fonts.bodyMedium
+        iconRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        iconRow.setTextColor(Retro.RING[1])
+        iconRow.setPadding(0, dp(12), 0, dp(4))
+        iconRow.setOnClickListener {
+            val key = currentKey ?: return@setOnClickListener
+            val next = store.iconOverride(key) + 1 // -1 auto → 0 … 3 → back to auto
+            store.setIconOverride(key, if (next > 3) -1 else next)
+            updateIconRow()
+            onIconChanged?.invoke()
+        }
+        panel.addView(iconRow)
+
         grid.numColumns = 4
         grid.stretchMode = GridView.STRETCH_COLUMN_WIDTH
         grid.verticalSpacing = dp(14)
@@ -234,6 +251,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         panel.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.BOTTOM))
+        baseOrder = (0 until panel.childCount).map { panel.getChildAt(it) }
 
         setOnApplyWindowInsetsListener { _, insets ->
             val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
@@ -251,8 +269,15 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         onChoose: (AppEntry) -> Unit,
         onClear: (() -> Unit)? = null,
         onMakeFolder: (() -> Unit)? = null,
+        currentKey: String? = null,
+        onIconChanged: (() -> Unit)? = null,
     ) {
         this.mode = mode
+        this.currentKey = currentKey
+        this.onIconChanged = onIconChanged
+        iconRow.visibility = if (currentKey != null && mode == Mode.EDIT) VISIBLE else GONE
+        updateIconRow()
+        arrange(mode == Mode.SEARCH)
         this.onMakeFolder = onMakeFolder
         this.onSaveFolder = null
         makeFolder.visibility = if (onMakeFolder != null) VISIBLE else GONE
@@ -281,12 +306,28 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         panel.translationY = h.toFloat()
         panel.animate().translationY(0f).setDuration(360L).setInterpolator(DecelerateInterpolator(2.4f)).start()
 
-        if (mode == Mode.SEARCH) {
-            search.requestFocus()
-            search.postDelayed({
-                context.getSystemService(InputMethodManager::class.java)?.showSoftInput(search, InputMethodManager.SHOW_IMPLICIT)
-            }, 120L)
+        // No keyboard until you tap the search box (it sits at the bottom, under your thumb).
+    }
+
+    private fun updateIconRow() {
+        val key = currentKey ?: return
+        val ov = store.iconOverride(key)
+        iconRow.text = "Icon for this app: " + (if (ov < 0) "Auto" else Glyph.styleNames[ov.coerceIn(0, 3)]) + "  ·  tap to change"
+    }
+
+    /** In search, the grid sits on top and recents + the search box sit at the bottom, near your thumb. */
+    private fun arrange(searchAtBottom: Boolean) {
+        if (baseOrder.isEmpty()) return
+        val order = if (searchAtBottom) {
+            val head = baseOrder.take(2) // handle, header
+            val bottom = listOf(extrasBox, recentLabel, recentBox, search)
+            head + baseOrder.drop(2).filter { it !in bottom } + bottom
+        } else {
+            baseOrder
         }
+        panel.removeAllViews()
+        order.forEach { panel.addView(it) }
+        search.hint = if (searchAtBottom) "tap to search apps, contacts, settings…" else "search apps…"
     }
 
     fun hide() {

@@ -247,7 +247,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
         section("LOOK")
         choice("Icon shape", { if (store.iconFit == 0) "Inside discs" else "Fill circle" }) { store.iconFit = 1 - store.iconFit.coerceIn(0, 1) }
-        choice("Icons", { arrayOf("Themed", "Retro duotone", "Full color")[store.iconStyle.coerceIn(0, 2)] }) { store.iconStyle = (store.iconStyle + 1) % 3 }
+        choice("Icons", { Glyph.styleNames[store.iconStyle.coerceIn(0, 3)] }) { store.iconStyle = (store.iconStyle + 1) % 4 }
+        choice("Icon color", { if (store.iconTint) "Ring color" else "Cream" }) { store.iconTint = !store.iconTint }
         choice("App font", { Fonts.clockNames[store.appFont.coerceIn(0, Fonts.clockNames.size - 1)] },
             styleValue = { it.typeface = Fonts.clock(store.appFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
             store.appFont = (store.appFont + 1) % Fonts.clockNames.size
