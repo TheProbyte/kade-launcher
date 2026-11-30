@@ -54,7 +54,18 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun openSearch()
         fun openSettings()
         fun backdropBitmap(): Bitmap?
+        val glance: Glance
+        fun slotFolder(ring: Int, slot: Int): FolderInfo?
+        fun editFolder(ring: Int, slot: Int)
+        fun expandShade()
+        fun lockScreen()
+        fun openClock()
+        fun openCalendar()
+        fun openWeather()
+        fun openPlayer()
     }
+
+    class FolderInfo(val id: Int, val name: String, val apps: List<AppEntry>)
 
     private val d = resources.displayMetrics.density
     private val maxRings = Store.MAX_RINGS
@@ -115,6 +126,29 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var editArmed = false
     private var lastFrame = 0L
 
+    // An open folder (let go on a folder slot): its apps sit on the slot arc; tap one to open.
+    private var folder: FolderInfo? = null
+    private var folderRing = 0
+    private val folderP = Spring(0f, 320f, 0.7f)
+    private var folderDown = -1
+
+    // Glance tap targets (set while drawing)
+    private val clockRect = RectF()
+    private val dateRect = RectF()
+    private val weatherRect = RectF()
+    private val musicRect = RectF()
+    private var lastTapTime = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+    private var bgDownTime = 0L
+    private var bgTapCandidate = false
+    private var bgSwiped = false
+
+    // Glass rings over a photo
+    private var glassSrc: Bitmap? = null
+    private var glassSmall: Bitmap? = null
+    private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
     // Quick-app press state
     private var quickDown = -1
     private var quickDownX = 0f
@@ -131,7 +165,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     // Long presses
     private val editRunnable = Runnable {
-        if (dragging && cat >= 0 && slot >= 0 && host.slotApp(cat, slot) != null) {
+        if (dragging && cat >= 0 && slot >= 0 && !host.prefs.lockLayout &&
+            (host.slotApp(cat, slot) != null || host.slotFolder(cat, slot) != null)) {
             editArmed = true
             buzz(LONG)
             invalidate()
@@ -139,7 +174,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
     private val quickLongRunnable = Runnable {
         val i = quickDown
-        if (i >= 0) {
+        if (i >= 0 && host.prefs.lockLayout) {
+            // Layout locked: holding does nothing; letting go still opens.
+        } else if (i >= 0) {
             quickDown = -1
             quickPressS[i].to(0f)
             buzz(LONG)
@@ -153,6 +190,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val bgRunnable = Runnable {
         if (bgPressing) {
             bgPressing = false
+            bgTapCandidate = false
             buzz(LONG)
             host.openSettings()
         }
@@ -314,6 +352,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val now = SystemClock.uptimeMillis()
         if (placing) { onPlacingTouch(e); return true }
+        if (folder != null) { onFolderTouch(e, now); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (revealing) return true
@@ -332,19 +371,33 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     return true
                 }
                 bgPressing = true
+                bgTapCandidate = true
+                bgSwiped = false
                 bgDownX = e.x
                 bgDownY = e.y
+                bgDownTime = now
                 postDelayed(bgRunnable, 600L)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (bgPressing && hypot(e.x - bgDownX, e.y - bgDownY) > 12f * d) cancelBg()
+                if (bgTapCandidate || bgPressing) {
+                    val dx = e.x - bgDownX
+                    val dy = e.y - bgDownY
+                    if (hypot(dx, dy) > 12f * d) { cancelBg(); bgTapCandidate = false }
+                    if (!bgSwiped && dy > 70f * d && abs(dx) < dy * 0.8f && host.prefs.swipeDownShade) {
+                        bgSwiped = true
+                        host.expandShade()
+                    }
+                }
                 if (quickDown >= 0 && hypot(e.x - quickDownX, e.y - quickDownY) > 16f * d) cancelQuick()
                 if (dragging) onDragMove(e.x, e.y, now)
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val wasTap = bgTapCandidate && now - bgDownTime < 350L
                 cancelBg()
+                bgTapCandidate = false
+                if (wasTap) onBackgroundTap(e.x, e.y, now)
                 if (quickDown >= 0) {
                     val i = quickDown
                     cancelQuick()
@@ -362,6 +415,25 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             }
         }
         return super.onTouchEvent(e)
+    }
+
+    private fun onBackgroundTap(x: Float, y: Float, now: Long) {
+        if (topFade.value < 0.05f) {
+            when {
+                clockRect.contains(x, y) -> { buzz(TICK); host.openClock(); return }
+                weatherRect.contains(x, y) -> { buzz(TICK); host.openWeather(); return }
+                musicRect.contains(x, y) -> { buzz(TICK); host.openPlayer(); return }
+                dateRect.contains(x, y) -> { buzz(TICK); host.openCalendar(); return }
+            }
+        }
+        if (host.prefs.doubleTapLock && now - lastTapTime < 320L && hypot(x - lastTapX, y - lastTapY) < 60f * d) {
+            lastTapTime = 0L
+            host.lockScreen()
+        } else {
+            lastTapTime = now
+            lastTapX = x
+            lastTapY = y
+        }
     }
 
     private fun quickHit(x: Float, y: Float): Int {
@@ -448,7 +520,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             slot = newSlot
             if (slot >= 0) {
                 buzz(TICK)
-                if (host.slotApp(cat, slot) != null) postDelayed(editRunnable, 650L)
+                if (host.slotApp(cat, slot) != null || host.slotFolder(cat, slot) != null) postDelayed(editRunnable, 650L)
             }
         }
         if (newArm != armSearch) {
@@ -467,10 +539,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (c >= 0) {
             val j = if (s >= 0) s else 0
             val app = host.slotApp(c, j)
+            val fold = host.slotFolder(c, j)
             val origin = if (s >= 0) slotPt(s) else catPt(c)
             endDrag(now)
             when {
+                edit && s >= 0 && fold != null -> host.editFolder(c, s)
                 edit && s >= 0 -> host.pickForSlot(c, s, true)
+                fold != null -> openFolder(fold, c, j)
                 app != null -> startReveal(app, Retro.RING[c], origin, now)
                 else -> host.pickForSlot(c, j, false)
             }
@@ -512,6 +587,64 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         invalidate()
     }
 
+    private fun folderPt(k: Int, n: Int): PointF {
+        val span = slotSpan()
+        val a = if (n <= 1) 0f else span - 2f * span * k / (n - 1)
+        return pt(slotRadius, a)
+    }
+
+    private fun openFolder(f: FolderInfo, ring: Int, slotIndex: Int) {
+        if (f.apps.isEmpty()) { host.editFolder(ring, slotIndex); return }
+        folder = f
+        folderRing = ring
+        folderDown = -1
+        folderP.snap(0f)
+        folderP.to(1f)
+        bloom.to(1f)
+        quickVis.to(0f)
+        buzz(TICK)
+        invalidate()
+    }
+
+    private fun closeFolder() {
+        folder = null
+        folderP.to(0f)
+        bloom.to(0f)
+        quickVis.to(1f)
+        invalidate()
+    }
+
+    private fun onFolderTouch(e: MotionEvent, now: Long) {
+        val f = folder ?: return
+        fun hit(x: Float, y: Float): Int {
+            for (k in f.apps.indices) {
+                val p = folderPt(k, f.apps.size)
+                if (hypot(x - p.x, y - p.y) < slotR0 + 14f * d) return k
+            }
+            return -1
+        }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { folderDown = hit(e.x, e.y); invalidate() }
+            MotionEvent.ACTION_UP -> {
+                val k = hit(e.x, e.y)
+                if (k >= 0 && k == folderDown) {
+                    val app = f.apps[k]
+                    val p = folderPt(k, f.apps.size)
+                    folder = null
+                    folderP.to(0f)
+                    bloom.to(0f)
+                    quickVis.to(1f, 300L, now)
+                    startReveal(app, Retro.RING[folderRing], p, now)
+                } else if (folderDown < 0) {
+                    closeFolder()
+                }
+                folderDown = -1
+                invalidate()
+            }
+            MotionEvent.ACTION_CANCEL -> { folderDown = -1; invalidate() }
+        }
+    }
+
     /** Called when the launcher comes back to the front: never replay the open animation. */
     fun onReturned() {
         if (revealLaunched) clearReveal()
@@ -529,6 +662,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun reset() {
         val now = SystemClock.uptimeMillis()
         if (placing) stopPlacing()
+        if (folder != null) closeFolder()
         if (dragging) endDrag(now)
         if (revealing) { revealing = false; revealFade.to(0f) }
         invalidate()
@@ -601,6 +735,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = press.step(dt, now) or moving
         moving = quickVis.step(dt, now) or moving
         moving = revealFade.step(dt, now) or moving
+        moving = folderP.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (i in 0 until maxRings) {
             moving = catP[i].step(dt, now) or moving
@@ -619,9 +754,17 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             drawRestTop(canvas)
             drawDragTop(canvas)
         }
+        if (host.prefs.backdrop != 0) {
+            val dim = max(bloom.value, folderP.value).coerceIn(0f, 1f)
+            if (dim > 0.01f) {
+                fill.color = Retro.withAlpha(Retro.BG, 0.35f * dim)
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+            }
+        }
         drawRings(canvas)
         drawCategories(canvas)
         drawSlots(canvas)
+        drawFolder(canvas)
         drawQuick(canvas)
         drawFinger(canvas)
         drawPuck(canvas)
@@ -698,27 +841,97 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun drawRestTop(c: Canvas) {
-        val a = 1f - topFade.value.coerceIn(0f, 1f)
-        if (a <= 0.01f) return
+        val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f))
+        if (a <= 0.01f) {
+            clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty()
+            return
+        }
         c.save()
         c.translate(0f, -14f * d * (1f - a))
-        val date = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
+        val g = host.glance
+        val p = host.prefs
+
+        // Clock (tap: clock app)
+        val time = timeText()
         clockPaint.color = Retro.withAlpha(Retro.INK, a)
         val clockBase = topY + 74f * d
-        c.drawText(timeText(), padX - 4f * d, clockBase, clockPaint)
+        c.drawText(time, padX - 4f * d, clockBase, clockPaint)
+        clockRect.set(padX - 8f * d, clockBase - 80f * d, padX + clockPaint.measureText(time) + 8f * d, clockBase + 12f * d)
+
+        // Date (tap: calendar) · weather (tap: weather app)
+        val date = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
+        val dy = clockBase + 34f * d
         datePaint.color = Retro.withAlpha(Retro.DIM, a)
-        c.drawText(date, padX, clockBase + 34f * d, datePaint)
+        c.drawText(date, padX, dy, datePaint)
+        val dw = datePaint.measureText(date)
+        dateRect.set(padX - 8f * d, dy - 22f * d, padX + dw + 8f * d, dy + 10f * d)
+        val w = if (p.showWeather) g.weather else null
+        if (w != null) {
+            val wx = padX + dw + 14f * d
+            fill.color = Retro.withAlpha(Retro.FAINT, a)
+            c.drawCircle(wx - 7f * d, dy - 5f * d, 1.6f * d, fill)
+            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.9f)
+            c.drawText(w, wx, dy, datePaint)
+            weatherRect.set(wx - 8f * d, dy - 22f * d, wx + datePaint.measureText(w) + 8f * d, dy + 10f * d)
+        } else {
+            weatherRect.setEmpty()
+        }
+
+        // Retro stripe
         val sy = clockBase + 56f * d
         for (k in Retro.STRIPE.indices) {
             fill.color = Retro.withAlpha(Retro.STRIPE[k], a)
             c.drawRect(padX + k * 30f * d, sy, padX + (k + 1) * 30f * d, sy + 6f * d, fill)
         }
-        if (!host.prefs.anySlotFilled()) {
+
+        // Battery: a small pill with its level, right after the stripe
+        if (p.showBattery && g.batteryPct >= 0) {
+            val bx = padX + Retro.STRIPE.size * 30f * d + 14f * d
+            val bw = 22f * d
+            val bh = 10f * d
+            val by = sy + 3f * d - bh / 2f
+            val low = g.batteryPct <= 15 && !g.charging
+            val col = when { g.charging -> Retro.RING[2]; low -> Retro.RING[3]; else -> Retro.INK }
+            stroke.color = Retro.withAlpha(Retro.INK, a * 0.55f)
+            stroke.strokeWidth = 1.2f * d
+            c.drawRoundRect(RectF(bx, by, bx + bw, by + bh), 3f * d, 3f * d, stroke)
+            fill.color = Retro.withAlpha(Retro.INK, a * 0.55f)
+            c.drawRoundRect(RectF(bx + bw + 1.5f * d, by + 3f * d, bx + bw + 3.5f * d, by + bh - 3f * d), 1f * d, 1f * d, fill)
+            fill.color = Retro.withAlpha(col, a)
+            val inner = (bw - 4f * d) * (g.batteryPct / 100f)
+            c.drawRoundRect(RectF(bx + 2f * d, by + 2f * d, bx + 2f * d + max(1.5f * d, inner), by + bh - 2f * d), 1.5f * d, 1.5f * d, fill)
+            hintPaint.color = Retro.withAlpha(Retro.DIM, a)
+            c.drawText("${g.batteryPct}%", bx + bw + 9f * d, by + bh - 0.5f * d, hintPaint)
+        }
+
+        // Now playing (only while something plays; tap: the player)
+        var y = sy + 40f * d
+        if (p.showMusic && g.playing && !g.trackTitle.isNullOrBlank()) {
+            val bars = floatArrayOf(0.55f, 1f, 0.75f)
+            for (k in bars.indices) {
+                fill.color = Retro.withAlpha(Retro.RING[1], a)
+                val h = 12f * d * bars[k]
+                c.drawRoundRect(RectF(padX + k * 5f * d, y - h, padX + k * 5f * d + 3f * d, y), 1.5f * d, 1.5f * d, fill)
+            }
+            val artist = g.trackArtist
+            val text = if (artist.isNullOrBlank()) g.trackTitle!! else "${g.trackTitle} · $artist"
+            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.9f)
+            datePaint.textSize = 14f * d
+            val shown = TextUtils.ellipsize(text, datePaint, width - 2 * padX - 24f * d, TextUtils.TruncateAt.END).toString()
+            c.drawText(shown, padX + 22f * d, y, datePaint)
+            musicRect.set(padX - 8f * d, y - 22f * d, padX + 24f * d + datePaint.measureText(shown) + 8f * d, y + 10f * d)
+            datePaint.textSize = 16f * d
+            y += 34f * d
+        } else {
+            musicRect.setEmpty()
+        }
+
+        if (!p.anySlotFilled()) {
             hintPaint.color = Retro.withAlpha(Retro.FAINT, a)
-            c.drawText("TAP A SMALL CIRCLE TO ADD A QUICK APP", padX, sy + 40f * d, hintPaint)
-            c.drawText("HOLD THE DOT · DRAG TO A RING", padX, sy + 60f * d, hintPaint)
-            c.drawText("FLICK UP FROM IT TO SEARCH", padX, sy + 80f * d, hintPaint)
-            c.drawText("HOLD ANYWHERE ELSE FOR SETTINGS", padX, sy + 100f * d, hintPaint)
+            c.drawText("TAP A SMALL CIRCLE TO ADD A QUICK APP", padX, y, hintPaint)
+            c.drawText("HOLD THE DOT · DRAG TO A RING", padX, y + 20f * d, hintPaint)
+            c.drawText("FLICK UP FROM IT TO SEARCH", padX, y + 40f * d, hintPaint)
+            c.drawText("HOLD ANYWHERE ELSE FOR SETTINGS", padX, y + 60f * d, hintPaint)
         }
         c.restore()
     }
@@ -735,7 +948,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             armSearch -> "search"
             else -> "choose a ring"
         }
+        val slotFold = if (cat >= 0 && slot >= 0) host.slotFolder(cat, slot) else null
         val label = when {
+            slotFold != null -> slotFold.name
             cat >= 0 && slot >= 0 -> slotApp?.label ?: "Empty"
             cat >= 0 -> host.prefs.name(cat)
             armSearch -> "Search"
@@ -743,7 +958,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             else -> "· · ·"
         }
         val sub = when {
+            slotFold != null && editArmed -> "let go to edit this folder"
+            slotFold != null -> "let go to open · ${slotFold.apps.size} apps"
             cat >= 0 && slot >= 0 && slotApp != null && editArmed -> "let go to swap or clear"
+            cat >= 0 && slot >= 0 && slotApp != null && host.prefs.lockLayout -> "let go to open"
             cat >= 0 && slot >= 0 && slotApp != null -> "let go to open · hold to change"
             cat >= 0 && slot >= 0 -> "let go to pick an app for this slot"
             cat >= 0 -> host.slotApp(cat, 0)?.let { "let go: ${it.label} · or slide out" } ?: "slide out to fill a slot"
@@ -767,9 +985,36 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val b = bloom.value
         if (b <= 0.005f) return
         val a = b.coerceIn(0f, 1f)
-        stroke.color = Retro.withAlpha(Retro.BAND, a * 0.92f)
-        stroke.strokeWidth = 60f * d
-        c.drawCircle(ax, ay, slotRadius * (0.5f + 0.5f * b), stroke)
+        val r = slotRadius * (0.5f + 0.5f * b)
+        val style = host.prefs.ringStyle
+        val photo = if (host.prefs.backdrop == 2) host.backdropBitmap() else null
+        when {
+            style == 2 -> {
+                stroke.color = Retro.withAlpha(Retro.INK, 0.18f * a)
+                stroke.strokeWidth = 1f * d
+                c.drawCircle(ax, ay, r - 30f * d, stroke)
+                c.drawCircle(ax, ay, r + 30f * d, stroke)
+            }
+            style == 0 && photo != null -> {
+                // Frosted glass: a blurred copy of your photo inside the band, lightly tinted, with soft edges.
+                prepareGlass(photo)
+                glassPaint.alpha = (255 * a).toInt()
+                glassPaint.strokeWidth = 60f * d
+                c.drawCircle(ax, ay, r, glassPaint)
+                stroke.color = Retro.withAlpha(Retro.BG, 0.28f * a)
+                stroke.strokeWidth = 60f * d
+                c.drawCircle(ax, ay, r, stroke)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.16f * a)
+                stroke.strokeWidth = 1f * d
+                c.drawCircle(ax, ay, r - 30f * d, stroke)
+                c.drawCircle(ax, ay, r + 30f * d, stroke)
+            }
+            else -> {
+                stroke.color = Retro.withAlpha(Retro.BAND, a * (if (style == 0) 0.8f else 0.95f))
+                stroke.strokeWidth = 60f * d
+                c.drawCircle(ax, ay, r, stroke)
+            }
+        }
         stroke.color = Retro.withAlpha(Retro.GUIDE, a)
         stroke.strokeWidth = 1f * d
         c.drawCircle(ax, ay, catRadius * (0.4f + 0.6f * b), stroke)
@@ -777,6 +1022,54 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             stroke.color = Retro.withAlpha(Retro.GUIDE, a * 0.8f)
             c.drawCircle(ax, ay, cancelR, stroke)
         }
+    }
+
+    private fun prepareGlass(photo: Bitmap) {
+        if (glassSrc !== photo || glassSmall == null) {
+            glassSrc = photo
+            val small = Bitmap.createScaledBitmap(photo, max(1, photo.width / 28), max(1, photo.height / 28), true)
+            glassSmall = Bitmap.createScaledBitmap(small, max(1, photo.width / 10), max(1, photo.height / 10), true)
+        }
+        val g = glassSmall ?: return
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        val s = max(vw / photo.width, vh / photo.height)
+        val sx = (photo.width - vw / s) / 2f
+        val sy = (photo.height - vh / s) / 2f
+        val f = g.width.toFloat() / photo.width
+        val m = android.graphics.Matrix()
+        m.setTranslate(-sx * f, -sy * f)
+        m.postScale(s / f, s / f)
+        val shader = BitmapShader(g, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        shader.setLocalMatrix(m)
+        glassPaint.shader = shader
+    }
+
+    private fun drawFolder(c: Canvas) {
+        val p = folderP.value
+        val f = folder
+        if (p <= 0.01f || f == null) return
+        val a = p.coerceIn(0f, 1f)
+        val color = Retro.RING[folderRing]
+        labelPaint.color = Retro.withAlpha(color, a)
+        c.drawText(TextUtils.ellipsize(f.name, labelPaint, width - 2 * padX, TextUtils.TruncateAt.END).toString(), padX - 2f * d, topY + 82f * d, labelPaint)
+        datePaint.color = Retro.withAlpha(Retro.DIM, a)
+        datePaint.textSize = 15f * d
+        c.drawText("tap an app · tap anywhere else to close", padX, topY + 116f * d, datePaint)
+        datePaint.textSize = 12f * d
+        datePaint.textAlign = Paint.Align.CENTER
+        for (k in f.apps.indices) {
+            val to = folderPt(k, f.apps.size)
+            val x = lerp(ax, to.x, p)
+            val y = lerp(ay, to.y, p)
+            val pressed = if (folderDown == k) 1f else 0f
+            drawAppCircle(c, f.apps[k], x, y, slotR0 * (0.5f + 0.5f * p) * (1f + 0.15f * pressed), a, pressed, color)
+            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.85f)
+            val name = TextUtils.ellipsize(f.apps[k].label, datePaint, 90f * d, TextUtils.TruncateAt.END).toString()
+            c.drawText(name, x, y + slotR0 + 18f * d, datePaint)
+        }
+        datePaint.textAlign = Paint.Align.LEFT
+        datePaint.textSize = 16f * d
     }
 
     private fun drawCategories(c: Canvas) {
@@ -828,6 +1121,23 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
     }
 
+    /** A folder looks like a slot with up to four tiny apps inside. */
+    private fun drawFolderCircle(c: Canvas, f: FolderInfo, x: Float, y: Float, radius: Float, a: Float, sel: Float, ringColor: Int) {
+        fill.color = Retro.withAlpha(Retro.blend(Retro.CHIP, ringColor, sel * 0.6f), a)
+        c.drawCircle(x, y, radius, fill)
+        stroke.color = Retro.withAlpha(ringColor, a * (0.5f + 0.5f * sel))
+        stroke.strokeWidth = 1.5f * d
+        c.drawCircle(x, y, radius, stroke)
+        val q = radius * 0.42f
+        val offs = arrayOf(floatArrayOf(-1f, -1f), floatArrayOf(1f, -1f), floatArrayOf(-1f, 1f), floatArrayOf(1f, 1f))
+        for (k in 0 until min(4, f.apps.size)) {
+            val cx = x + offs[k][0] * q * 0.95f
+            val cy = y + offs[k][1] * q * 0.95f
+            val app = f.apps[k]
+            if (!Glyph.drawFull(c, app, cx, cy, q * 0.8f, a)) Glyph.draw(c, app, cx, cy, q * 0.75f, Retro.withAlpha(Retro.INK, a))
+        }
+    }
+
     private fun drawSlots(c: Canvas) {
         for (r in 0 until rings) for (j in 0 until slots) {
             val p = slotP[r][j].value
@@ -836,7 +1146,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val to = slotPt(j)
             val sel = slotSel[r][j].value
             val radius = slotR0 * (0.4f + 0.6f * p) * (1f + 0.22f * sel)
-            drawAppCircle(c, host.slotApp(r, j), lerp(from.x, to.x, p), lerp(from.y, to.y, p), radius, p.coerceIn(0f, 1f), sel, Retro.RING[r])
+            val x = lerp(from.x, to.x, p)
+            val y = lerp(from.y, to.y, p)
+            val fold = host.slotFolder(r, j)
+            if (fold != null) drawFolderCircle(c, fold, x, y, radius, p.coerceIn(0f, 1f), sel, Retro.RING[r])
+            else drawAppCircle(c, host.slotApp(r, j), x, y, radius, p.coerceIn(0f, 1f), sel, Retro.RING[r])
         }
     }
 

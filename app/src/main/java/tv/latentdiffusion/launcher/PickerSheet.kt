@@ -1,7 +1,17 @@
 package tv.latentdiffusion.launcher
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.SearchManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.ContactsContract
+import android.provider.Settings
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -31,7 +41,7 @@ import kotlin.math.max
 @SuppressLint("ViewConstructor")
 class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: Store) : FrameLayout(ctx) {
 
-    enum class Mode { PICK, EDIT, SEARCH, HIDDEN }
+    enum class Mode { PICK, EDIT, SEARCH, HIDDEN, FOLDER }
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -47,6 +57,13 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     private var baseKicker = ""
     private var baseColor = Retro.INK
     private val clear = TextView(ctx)
+    private val makeFolder = TextView(ctx)
+    private val nameField = EditText(ctx)
+    private val recentLabel = TextView(ctx)
+    private val recentBox = LinearLayout(ctx)
+    private val extrasBox = LinearLayout(ctx)
+    private var onMakeFolder: (() -> Unit)? = null
+    private var onSaveFolder: ((String, List<String>) -> Unit)? = null
     private val search = EditText(ctx)
     private val grid = GridView(ctx)
     private val adapter = AppAdapter()
@@ -111,6 +128,20 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         header.addView(cancel)
         panel.addView(header)
 
+        nameField.hint = "Folder name"
+        nameField.typeface = Fonts.display
+        nameField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+        nameField.setTextColor(Retro.INK)
+        nameField.setHintTextColor(Retro.FAINT)
+        nameField.isSingleLine = true
+        nameField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        nameField.background = GradientDrawable().apply { setColor(Retro.BG); cornerRadius = 14f * d }
+        nameField.setPadding(dp(16), dp(10), dp(16), dp(10))
+        nameField.visibility = GONE
+        panel.addView(nameField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+        })
+
         search.hint = "search apps…"
         search.typeface = Fonts.body
         search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -128,7 +159,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         })
         search.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
-                filtered.firstOrNull()?.let { choose(it) }
+                val first = filtered.firstOrNull()
+                if (first != null) choose(first) else if (mode == Mode.SEARCH) webSearch(search.text.toString())
                 true
             } else {
                 false
@@ -136,6 +168,20 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         }
         panel.addView(search, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(14)
+        })
+
+        recentLabel.text = "RECENT"
+        recentLabel.typeface = Fonts.bodyMedium
+        recentLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        recentLabel.letterSpacing = 0.16f
+        recentLabel.setTextColor(Retro.DIM)
+        recentLabel.setPadding(0, dp(14), 0, dp(8))
+        panel.addView(recentLabel)
+        recentBox.orientation = LinearLayout.HORIZONTAL
+        panel.addView(recentBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        extrasBox.orientation = LinearLayout.VERTICAL
+        panel.addView(extrasBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
         })
 
         clear.text = "Clear this slot"
@@ -150,6 +196,18 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         }
         panel.addView(clear)
 
+        makeFolder.text = "Make this slot a folder"
+        makeFolder.typeface = Fonts.bodyMedium
+        makeFolder.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        makeFolder.setTextColor(Retro.RING[2])
+        makeFolder.setPadding(0, dp(12), 0, dp(4))
+        makeFolder.setOnClickListener {
+            val cb = onMakeFolder
+            hide()
+            cb?.invoke()
+        }
+        panel.addView(makeFolder)
+
         grid.numColumns = 4
         grid.stretchMode = GridView.STRETCH_COLUMN_WIDTH
         grid.verticalSpacing = dp(14)
@@ -160,7 +218,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         grid.adapter = adapter
         grid.setOnItemClickListener { _, _, position, _ ->
             val app = filtered.getOrNull(position) ?: return@setOnItemClickListener
-            if (selecting || mode == Mode.HIDDEN) toggle(app) else choose(app)
+            if (selecting || mode == Mode.HIDDEN || mode == Mode.FOLDER) toggle(app) else choose(app)
         }
         grid.setOnItemLongClickListener { _, _, position, _ ->
             val app = filtered.getOrNull(position)
@@ -192,8 +250,14 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         titleText: String,
         onChoose: (AppEntry) -> Unit,
         onClear: (() -> Unit)? = null,
+        onMakeFolder: (() -> Unit)? = null,
     ) {
         this.mode = mode
+        this.onMakeFolder = onMakeFolder
+        this.onSaveFolder = null
+        makeFolder.visibility = if (onMakeFolder != null) VISIBLE else GONE
+        nameField.visibility = GONE
+        clear.text = "Clear this slot"
         this.onChoose = onChoose
         this.onClear = onClear
         baseKicker = kickerText
@@ -239,7 +303,154 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     fun refresh() = refilter(search.text?.toString() ?: "")
 
+    /** Edit a folder: name it and tap the apps that go in it. */
+    fun showFolder(name: String, keys: List<String>, color: Int, onSave: (String, List<String>) -> Unit, onRemove: () -> Unit) {
+        show(Mode.FOLDER, "FOLDER", color, "Folder", onChoose = { }, onClear = onRemove)
+        onSaveFolder = onSave
+        selected.clear()
+        selected.addAll(keys)
+        nameField.setText(if (name == "Folder") "" else name)
+        nameField.visibility = VISIBLE
+        title.text = "What's inside?"
+        clear.text = "Remove this folder"
+        clear.visibility = VISIBLE
+        refresh()
+        updateHeader()
+    }
+
+    private fun webSearch(q: String) {
+        if (q.isBlank()) return
+        val i = Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(i)
+        } catch (e: Exception) {
+            val v = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try { context.startActivity(v) } catch (e2: Exception) { }
+        }
+        hide()
+    }
+
+    private fun openIntent(i: Intent) {
+        try { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { }
+        hide()
+    }
+
+    private fun extraRow(kickerText: String, label: String, color: Int, onTap: () -> Unit) {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+            isClickable = true
+            setOnClickListener { onTap() }
+        }
+        row.addView(TextView(context).apply {
+            text = kickerText
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            letterSpacing = 0.16f
+            setTextColor(color)
+        })
+        row.addView(TextView(context).apply {
+            text = label
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextColor(Retro.INK)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        extrasBox.addView(row)
+    }
+
+    private val settingsShortcuts = listOf(
+        Triple(listOf("wifi", "wi-fi", "internet", "network"), "Wi-Fi", Settings.ACTION_WIFI_SETTINGS),
+        Triple(listOf("bluetooth", "bt", "headphones"), "Bluetooth", Settings.ACTION_BLUETOOTH_SETTINGS),
+        Triple(listOf("battery", "power"), "Battery", Intent.ACTION_POWER_USAGE_SUMMARY),
+        Triple(listOf("display", "brightness", "screen", "dark mode"), "Display", Settings.ACTION_DISPLAY_SETTINGS),
+        Triple(listOf("sound", "volume", "ringtone", "vibrate"), "Sound & vibration", Settings.ACTION_SOUND_SETTINGS),
+        Triple(listOf("location", "gps"), "Location", Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+        Triple(listOf("storage", "space"), "Storage", Settings.ACTION_INTERNAL_STORAGE_SETTINGS),
+        Triple(listOf("airplane", "flight"), "Airplane mode", Settings.ACTION_AIRPLANE_MODE_SETTINGS),
+        Triple(listOf("data", "mobile", "cellular", "sim"), "Network & internet", Settings.ACTION_WIRELESS_SETTINGS),
+        Triple(listOf("apps", "applications"), "Apps", Settings.ACTION_APPLICATION_SETTINGS),
+        Triple(listOf("accessibility"), "Accessibility", Settings.ACTION_ACCESSIBILITY_SETTINGS),
+        Triple(listOf("date", "time"), "Date & time", Settings.ACTION_DATE_SETTINGS),
+        Triple(listOf("settings"), "Phone settings", Settings.ACTION_SETTINGS),
+    )
+
+    private fun buildExtras(q: String) {
+        extrasBox.removeAllViews()
+        if (mode != Mode.SEARCH || q.isBlank()) { extrasBox.visibility = GONE; return }
+        val needle = q.trim().lowercase()
+        Calc.eval(needle)?.let { v ->
+            val text = Calc.format(v)
+            extraRow("MATH · TAP TO COPY", "= $text", Retro.RING[1]) {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("result", text))
+                hide()
+            }
+        }
+        if (needle.length >= 2) {
+            settingsShortcuts.filter { (keys, _, _) -> keys.any { it.startsWith(needle) || needle.startsWith(it) } }.take(2).forEach { (_, label, act) ->
+                extraRow("SETTINGS", label, Retro.RING[2]) { openIntent(Intent(act)) }
+            }
+            val act = context as? Activity
+            if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                try {
+                    val uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(q.trim()))
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.LOOKUP_KEY, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                        null, null, null,
+                    )?.use { c ->
+                        var n = 0
+                        while (c.moveToNext() && n < 3) {
+                            val id = c.getLong(0)
+                            val lookup = c.getString(1)
+                            val name = c.getString(2) ?: continue
+                            extraRow("CONTACT", name, Retro.RING[0]) {
+                                openIntent(Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.getLookupUri(id, lookup)))
+                            }
+                            n++
+                        }
+                    }
+                } catch (e: Exception) { }
+            } else if (act != null && !store.contactsDeclined) {
+                extraRow("CONTACTS", "Search your contacts too · tap to allow", Retro.RING[0]) {
+                    act.requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
+                }
+            }
+        }
+        extraRow("WEB", "Search the web for \u201C${q.trim()}\u201D", Retro.DIM) { webSearch(q) }
+        extrasBox.visibility = VISIBLE
+    }
+
+    private fun buildRecents(q: String) {
+        recentBox.removeAllViews()
+        val hidden = store.hidden
+        val recents = if (mode == Mode.SEARCH && q.isBlank()) {
+            store.recents().mapNotNull { repo.get(it) }.filter { it.key !in hidden }.take(4)
+        } else {
+            emptyList()
+        }
+        val show = recents.isNotEmpty()
+        recentLabel.visibility = if (show) VISIBLE else GONE
+        recentBox.visibility = if (show) VISIBLE else GONE
+        for (k in 0 until 4) {
+            val app = recents.getOrNull(k)
+            val cell = AppCell(context)
+            if (app != null) {
+                cell.bind(app, false)
+                cell.setOnClickListener { choose(app) }
+            } else {
+                cell.visibility = INVISIBLE
+            }
+            recentBox.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
     private fun toggle(app: AppEntry) {
+        if (mode == Mode.FOLDER && app.key !in selected && selected.size >= Store.MAX_SLOTS) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
+            return
+        }
         if (!selected.add(app.key)) selected.remove(app.key)
         if (selected.isEmpty() && mode != Mode.HIDDEN) selecting = false
         adapter.notifyDataSetChanged()
@@ -248,6 +459,13 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     private fun updateHeader() {
         val n = selected.size
+        if (mode == Mode.FOLDER) {
+            kicker.text = "FOLDER · TAP APPS TO ADD · $n OF ${Store.MAX_SLOTS}"
+            kicker.setTextColor(baseColor)
+            action.text = "Save"
+            action.visibility = VISIBLE
+            return
+        }
         if (n > 0) {
             kicker.text = "$n SELECTED · TAP MORE"
             kicker.setTextColor(Retro.RING[1])
@@ -266,6 +484,14 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     }
 
     private fun applySelection() {
+        if (mode == Mode.FOLDER) {
+            val cb = onSaveFolder
+            val name = nameField.text?.toString() ?: ""
+            val keys = selected.toList()
+            hide()
+            cb?.invoke(name, keys)
+            return
+        }
         val now = store.hidden.toMutableSet()
         if (mode == Mode.HIDDEN) now.removeAll(selected) else now.addAll(selected)
         store.hidden = now
@@ -284,13 +510,19 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     private fun refilter(q: String) {
         val needle = q.trim().lowercase()
         val hidden = store.hidden
-        val base = if (mode == Mode.HIDDEN) repo.apps.filter { it.key in hidden } else repo.apps.filter { it.key !in hidden }
+        val base = when (mode) {
+            Mode.HIDDEN -> repo.apps.filter { it.key in hidden }
+            Mode.FOLDER -> repo.apps.filter { it.key !in hidden || it.key in selected }
+            else -> repo.apps.filter { it.key !in hidden }
+        }
         filtered = if (needle.isEmpty()) base else {
             val starts = base.filter { it.label.lowercase().startsWith(needle) }
             val contains = base.filter { !it.label.lowercase().startsWith(needle) && it.label.lowercase().contains(needle) }
             starts + contains
         }
         adapter.notifyDataSetChanged()
+        buildRecents(q)
+        buildExtras(q)
     }
 
     private inner class AppAdapter : BaseAdapter() {
@@ -303,6 +535,10 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             cell.bind(app, app.key in selected)
             return cell
         }
+    }
+
+    companion object {
+        const val REQ_CONTACTS = 42
     }
 
     private class AppCell(ctx: Context) : LinearLayout(ctx) {

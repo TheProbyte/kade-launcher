@@ -75,6 +75,81 @@ class Store(ctx: Context) {
 
     fun resetAnchor() = prefs.edit().remove("anchor_x").remove("anchor_y").putBoolean("anchor_right", true).apply()
 
+    // Home-screen info
+    var showWeather: Boolean
+        get() = bool("show_weather", true)
+        set(v) = setBool("show_weather", v)
+    var showBattery: Boolean
+        get() = bool("show_battery", true)
+        set(v) = setBool("show_battery", v)
+    var showMusic: Boolean
+        get() = bool("show_music", true)
+        set(v) = setBool("show_music", v)
+    var weatherCache: String?
+        get() = prefs.getString("weather_cache", null)
+        set(v) = put("weather_cache", v)
+    var weatherTime: Long
+        get() = prefs.getLong("weather_time", 0L)
+        set(v) = prefs.edit().putLong("weather_time", v).apply()
+    /** App opened by tapping the weather (a component key), or null = ask. */
+    var weatherApp: String?
+        get() = prefs.getString("weather_app", null)
+        set(v) = put("weather_app", v)
+
+    // Gestures and layout
+    var swipeDownShade: Boolean
+        get() = bool("swipe_down_shade", true)
+        set(v) = setBool("swipe_down_shade", v)
+    var doubleTapLock: Boolean
+        get() = bool("double_tap_lock", true)
+        set(v) = setBool("double_tap_lock", v)
+    var lockLayout: Boolean
+        get() = bool("lock_layout", false)
+        set(v) = setBool("lock_layout", v)
+    /** 0 glass, 1 solid, 2 outline. */
+    var ringStyle: Int
+        get() = int("ring_style", 0)
+        set(v) = setInt("ring_style", v)
+    /** Font for ring names, labels, sheets and the open animation; index into [Fonts.clockNames]. */
+    var appFont: Int
+        get() = int("app_font", 0)
+        set(v) = setInt("app_font", v)
+
+    var contactsDeclined: Boolean
+        get() = bool("contacts_declined", false)
+        set(v) = setBool("contacts_declined", v)
+
+    // Recently opened apps (newest first)
+    fun recents(): List<String> = (prefs.getString("recents", "") ?: "").split('\n').filter { it.isNotEmpty() }
+    fun pushRecent(key: String) {
+        val list = (listOf(key) + recents().filter { it != key }).take(12)
+        prefs.edit().putString("recents", list.joinToString("\n")).apply()
+    }
+
+    // Folders live in a slot as "folder:<id>"
+    fun folderId(ring: Int, index: Int): Int? = slot(ring, index)?.takeIf { it.startsWith("folder:") }?.substringAfter("folder:")?.toIntOrNull()
+    fun folderName(id: Int): String = prefs.getString("folder_name_$id", null)?.ifBlank { null } ?: "Folder"
+    fun setFolderName(id: Int, v: String) = prefs.edit().putString("folder_name_$id", v.trim()).apply()
+    fun folderApps(id: Int): List<String> = (prefs.getString("folder_apps_$id", "") ?: "").split('\n').filter { it.isNotEmpty() }
+    fun setFolderApps(id: Int, keys: List<String>) = prefs.edit().putString("folder_apps_$id", keys.joinToString("\n")).apply()
+    fun newFolder(ring: Int, index: Int): Int {
+        val id = int("folder_next", 1)
+        setInt("folder_next", id + 1)
+        setSlot(ring, index, "folder:$id")
+        return id
+    }
+
+    /** Every app key already placed somewhere (quick arc, rings, folders). */
+    fun placedKeys(): Set<String> {
+        val out = HashSet<String>()
+        for (i in 0 until MAX_QUICK) quick(i)?.let { out.add(it) }
+        for (r in 0 until MAX_RINGS) for (j in 0 until MAX_SLOTS) {
+            val v = slot(r, j) ?: continue
+            if (v.startsWith("folder:")) v.substringAfter("folder:").toIntOrNull()?.let { out.addAll(folderApps(it)) } else out.add(v)
+        }
+        return out
+    }
+
     fun rawName(ring: Int): String = prefs.getString("ring_$ring", "") ?: ""
     fun name(ring: Int): String = rawName(ring).trim().ifEmpty { Retro.DEFAULT_NAMES[ring] }
     fun setName(ring: Int, value: String) = prefs.edit().putString("ring_$ring", value.trim()).apply()

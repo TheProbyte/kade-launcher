@@ -1,12 +1,17 @@
 package tv.latentdiffusion.launcher
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityOptions
+import android.app.AppOpsManager
+import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -15,12 +20,17 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.UserHandle
+import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
+import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.io.File
 import kotlin.math.max
@@ -32,10 +42,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var arc: ArcView
     private lateinit var sheet: PickerSheet
     private lateinit var setup: SetupView
+    private lateinit var glanceImpl: Glance
     private var backdrop: Bitmap? = null
     private val backdropFile by lazy { File(filesDir, "backdrop.jpg") }
 
     override val prefs: Store get() = store
+    override val glance: Glance get() = glanceImpl
 
     private val timeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) = arc.invalidate()
@@ -51,14 +63,15 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Fonts.init(this)
+        store = Store(this)
+        Fonts.init(this, store.appFont)
         window.setDecorFitsSystemWindows(false)
 
-        store = Store(this)
         Glyph.fullColor = store.fullColorIcons
         repo = AppRepo(this)
         repo.reload()
         loadBackdrop()
+        glanceImpl = Glance(this, store) { if (::arc.isInitialized) arc.invalidate() }
 
         val root = FrameLayout(this)
         arc = ArcView(this, this)
@@ -66,8 +79,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         setup = SetupView(this, store, this)
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))
-        root.addView(sheet, FrameLayout.LayoutParams(match, match))
         root.addView(setup, FrameLayout.LayoutParams(match, match))
+        root.addView(sheet, FrameLayout.LayoutParams(match, match))
         setContentView(root)
 
         if (!store.setupDone) setup.show(first = true)
@@ -90,12 +103,14 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }, Context.RECEIVER_NOT_EXPORTED)
+        glanceImpl.start()
         arc.invalidate()
     }
 
     override fun onStop() {
         super.onStop()
         arc.clearReveal()
+        glanceImpl.stop()
         try { unregisterReceiver(timeReceiver) } catch (e: Exception) { }
     }
 
@@ -103,6 +118,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         super.onResume()
         arc.onReturned()
         applyStatusBar()
+        glanceImpl.startMedia()
+        glanceImpl.refreshWeather(false)
+        if (setup.isShowing) setup.refreshAll()
         if (store.setupDone) {
             matchWallpaperOnce()
             Updater.check(this, force = false)
@@ -126,6 +144,21 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         super.onDestroy()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        when (requestCode) {
+            REQ_LOCATION -> {
+                if (granted) glanceImpl.refreshWeather(true)
+                setup.setStatus(if (granted) "Weather is on." else "Weather needs location to know where you are.")
+            }
+            PickerSheet.REQ_CONTACTS -> {
+                if (!granted) store.contactsDeclined = true
+                sheet.refresh()
+            }
+        }
+    }
+
     private fun applyStatusBar() {
         val c = window.insetsController ?: return
         if (store.hideStatusBar) {
@@ -141,6 +174,15 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         sheet.refresh()
         arc.invalidate()
     }
+
+    private fun startSafely(i: Intent): Boolean = try {
+        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     /** Going home briefly shows the system wallpaper; make it the launcher's own color (home screen only). */
     private fun matchWallpaperOnce() {
@@ -211,7 +253,28 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun quickApp(index: Int): AppEntry? = repo.get(store.quick(index))
 
+    override fun slotFolder(ring: Int, slot: Int): ArcView.FolderInfo? {
+        val id = store.folderId(ring, slot) ?: return null
+        return ArcView.FolderInfo(id, store.folderName(id), store.folderApps(id).mapNotNull { repo.get(it) })
+    }
+
+    override fun editFolder(ring: Int, slot: Int) {
+        val id = store.folderId(ring, slot) ?: return
+        sheet.showFolder(
+            name = store.folderName(id),
+            keys = store.folderApps(id),
+            color = Retro.RING[ring],
+            onSave = { name, keys ->
+                store.setFolderName(id, name)
+                store.setFolderApps(id, keys)
+                arc.invalidate()
+            },
+            onRemove = { store.setSlot(ring, slot, null); arc.invalidate() },
+        )
+    }
+
     override fun openApp(app: AppEntry, bounds: Rect) {
+        store.pushRecent(app.key)
         val opts = ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out).toBundle()
         repo.launch(app, bounds, opts)
     }
@@ -224,6 +287,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             titleText = if (editing) "Swap or clear" else "What goes here?",
             onChoose = { app -> store.setSlot(ring, slot, app.key); arc.invalidate() },
             onClear = { store.setSlot(ring, slot, null); arc.invalidate() },
+            onMakeFolder = {
+                store.newFolder(ring, slot)
+                arc.invalidate()
+                editFolder(ring, slot)
+            },
         )
     }
 
@@ -243,13 +311,44 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             mode = PickerSheet.Mode.SEARCH,
             kickerText = "SEARCH",
             color = Retro.RING[1],
-            titleText = "Find an app",
+            titleText = "Find anything",
             onChoose = { app -> openApp(app, Rect()) },
         )
     }
 
     override fun openSettings() {
         if (!setup.isShowing) setup.show(first = false)
+    }
+
+    override fun expandShade() {
+        if (!SystemUi.expandNotifications(this)) {
+            toast("To pull down notifications, turn on Kade Launcher in Settings → Accessibility.")
+        }
+    }
+
+    override fun lockScreen() {
+        if (!LockService.lock()) {
+            toast("Double-tap to lock needs Kade Launcher turned on in Settings → Accessibility.")
+        }
+    }
+
+    override fun openClock() {
+        if (!startSafely(Intent(AlarmClock.ACTION_SHOW_ALARMS))) toast("No clock app found.")
+    }
+
+    override fun openCalendar() {
+        val uri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time")
+        ContentUris.appendId(uri, System.currentTimeMillis())
+        if (!startSafely(Intent(Intent.ACTION_VIEW).setData(uri.build()))) toast("No calendar app found.")
+    }
+
+    override fun openWeather() {
+        val app = repo.get(store.weatherApp)
+        if (app != null) openApp(app, Rect()) else pickWeatherApp()
+    }
+
+    override fun openPlayer() {
+        glanceImpl.openPlayer()
     }
 
     // ---------------------------------------------------------------- SetupView.Actions
@@ -262,6 +361,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun settingsChanged() {
         Glyph.fullColor = store.fullColorIcons
         applyStatusBar()
+        if (!store.showMusic) glanceImpl.stopMedia() else glanceImpl.startMedia()
+        glanceImpl.refreshWeather(false)
         arc.applySettings()
     }
 
@@ -286,7 +387,95 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         )
     }
 
+    override fun pickWeatherApp() {
+        sheet.show(
+            mode = PickerSheet.Mode.PICK,
+            kickerText = "WEATHER",
+            color = Retro.RING[2],
+            titleText = "Which app shows weather?",
+            onChoose = { app ->
+                store.weatherApp = app.key
+                if (setup.isShowing) setup.refreshAll()
+            },
+        )
+    }
+
+    override fun requestWeather(report: (String) -> Unit) {
+        if (!glanceImpl.hasLocation()) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), REQ_LOCATION)
+            report("Allow approximate location so the weather knows where you are.")
+        } else {
+            glanceImpl.refreshWeather(true)
+            report("Weather is on.")
+        }
+    }
+
+    override fun requestMusic(report: (String) -> Unit) {
+        if (glanceImpl.hasMediaAccess()) {
+            glanceImpl.startMedia()
+            report("Now playing is on.")
+            return
+        }
+        startSafely(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        report("Turn on Kade Launcher under Notification access. If it's greyed out: Settings → Apps → Kade Launcher → ⋮ → Allow restricted settings, then try again.")
+    }
+
+    override fun requestLock(report: (String) -> Unit) {
+        if (LockService.isEnabled(this)) {
+            report("Double-tap to lock is on.")
+            return
+        }
+        startSafely(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        report("Open Downloaded apps → Kade Launcher and turn it on. If it's greyed out: Settings → Apps → Kade Launcher → ⋮ → Allow restricted settings, then try again.")
+    }
+
+    override fun appFontChanged() {
+        Fonts.init(this, store.appFont)
+        recreate()
+    }
+
+    override fun appLabel(key: String?): String? = repo.get(key)?.label
+
+    override fun lockReady(): Boolean = LockService.isEnabled(this)
+
+    override fun musicReady(): Boolean = glanceImpl.hasMediaAccess()
+
+    override fun weatherReady(): Boolean = glanceImpl.hasLocation()
+
+    override fun fillRings(report: (String) -> Unit) {
+        val ops = getSystemService(AppOpsManager::class.java)
+        val mode = ops?.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+        if (mode != AppOpsManager.MODE_ALLOWED) {
+            startSafely(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            report("Allow usage access for Kade Launcher, then come back and tap Fill again.")
+            return
+        }
+        val usm = getSystemService(UsageStatsManager::class.java)
+        val end = System.currentTimeMillis()
+        val stats = usm?.queryAndAggregateUsageStats(end - 30L * 24 * 3600 * 1000, end) ?: emptyMap()
+        val placed = store.placedKeys()
+        val hidden = store.hidden
+        val ranked = repo.apps
+            .filter { it.key !in placed && it.key !in hidden }
+            .map { it to (stats[it.component.packageName]?.totalTimeInForeground ?: 0L) }
+            .filter { it.second > 60_000L }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinctBy { it.component.packageName }
+        var next = 0
+        var filled = 0
+        for (q in 0 until store.quickCount) {
+            if (store.quick(q) == null && next < ranked.size) { store.setQuick(q, ranked[next++].key); filled++ }
+        }
+        for (r in 0 until store.ringCount) for (j in 0 until store.slotCount) {
+            if (store.slot(r, j) == null && next < ranked.size) { store.setSlot(r, j, ranked[next++].key); filled++ }
+        }
+        arc.invalidate()
+        report(if (filled == 0) "Nothing to fill: every slot is taken, or there's no usage history yet." else "Filled $filled empty slots with your most-used apps. Hold any to swap.")
+    }
+
     companion object {
         private const val REQ_PHOTO = 41
+        private const val REQ_LOCATION = 43
     }
 }

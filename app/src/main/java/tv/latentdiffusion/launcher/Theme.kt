@@ -52,13 +52,16 @@ object Fonts {
     lateinit var bodyMedium: Typeface
         private set
     private var ready = false
+    private var currentAppFont = -1
 
     val clockNames = arrayOf("Soft serif", "Retro", "Grotesk", "Mono", "Thin")
     private val clocks = arrayOfNulls<Typeface>(5)
     fun clock(i: Int): Typeface = clocks[i.coerceIn(0, clocks.size - 1)] ?: displayBig
 
-    fun init(ctx: Context) {
-        if (ready) return
+    /** [appFont] picks the face used for ring names, labels and sheets (same list as the clock fonts). */
+    fun init(ctx: Context, appFont: Int = 0) {
+        if (ready && appFont == currentAppFont) return
+        currentAppFont = appFont
         val serif = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
         val sans = Typeface.create("sans-serif", Typeface.NORMAL)
         display = load(ctx, "fonts/Fraunces.ttf", "'SOFT' 100, 'WONK' 1, 'wght' 500, 'opsz' 48") ?: serif
@@ -71,6 +74,13 @@ object Fonts {
         clocks[2] = load(ctx, "fonts/SpaceGrotesk.ttf", "'wght' 500") ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
         clocks[3] = load(ctx, "fonts/SpaceMono.ttf", "") ?: Typeface.MONOSPACE
         clocks[4] = load(ctx, "fonts/Outfit.ttf", "'wght' 200") ?: Typeface.create("sans-serif-thin", Typeface.NORMAL)
+        display = when (appFont) {
+            1 -> clocks[1]!!
+            2 -> load(ctx, "fonts/SpaceGrotesk.ttf", "'wght' 500") ?: display
+            3 -> clocks[3]!!
+            4 -> load(ctx, "fonts/Outfit.ttf", "'wght' 300") ?: display
+            else -> display
+        }
         ready = true
     }
 

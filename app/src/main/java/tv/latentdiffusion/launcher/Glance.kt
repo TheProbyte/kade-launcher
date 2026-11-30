@@ -1,0 +1,233 @@
+package tv.latentdiffusion.launcher
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+
+/** The small info line on the home screen: weather, battery, and what's playing. */
+class Glance(private val ctx: Context, private val store: Store, private val onChange: () -> Unit) {
+
+    private val main = Handler(Looper.getMainLooper())
+
+    // Battery
+    var batteryPct = -1
+        private set
+    var charging = false
+        private set
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            if (i == null) return
+            val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            batteryPct = if (level >= 0 && scale > 0) level * 100 / scale else -1
+            val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+            onChange()
+        }
+    }
+
+    // Weather
+    var weather: String? = null
+        private set
+    private var fetching = false
+
+    // Media
+    var trackTitle: String? = null
+        private set
+    var trackArtist: String? = null
+        private set
+    var playing = false
+        private set
+    private var controller: MediaController? = null
+    private val listenerComp = ComponentName(ctx, MediaListener::class.java)
+    private val sessions = ctx.getSystemService(MediaSessionManager::class.java)
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { pick(it) }
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) = update()
+        override fun onMetadataChanged(metadata: MediaMetadata?) = update()
+        override fun onSessionDestroyed() {
+            controller = null
+            update()
+        }
+    }
+    private var started = false
+    private var mediaOn = false
+
+    fun start() {
+        if (started) return
+        started = true
+        try {
+            ctx.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+        } catch (e: Exception) { }
+        startMedia()
+        loadCachedWeather()
+        refreshWeather(false)
+    }
+
+    fun stop() {
+        if (!started) return
+        started = false
+        try { ctx.unregisterReceiver(batteryReceiver) } catch (e: Exception) { }
+        stopMedia()
+    }
+
+    // ---------------------------------------------------------------- weather
+
+    fun hasLocation() = ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun loadCachedWeather() {
+        weather = if (store.showWeather) store.weatherCache else null
+    }
+
+    fun refreshWeather(force: Boolean) {
+        if (!store.showWeather) { weather = null; onChange(); return }
+        if (!hasLocation() || fetching) return
+        if (!force && System.currentTimeMillis() - store.weatherTime < 30L * 60 * 1000 && store.weatherCache != null) return
+        val lm = ctx.getSystemService(LocationManager::class.java) ?: return
+        var best: Location? = null
+        try {
+            for (p in lm.getProviders(true)) {
+                val l = lm.getLastKnownLocation(p) ?: continue
+                if (best == null || l.time > best.time) best = l
+            }
+        } catch (e: SecurityException) { return }
+        val loc = best
+        if (loc != null) {
+            fetch(loc.latitude, loc.longitude)
+        } else {
+            try {
+                val provider = if (lm.hasProvider(LocationManager.FUSED_PROVIDER)) LocationManager.FUSED_PROVIDER else LocationManager.NETWORK_PROVIDER
+                lm.getCurrentLocation(provider, null, ctx.mainExecutor) { l -> if (l != null) fetch(l.latitude, l.longitude) }
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun fetch(lat: Double, lon: Double) {
+        fetching = true
+        val fahrenheit = Locale.getDefault().country in setOf("US", "LR", "MM")
+        val url = String.format(
+            Locale.US,
+            "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f&current=temperature_2m,weather_code&temperature_unit=%s",
+            lat, lon, if (fahrenheit) "fahrenheit" else "celsius",
+        )
+        Thread {
+            try {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.connectTimeout = 10000
+                c.readTimeout = 10000
+                val body = c.inputStream.bufferedReader().use { it.readText() }
+                c.disconnect()
+                val cur = JSONObject(body).getJSONObject("current")
+                val t = Math.round(cur.getDouble("temperature_2m")).toInt()
+                val text = "$t° ${word(cur.optInt("weather_code", -1))}"
+                main.post {
+                    store.weatherCache = text
+                    store.weatherTime = System.currentTimeMillis()
+                    weather = text
+                    onChange()
+                }
+            } catch (e: Exception) {
+                // keep the last value
+            } finally {
+                fetching = false
+            }
+        }.start()
+    }
+
+    private fun word(code: Int) = when (code) {
+        0 -> "clear"
+        1 -> "mostly clear"
+        2 -> "partly cloudy"
+        3 -> "cloudy"
+        45, 48 -> "fog"
+        51, 53, 55, 56, 57 -> "drizzle"
+        61, 63, 65, 66, 67 -> "rain"
+        71, 73, 75, 77 -> "snow"
+        80, 81, 82 -> "showers"
+        85, 86 -> "snow showers"
+        95, 96, 99 -> "storms"
+        else -> ""
+    }
+
+    // ---------------------------------------------------------------- media
+
+    fun hasMediaAccess(): Boolean =
+        ctx.getSystemService(NotificationManager::class.java)?.isNotificationListenerAccessGranted(listenerComp) == true
+
+    fun startMedia() {
+        if (mediaOn || !store.showMusic || !hasMediaAccess() || sessions == null) return
+        try {
+            sessions.addOnActiveSessionsChangedListener(sessionsListener, listenerComp, main)
+            mediaOn = true
+            pick(sessions.getActiveSessions(listenerComp))
+        } catch (e: SecurityException) { }
+    }
+
+    fun stopMedia() {
+        try { sessions?.removeOnActiveSessionsChangedListener(sessionsListener) } catch (e: Exception) { }
+        mediaOn = false
+        controller?.unregisterCallback(mediaCallback)
+        controller = null
+        update()
+    }
+
+    private fun pick(list: List<MediaController>?) {
+        val c = list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list?.firstOrNull()
+        if (c?.sessionToken != controller?.sessionToken) {
+            controller?.unregisterCallback(mediaCallback)
+            controller = c
+            c?.registerCallback(mediaCallback, main)
+        }
+        update()
+    }
+
+    private fun update() {
+        val c = controller
+        playing = store.showMusic && c?.playbackState?.state == PlaybackState.STATE_PLAYING
+        val md = c?.metadata
+        trackTitle = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        trackArtist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+        onChange()
+    }
+
+    /** Opens the app that's playing. */
+    fun openPlayer(): Boolean {
+        val c = controller ?: return false
+        try {
+            val pi = c.sessionActivity
+            if (pi != null) {
+                val opts = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    android.app.ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                        .toBundle()
+                } else {
+                    null
+                }
+                pi.send(ctx, 0, null, null, null, null, opts)
+                return true
+            }
+        } catch (e: Exception) { }
+        val launch = ctx.packageManager.getLaunchIntentForPackage(c.packageName) ?: return false
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(launch)
+        return true
+    }
+}

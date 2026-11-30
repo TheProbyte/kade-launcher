@@ -29,6 +29,16 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun moveDot()
         fun openHidden()
         fun pickPhoto()
+        fun fillRings(report: (String) -> Unit)
+        fun requestWeather(report: (String) -> Unit)
+        fun pickWeatherApp()
+        fun requestMusic(report: (String) -> Unit)
+        fun requestLock(report: (String) -> Unit)
+        fun appFontChanged()
+        fun appLabel(key: String?): String?
+        fun lockReady(): Boolean
+        fun musicReady(): Boolean
+        fun weatherReady(): Boolean
     }
 
     private val d = resources.displayMetrics.density
@@ -193,11 +203,19 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             store.quickCount = when (store.quickCount) { 5 -> 3; 3 -> 0; else -> 5 }
         }
         choice("Ring size", { arrayOf("Small", "Medium", "Large")[store.ringSize.coerceIn(0, 2)] }) { store.ringSize = (store.ringSize + 1) % 3 }
+        choice("Ring style", { arrayOf("Glass", "Solid", "Outline")[store.ringStyle.coerceIn(0, 2)] }) { store.ringStyle = (store.ringStyle + 1) % 3 }
+        choice("Lock layout (no accidental swaps)", { if (store.lockLayout) "On" else "Off" }) { store.lockLayout = !store.lockLayout }
+        link({ "Fill empty slots with my most-used apps" }) { actions.fillRings { status.text = it; refreshAll() } }
         link({ "Move the dot" }) { saveNames(); hide(); actions.moveDot() }
         link({ "Reset the dot's position" }) { store.resetAnchor(); actions.settingsChanged(); status.text = "Dot moved back to the right edge." }
 
         section("LOOK")
         choice("Icons", { if (store.fullColorIcons) "Full color" else "Themed" }) { store.fullColorIcons = !store.fullColorIcons }
+        choice("App font", { Fonts.clockNames[store.appFont.coerceIn(0, Fonts.clockNames.size - 1)] },
+            styleValue = { it.typeface = Fonts.clock(store.appFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
+            store.appFont = (store.appFont + 1) % Fonts.clockNames.size
+            actions.appFontChanged()
+        }
         choice("Clock font", { Fonts.clockNames[store.clockFont.coerceIn(0, Fonts.clockNames.size - 1)] },
             styleValue = { it.typeface = Fonts.clock(store.clockFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
             store.clockFont = (store.clockFont + 1) % Fonts.clockNames.size
@@ -211,6 +229,25 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         photoRow = link({ "Change backdrop photo" }) { actions.pickPhoto() }
         choice("Status bar on home", { if (store.hideStatusBar) "Hidden" else "Shown" }) { store.hideStatusBar = !store.hideStatusBar }
+
+        section("HOME SCREEN INFO")
+        choice("Weather", { if (!store.showWeather) "Off" else if (actions.weatherReady()) "On" else "Needs location" }) {
+            if (store.showWeather && actions.weatherReady()) store.showWeather = false
+            else { store.showWeather = true; actions.requestWeather { status.text = it } }
+        }
+        link({ "Tapping weather opens: " + (actions.appLabel(store.weatherApp) ?: "ask me") }) { saveNames(); actions.pickWeatherApp() }
+        choice("Battery", { if (store.showBattery) "On" else "Off" }) { store.showBattery = !store.showBattery }
+        choice("Now playing", { if (!store.showMusic) "Off" else if (actions.musicReady()) "On" else "Needs access" }) {
+            if (store.showMusic && actions.musicReady()) store.showMusic = false
+            else { store.showMusic = true; actions.requestMusic { status.text = it } }
+        }
+
+        section("GESTURES")
+        choice("Swipe down for notifications", { if (store.swipeDownShade) "On" else "Off" }) { store.swipeDownShade = !store.swipeDownShade }
+        choice("Double-tap to lock", { if (!store.doubleTapLock) "Off" else if (actions.lockReady()) "On" else "Needs access" }) {
+            if (store.doubleTapLock && actions.lockReady()) store.doubleTapLock = false
+            else { store.doubleTapLock = true; actions.requestLock { status.text = it } }
+        }
 
         section("FEEL")
         choice("Vibration", { arrayOf("Off", "Light", "Strong")[store.haptics.coerceIn(0, 2)] }) { store.haptics = (store.haptics + 1) % 3 }
