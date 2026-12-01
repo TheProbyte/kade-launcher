@@ -165,6 +165,30 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     /** Weather to show while editing: -1 the real weather, 0 drizzle, 1 rain, 2 storm, 3 fog, 4 sunset. */
     var previewWeather = -1
         set(v) { field = v; invalidate() }
+    /** A few seconds of rain after you turn rain on from the hold menu, so you can see it's on (-1: none). */
+    private var demoWeather = -1
+    private val rainDemoEnd = Runnable { demoWeather = -1; invalidate() }
+
+    /** Held on a real Android widget: the home menu opens there, like holding the home screen. */
+    fun openHomeMenuAt(x: Float, y: Float) {
+        if (placing || editingWidgets || homeMenu.isOpen) return
+        buzz(LONG)
+        homeMenu.open(x, y)
+    }
+
+    /** A layout was put back (undo): its pieces start fresh. */
+    fun forgetPieces() { pieces.forget(); invalidate() }
+
+    /** Closes the home menu (Bloom went to the background). */
+    fun closeHomeMenu() { if (homeMenu.isOpen) homeMenu.close() }
+
+    /** Shows rain for a moment (rain on the glass then follows the real weather). */
+    fun showRainBriefly() {
+        demoWeather = 1
+        removeCallbacks(rainDemoEnd)
+        postDelayed(rainDemoEnd, 6500L)
+        invalidate()
+    }
     /** A slider is being dragged: skip slow rebuilds (the subject cut-out) until it's let go. */
     var liveAdjusting = false
         set(v) { field = v; if (!v) invalidate() }
@@ -752,7 +776,17 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     invalidate()
                     return true
                 }
-                if (inQuickZone) return true
+                if (inQuickZone) {
+                    // Between the quick apps: holding still opens the home menu (a swipe turns the arc).
+                    bgPressing = true
+                    bgTapCandidate = false
+                    bgDownX = e.x
+                    bgDownY = e.y
+                    bgDownTime = now
+                    glucoseHold = false; musicHold = false; weatherHold = false
+                    postDelayed(bgRunnable, 600L)
+                    return true
+                }
                 bgPressing = true
                 bgTapCandidate = true
                 bgSwiped = false
@@ -768,6 +802,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                // A hold between the quick apps gives way as soon as you move.
+                if (bgPressing && !bgTracking && hypot(e.x - bgDownX, e.y - bgDownY) > 12f * d) cancelBg()
                 if (bgTracking) {
                     val dx = e.x - bgDownX
                     val dy = e.y - bgDownY
@@ -809,6 +845,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     if (!qDragging && quickDown < 0 && abs(dy) > 16f * d && abs(dy) > abs(dx) * 1.3f ||
                         !qDragging && abs(dy) > 22f * d && abs(dy) > abs(dx) * 1.3f) {
                         qDragging = true
+                        cancelBg()
                         cancelQuick()
                         qStartRot = quickRot.value
                         qStartTarget = quickRotTarget
@@ -1398,6 +1435,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     /** Shows the rings faintly and lets you drag the dot anywhere on the screen. */
     fun startPlacing() {
         reset()
+        // Real widgets step aside while you move the dot (they'd sit on top of it and catch your taps).
+        syncWidgets(0f)
         placing = true
         placingGrab = false
         bloom.to(1f)
@@ -1874,7 +1913,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (a <= 0.01f) {
             clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty(); verseRect.setEmpty()
             countdownRect.setEmpty()
-            if (spotsShown) syncWidgets(0f)
+            syncWidgets(0f)
             return
         }
         refreshTime()
@@ -2139,7 +2178,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private fun syncWidgets(a: Float) {
         if (snapshotting) return
         spots.clear()
-        if (a > 0.01f) pieces.widgetSpots(a, spots)
+        // Hidden widgets just fade out; they're not torn down and rebuilt every time a menu covers them.
+        pieces.widgetSpots(a.coerceIn(0f, 1f), spots)
         val sb = StringBuilder()
         for (s in spots) sb.append(s.id).append(',').append(s.left.toInt()).append(',').append(s.top.toInt()).append(',')
             .append(s.w).append(',').append(s.h).append(',').append((s.scale * 1000).toInt()).append(',')
@@ -2189,7 +2229,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         override fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float) = drawGlassPanel(c, r, rad, a)
         override fun buzz(kind: Int) = this@ArcView.buzz(kind)
         override fun action(key: String) { if (key == "dot") startPlacing() else host.homeAction(key) }
-        override fun toggled(key: String) { invalidate(); host.homeAction("toggled:$key") }
+        override fun toggled(key: String) {
+            // Turning rain on closes the menu so you can see the rain it shows.
+            if (key == "weather" && host.prefs.weatherGlass) homeMenu.close()
+            invalidate()
+            host.homeAction("toggled:$key")
+        }
         override fun safeTop(): Float = editorEnv.safeTop()
     }
     private val homeMenu = HomeMenu(this, menuEnv)
@@ -2231,6 +2276,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun nudgePiece(dx: Int, dy: Int) = editor.nudge(dx, dy)
     fun nudgeDone() = editor.nudgeDone()
     fun alignPiece(v: Int) = editor.setAlign(v)
+    fun vAlignPiece(v: Int) = editor.setVAlign(v)
     fun movePiece(where: Int) = editor.moveTo(where)
     fun piecesStyled() { editor.save(); invalidate() }
     fun piecePartners(p: HomeWidgets.Piece): List<HomeWidgets.Piece> = editor.partners(p)
@@ -2246,6 +2292,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun setPiecePadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?) = editor.setPadding(p, xDp, yDp)
     fun piecePadding(p: HomeWidgets.Piece): Pair<Float, Float> = editor.padding(p)
     fun setPieceTurn(p: HomeWidgets.Piece, v: Int) = editor.setTurn(p, v)
+    fun pieceNaturalSize(p: HomeWidgets.Piece): Pair<Float, Float> = editor.naturalSize(p)
 
     /** Where the dot's quick apps sit, for ready-made layouts to keep clear of. */
     private fun quickZone(): RectF {
@@ -2425,7 +2472,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         weatherGlass.style = sRainStyle
         val g = host.glance
         val code = if (g.weatherAge < 3L * 60 * 60 * 1000) g.nowCode else -1
-        val kind = when (previewWeather) {
+        // The look editor's preview first, then a moment's demo, then the real weather.
+        val pw = if (previewWeather >= 0) previewWeather else demoWeather
+        val kind = when (pw) {
             0 -> WeatherGlass.Kind.DRIZZLE
             1 -> WeatherGlass.Kind.RAIN
             2 -> WeatherGlass.Kind.STORM
@@ -2442,8 +2491,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             weatherGlass.draw(c, photo, rainM, HomeBackdrop.look.dim, now)
         }
         val glow = when {
-            previewWeather == 4 -> 1f
-            previewWeather >= 0 -> 0f
+            pw == 4 -> 1f
+            pw >= 0 -> 0f
             code in 0..2 -> sunsetGlow()
             else -> 0f
         }

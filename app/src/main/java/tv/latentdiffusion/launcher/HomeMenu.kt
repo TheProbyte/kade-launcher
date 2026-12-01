@@ -39,6 +39,8 @@ class HomeMenu(private val view: View, private val env: Env) {
 
     private val labels = arrayOf("Look", "Widgets", "Change photo", "Move the dot", "Settings")
     private val keys = arrayOf("look", "widgets", "photo", "dot", "settings")
+    /** The night mode the switch turns back on (1 after sunset, 2 always). */
+    private var lastNight = 2
     private val toggleNames = arrayOf("Night", "Rain on glass", "Lock")
     private val toggleKeys = arrayOf("night", "weather", "lock")
 
@@ -121,7 +123,7 @@ class HomeMenu(private val view: View, private val env: Env) {
         val s = env.store
         return when (i) {
             0 -> arrayOf("Off", "After sunset", "On")[s.nightMode.coerceIn(0, 2)]
-            1 -> if (s.weatherGlass) "On" else "Off"
+            1 -> if (s.weatherGlass) "When it rains" else "Off"
             else -> if (s.lockLayout) "Locked" else "Off"
         }
     }
@@ -221,7 +223,8 @@ class HomeMenu(private val view: View, private val env: Env) {
             val i = h - 10
             val s = env.store
             when (i) {
-                0 -> s.nightMode = if (s.nightMode == 0) 2 else 0
+                // Back on to whichever it was (after sunset, or always).
+                0 -> if (s.nightMode == 0) s.nightMode = lastNight else { lastNight = s.nightMode; s.nightMode = 0 }
                 1 -> s.weatherGlass = !s.weatherGlass
                 else -> s.lockLayout = !s.lockLayout
             }

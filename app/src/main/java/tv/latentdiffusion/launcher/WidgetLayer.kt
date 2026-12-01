@@ -8,8 +8,10 @@ import android.content.Context
 import android.graphics.Outline
 import android.os.Bundle
 import android.util.SizeF
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 
@@ -30,9 +32,30 @@ class WidgetLayer(ctx: Context, private val host: AppWidgetHost, private val mgr
     private val d = resources.displayMetrics.density
     private val views = HashMap<Int, AppWidgetHostView>()
     private val sizes = HashMap<Int, String>()
+    private val pendingSize = HashMap<Int, Runnable>()
 
     /** Arranging: touches go to the home screen underneath instead. */
     var passThrough = false
+    /** Held still on a widget: the home menu opens there (x, y on screen). */
+    var onHold: ((Float, Float) -> Unit)? = null
+    /** The rest of a touch after a hold, for the home menu to follow your finger. */
+    var onHoldTouch: ((MotionEvent) -> Unit)? = null
+
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var held = false
+    private val holdRun = Runnable {
+        held = true
+        // The widget lets go of this touch; the menu takes it from here.
+        val now = SystemClock.uptimeMillis()
+        val c = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
+        toWidgets(c)
+        c.recycle()
+        onHold?.invoke(downX, downY)
+    }
+
+    private fun toWidgets(ev: MotionEvent): Boolean = super.dispatchTouchEvent(ev)
 
     init {
         clipChildren = false
@@ -42,8 +65,25 @@ class WidgetLayer(ctx: Context, private val host: AppWidgetHost, private val mgr
     @SuppressLint("ClickableViewAccessibility")
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (passThrough) return false
-        // Only touches that land on a widget belong here; the rest go to the home screen.
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN && views.values.none { hits(it, ev.x, ev.y) }) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // Only touches that land on a widget belong here; the rest go to the home screen.
+                if (views.values.none { hits(it, ev.x, ev.y) }) return false
+                downX = ev.x
+                downY = ev.y
+                held = false
+                removeCallbacks(holdRun)
+                postDelayed(holdRun, 600L)
+            }
+            MotionEvent.ACTION_MOVE -> if (!held && Math.hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()) > slop) removeCallbacks(holdRun)
+            MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(holdRun)
+        }
+        if (held) {
+            onHoldTouch?.invoke(ev)
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) held = false
+            return true
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) removeCallbacks(holdRun)
         return super.dispatchTouchEvent(ev)
     }
 
@@ -81,15 +121,19 @@ class WidgetLayer(ctx: Context, private val host: AppWidgetHost, private val mgr
             }
             val key = "${s.wDp}x${s.hDp}"
             if (sizes[s.id] != key) {
+                val first = sizes[s.id] == null
                 sizes[s.id] = key
-                try {
-                    if (android.os.Build.VERSION.SDK_INT >= 31) {
-                        v.updateAppWidgetSize(Bundle(), listOf(SizeF(s.wDp.toFloat(), s.hDp.toFloat())))
-                    } else {
-                        @Suppress("DEPRECATION")
-                        v.updateAppWidgetSize(Bundle(), s.wDp, s.hDp, s.wDp, s.hDp)
-                    }
-                } catch (e: Exception) { }
+                // While it's being resized, tell the widget's app its new size once it settles (not every dp).
+                val hv: AppWidgetHostView = v
+                val wDp = s.wDp
+                val hDp = s.hDp
+                pendingSize.remove(s.id)?.let { removeCallbacks(it) }
+                val send = Runnable {
+                    try {
+                        hv.updateAppWidgetSize(Bundle(), listOf(SizeF(wDp.toFloat(), hDp.toFloat())))
+                    } catch (e: Exception) { }
+                }
+                if (first) send.run() else { pendingSize[s.id] = send; postDelayed(send, 300L) }
             }
             // Scaled about its own middle for the pop, and to its size from the top-left.
             val k = s.scale * s.pop

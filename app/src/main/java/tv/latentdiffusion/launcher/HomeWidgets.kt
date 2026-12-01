@@ -116,6 +116,7 @@ object HomeWidgets {
     val COLORS = arrayOf("Default", "Cream", "Soft", "Orange", "Mustard", "Teal", "Brick", "Avocado")
     val CASES = arrayOf("As is", "UPPER", "lower")
     val TURNS = arrayOf("Auto", "Upright", "Turned up", "Turned down")
+    val VALIGNS = arrayOf("Down", "Up")
 
     /** Can be turned on its side (real Android widgets and spacers can't). */
     fun turnable(type: Int) = type != APPWIDGET && type != SPACER
@@ -156,17 +157,22 @@ object HomeWidgets {
         var turn = 0
         /** How strong its soft shadow is on a bright photo when it has no pill (1 = the usual). */
         var shade = 1f
+        /** Which way it grows up and down: 0 down from its top, 2 up from its bottom ([y] is that edge). */
+        var vAlign = 0
+        /** An exact pill's [y] is its top edge (less the padding), not the middle of what's inside (older layouts). */
+        var topV2 = false
 
         fun copy(): Piece = Piece(uid, type, x, y, align, style, scale, w, h, font, color, opacity, case, JSONObject(opt.toString()))
             .also {
                 it.after = after; it.afterGap = afterGap; it.bw = bw; it.bh = bh; it.group = group; it.padX = padX; it.padY = padY
-                it.turn = turn; it.shade = shade
+                it.turn = turn; it.shade = shade; it.vAlign = vAlign; it.topV2 = topV2
             }
 
         fun sameAs(o: Piece) = uid == o.uid && type == o.type && x == o.x && y == o.y && align == o.align &&
             style == o.style && scale == o.scale && w == o.w && h == o.h && font == o.font && color == o.color &&
             opacity == o.opacity && case == o.case && opt.toString() == o.opt.toString() && bw == o.bw && bh == o.bh &&
-            group == o.group && padX == o.padX && padY == o.padY && turn == o.turn && shade == o.shade
+            group == o.group && padX == o.padX && padY == o.padY && turn == o.turn && shade == o.shade &&
+            vAlign == o.vAlign && topV2 == o.topV2
 
         /** Has an exact pill size. */
         val fixed get() = style != 0 && bw > 0f && bh > 0f
@@ -183,6 +189,8 @@ object HomeWidgets {
                 if (padY >= 0f) it.put("py", padY.toDouble())
                 if (turn != 0) it.put("tn", turn)
                 if (shade != 1f) it.put("sh", shade.toDouble())
+                if (vAlign != 0) it.put("va", vAlign)
+                if (topV2) it.put("t2", 1)
             }
 
         companion object {
@@ -201,6 +209,8 @@ object HomeWidgets {
                 it.padY = o.optDouble("py", -1.0).toFloat()
                 it.turn = o.optInt("tn", 0)
                 it.shade = o.optDouble("sh", 1.0).toFloat()
+                it.vAlign = o.optInt("va", 0)
+                it.topV2 = o.optInt("t2", 0) == 1
             }
         }
     }

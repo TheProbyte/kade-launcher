@@ -511,6 +511,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
                 setPadding(dp(2), dp(1), 0, 0)
             }, LinearLayout.LayoutParams(dp(cw), ViewGroup.LayoutParams.WRAP_CONTENT))
             cell.setOnClickListener {
+                if (!isShowing) return@setOnClickListener
                 tick()
                 pic.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).withEndAction {
                     pic.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(2.5f)).start()
@@ -549,7 +550,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             c.drawRoundRect(r, rad, rad, fill)
             edge.color = Retro.withAlpha(Retro.INK, 0.16f)
             c.drawRoundRect(r, rad, rad, edge)
-            val list = shapes ?: actions.layoutShapes(which).also { shapes = it }
+            // (Not kept while the home screen hasn't been laid out yet, so it fills in next time.)
+            val list = shapes ?: actions.layoutShapes(which).also { if (it.isNotEmpty()) shapes = it }
             c.save()
             c.clipRect(r)
             val done = HashSet<Int>()
@@ -1282,6 +1284,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         swiping = false
         watchBack(false)
         search.setText("")
+        nameFields = if (first) welcomeFields else ringFields
         for (i in 0 until Store.MAX_RINGS) {
             welcomeFields[i].setText(store.rawName(i))
             ringFields[i].setText(store.rawName(i))
@@ -1308,7 +1311,11 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             .setInterpolator(DecelerateInterpolator(2.2f)).withEndAction { v.animate().setStartDelay(0L) }.start()
     }
 
+    /** The name boxes showing right now (null when Settings hasn't been opened, so nothing's saved from them). */
+    private var nameFields: Array<EditText>? = null
+
     fun hide() {
+        if (!isShowing) return
         // Leaving Settings any way (Done, back, home) keeps the ring names you typed.
         if (store.setupDone) saveNames()
         hideKeyboard()
@@ -1329,12 +1336,13 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     }
 
     private fun saveNames() {
-        val src = if (store.setupDone) ringFields else welcomeFields
+        val src = nameFields ?: return
         for (i in 0 until Store.MAX_RINGS) store.setName(i, src[i].text?.toString() ?: "")
     }
 
     private fun finish() {
         saveNames()
+        nameFields = null
         store.setupDone = true
         hide()
         actions.onDone()

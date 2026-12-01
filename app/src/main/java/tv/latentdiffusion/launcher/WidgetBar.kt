@@ -75,6 +75,12 @@ class WidgetBar(
         fun setPadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?)
         fun padding(p: HomeWidgets.Piece): Pair<Float, Float>
         fun setTurn(p: HomeWidgets.Piece, v: Int)
+        /** Its own size right now (dp), for numbers that have no saved value yet. */
+        fun naturalSize(p: HomeWidgets.Piece): Pair<Float, Float>
+        /** Which way it grows up and down: 0 down, 2 up. */
+        fun vAlign(v: Int)
+        /** Just redraw (a slider's still moving; it's saved when you let go). */
+        fun redraw()
     }
 
     private val d = resources.displayMetrics.density
@@ -82,6 +88,8 @@ class WidgetBar(
     private var sel = -1
     private var tab = 0
     private var tabName = ""
+    /** The tab you last picked yourself (kept when a piece without it is chosen). */
+    private var wantTab = ""
     private var adding = false
     private var collapsed = false
     private var atTop = false
@@ -172,10 +180,13 @@ class WidgetBar(
     }
 
     fun show() {
+        animate().cancel()
+        flipping = false
         isOpen = true
         sel = -1
         tab = 0
         tabName = ""
+        wantTab = ""
         adding = false
         collapsed = false
         visibility = VISIBLE
@@ -192,9 +203,19 @@ class WidgetBar(
     fun hide() {
         if (!isOpen) return
         isOpen = false
+        flipping = false
         heightAnim?.cancel()
+        numberDialog?.dismiss()
+        numberDialog = null
         animate().translationY((if (atTop) -100f else 100f) * d).alpha(0f).setDuration(220L).setInterpolator(DecelerateInterpolator())
             .withEndAction { if (!isOpen) visibility = GONE }.start()
+    }
+
+    /** Back while arranging: out of the library, then off the chosen piece. False when there's nothing to step back from. */
+    fun back(): Boolean = when {
+        adding -> { adding = false; rebuild(true, -1); true }
+        sel >= 0 -> { listener.select(-1); true }
+        else -> false
     }
 
     /** A piece was picked on the home screen (-1: none). */
@@ -203,7 +224,7 @@ class WidgetBar(
         sel = uid
         adding = false
         // Picking another piece keeps you on the same tab (if it has one).
-        if (sel < 0) { tab = 0; tabName = "" }
+        if (sel < 0) { tab = 0; tabName = ""; lastBox = null }
         rebuild(true)
     }
 
@@ -213,7 +234,10 @@ class WidgetBar(
         val pls = listener.pieces()
         val key = chipKey(pls)
         if (!force && key == shownUids) return
-        if (pls?.none { it.uid == sel } == true) sel = -1
+        if (sel >= 0 && pls?.none { it.uid == sel } == true) {
+            sel = -1
+            listener.select(-1)
+        }
         rebuild(true)
     }
 
@@ -232,14 +256,21 @@ class WidgetBar(
 
     /** The chosen piece moved or changed size: keep out of its way and show its new numbers. */
     fun boxChanged(r: RectF?) {
+        lastBox = r?.let { RectF(it) }
         avoid(r)
         for (v in values) v()
     }
+
+    /** The chosen piece's spot, to check again whenever the bar itself changes height. */
+    private var lastBox: RectF? = null
+    /** Where the bar's height is heading while it glides. */
+    private var targetH = 0
 
     /** Keeps the bar clear of [r] (the piece you're working on): hops to the other end of the screen if it's in the way. */
     private fun avoid(r: RectF?) {
         if (r == null || !isOpen || flipping || height == 0) return
         val parentH = (parent as? View)?.height ?: return
+        val height = if (heightAnim?.isRunning == true && targetH > 0) targetH else height
         val m = 14f * d
         val myTop = if (atTop) 0f else (parentH - height).toFloat()
         val myBottom = myTop + height
@@ -266,7 +297,7 @@ class WidgetBar(
             applyPadding()
             translationY = (if (atTop) -46f else 46f) * d
             animate().alpha(dragAlpha).translationY(0f).setDuration(260L).setInterpolator(OvershootInterpolator(1f))
-                .withEndAction { flipping = false }.start()
+                .withEndAction { flipping = false; post { avoid(lastBox) } }.start()
         }.start()
     }
 
@@ -311,6 +342,7 @@ class WidgetBar(
         // Glide to the new height…
         measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val to = measuredHeight
+        targetH = to
         heightAnim?.cancel()
         val lp = layoutParams
         if (lp != null && from > 0 && abs(to - from) > 1) {
@@ -338,6 +370,8 @@ class WidgetBar(
             body.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260L)
                 .setInterpolator(DecelerateInterpolator(2f)).start()
         }
+        // Taller now? Make sure it isn't sitting over the piece.
+        post { avoid(lastBox) }
     }
 
     // ---------------------------------------------------------------- head
@@ -397,6 +431,8 @@ class WidgetBar(
 
     /** "Clock", or "Clock 2" when there are two. */
     private fun nameOf(p: HomeWidgets.Piece): String {
+        // An Android widget goes by its app's name.
+        if (p.type == HomeWidgets.APPWIDGET) p.opt.optString("label", "").takeIf { it.isNotBlank() }?.let { return it }
         val list = listener.pieces() ?: return HomeWidgets.kind(p.type).name
         val same = list.filter { it.type == p.type }
         val base = HomeWidgets.kind(p.type).name
@@ -504,15 +540,28 @@ class WidgetBar(
         tabs.add("Size")
         if (p.style != 0) tabs.add("Pill")
         tabs.add("Place")
-        // Stay on the same tab when you pick another piece, if it has one.
-        if (tabName.isNotEmpty() && tabName in tabs) tab = tabs.indexOf(tabName)
-        if (tab >= tabs.size) tab = 0
+        // Stay on the tab you picked when you choose another piece; if it hasn't got one, the nearest kind.
+        val want = wantTab.ifEmpty { tabName }
+        val fallback = when (want) { "Pill" -> "Size"; "Letters", "Options" -> "Look"; else -> "Look" }
+        tab = when {
+            want in tabs -> tabs.indexOf(want)
+            fallback in tabs -> tabs.indexOf(fallback)
+            else -> 0
+        }
         tabName = tabs[tab]
         val tabRow = Controls.pills(context, tabs, tab, ::tick) { v ->
             val dir = if (v > tab) 1 else -1
             tab = v
             tabName = tabs[v]
+            wantTab = tabs[v]
             rebuild(true, dir)
+        }
+        // Keep the chosen tab in sight (the row scrolls when there are many).
+        tabRow.post {
+            val hs = tabRow as? HorizontalScrollView ?: return@post
+            val row = hs.getChildAt(0) as? ViewGroup ?: return@post
+            val c = row.getChildAt(tab) ?: return@post
+            if (c.right > hs.width) hs.scrollTo(c.right - hs.width + dp(8f), 0)
         }
         body.addView(tabRow, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12f) })
         when (tabs[tab]) {
@@ -526,14 +575,16 @@ class WidgetBar(
                     // The Pill tab comes and goes with a backing.
                     if (had != (v != 0)) body.postDelayed({ if (isOpen && selPiece() === p) rebuild(false) }, 180L)
                 })
-                body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, _ ->
-                    p.opacity = v / 100f; listener.changed()
+                body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, final ->
+                    p.opacity = v / 100f
+                    if (final) listener.changed() else listener.redraw()
                 })
                 if (p.style == 0) {
                     // Just the soft shadow behind it on a bright photo, not the piece itself.
                     body.addView(Controls.sliderRow(context, "Shadow", 0, 200, (p.shade * 100).roundToInt(),
-                        { if (it == 0) "None" else "$it%" }, ::tick) { v, _ ->
-                        p.shade = v / 100f; listener.changed()
+                        { if (it == 0) "None" else "$it%" }, ::tick) { v, final ->
+                        p.shade = v / 100f
+                        if (final) listener.changed() else listener.redraw()
                     })
                 }
                 if (k.text || p.type in TINTED) {
@@ -652,11 +703,11 @@ class WidgetBar(
         // With an exact pill, things that stretch just fill it.
         if (!p.fixed && (grow == HomeWidgets.GROW_WIDE || grow == HomeWidgets.GROW_BOTH)) {
             body.addView(stepper("Width", "dp", 1f, k.minW, 1200f,
-                get = { if (p.w > 0f) p.w else max(k.defW, k.minW) }, set = { listener.setStretch(p, it, null) }, slideMax = screenW))
+                get = { if (p.w > 0f) p.w else listener.naturalSize(p).first }, set = { listener.setStretch(p, it, null) }, slideMax = screenW))
         }
         if (!p.fixed && (grow == HomeWidgets.GROW_TALL || grow == HomeWidgets.GROW_BOTH)) {
             body.addView(stepper("Height", "dp", 1f, k.minH, 1200f,
-                get = { if (p.h > 0f) p.h else max(k.defH, k.minH) }, set = { listener.setStretch(p, null, it) }, slideMax = screenH * 0.6f))
+                get = { if (p.h > 0f) p.h else listener.naturalSize(p).second }, set = { listener.setStretch(p, null, it) }, slideMax = screenH * 0.6f))
         }
         if (p.style == 0) body.addView(note("Give it a Pill or Glass backing (in Look) for its pill's size and padding."))
         val others = listener.pieces()?.filter { it.uid != p.uid } ?: emptyList()
@@ -700,9 +751,7 @@ class WidgetBar(
                 setPadding(0, dp(10f), 0, dp(2f))
                 setOnClickListener {
                     tick()
-                    p.padX = -1f
-                    p.padY = -1f
-                    listener.setPadding(p, null, null)
+                    listener.setPadding(p, -1f, -1f)
                     listener.sizeDone()
                     rebuild(true)
                 }
@@ -775,7 +824,10 @@ class WidgetBar(
             }
         }
         row.addView(value)
-        fun paintValue() { value.text = "${get().roundToInt()} $unit" }
+        fun paintValue() {
+            val txt = "${get().roundToInt()} $unit"
+            if (value.text.toString() != txt) value.text = txt
+        }
         paintValue()
         values.add { paintValue() }
         value.setOnClickListener {
@@ -813,13 +865,17 @@ class WidgetBar(
             }
             val repeat = object : Runnable {
                 override fun run() {
-                    if (held == 0) tick()
+                    if (held == 0) { tick(); t.parent?.requestDisallowInterceptTouchEvent(true) }
                     held++
                     bump()
                     interval = max(28L, (interval * 0.88f).toLong())
                     t.postDelayed(this, interval)
                 }
             }
+            t.addOnAttachStateChangeListener(object : OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {}
+                override fun onViewDetachedFromWindow(v: View) { t.removeCallbacks(repeat) }
+            })
             t.setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -876,9 +932,14 @@ class WidgetBar(
             .setNegativeButton("Cancel", null)
             .create()
         dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.setOnDismissListener { if (numberDialog === dlg) numberDialog = null }
+        numberDialog = dlg
         dlg.show()
         field.requestFocus()
     }
+
+    /** The number box, if it's open (closed along with the bar). */
+    private var numberDialog: android.app.Dialog? = null
 
     // ---------------------------------------------------------------- where it sits
 
@@ -898,8 +959,14 @@ class WidgetBar(
         box.addView(row)
         body.addView(box)
         body.addView(Controls.pillsRow(context, "Grows from", HomeWidgets.ALIGNS.toList(), p.align, ::tick) { v -> listener.align(v) })
+        body.addView(Controls.pillsRow(context, "Grows", HomeWidgets.VALIGNS.toList(), if (p.vAlign == 2) 1 else 0, ::tick) { v ->
+            listener.vAlign(if (v == 1) 2 else 0)
+        })
         if (HomeWidgets.turnable(p.type)) {
-            body.addView(Controls.pillsRow(context, "Turn", HomeWidgets.TURNS.toList(), p.turn, ::tick) { v -> listener.setTurn(p, v) })
+            body.addView(Controls.pillsRow(context, "Turn", HomeWidgets.TURNS.toList(), p.turn, ::tick) { v ->
+                listener.setTurn(p, v)
+                rebuild(false)
+            })
             if (p.turn == 0) body.addView(note("Auto turns it on its side when you make its pill tall and narrow."))
         }
         val moveBox = LinearLayout(context)
@@ -921,6 +988,8 @@ class WidgetBar(
                     t.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
                 }.start()
                 listener.moveTo(i)
+                // "Grows from" may have changed with it.
+                post { if (isOpen) rebuild(false) }
             }
             moves.addView(t, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8f) })
         }
@@ -957,26 +1026,35 @@ class WidgetBar(
             setStroke(dp(1f).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.2f))
         }
         var interval = 120L
+        var held = 0
         val repeat = object : Runnable {
             override fun run() {
+                if (held == 0) { tick(); t.parent?.requestDisallowInterceptTouchEvent(true) }
+                held++
                 listener.nudge(dx, dy)
                 interval = max(24L, (interval * 0.86f).toLong())
                 t.postDelayed(this, interval)
             }
         }
+        t.addOnAttachStateChangeListener(object : OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { t.removeCallbacks(repeat) }
+        })
         t.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    tick()
                     v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(90L).start()
-                    listener.nudge(dx, dy)
+                    held = 0
                     interval = 120L
                     t.postDelayed(repeat, 380L)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     t.removeCallbacks(repeat)
                     v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(3f)).start()
-                    listener.nudgeDone()
+                    // A tap is one step; a scroll that started here moves nothing.
+                    val tapped = e.actionMasked == MotionEvent.ACTION_UP && held == 0
+                    if (tapped) { tick(); listener.nudge(dx, dy) }
+                    if (tapped || held > 0) listener.nudgeDone()
                 }
             }
             true
@@ -1048,12 +1126,15 @@ class WidgetBar(
             setPadding(0, dp(2f), 0, 0)
         })
         cell.setOnClickListener {
+            if (!isOpen || !adding) return@setOnClickListener
             tick()
             cell.animate().setStartDelay(0L).scaleX(0.94f).scaleY(0.94f).setDuration(80L).withEndAction {
                 cell.animate().scaleX(1f).scaleY(1f).setDuration(160L).start()
-                adding = false
-                listener.add(k.type)
             }.start()
+            adding = false
+            listener.add(k.type)
+            // Nothing new chosen (an Android widget picker that's still open, or was cancelled): back to the list.
+            if (isOpen && !adding && selPiece() == null) rebuild(true)
         }
         return cell
     }

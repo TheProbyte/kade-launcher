@@ -22,6 +22,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.os.UserHandle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -88,7 +89,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     private val timeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_TIME_TICK) arc.invalidate() else arc.timeChanged()
+            if (intent?.action == Intent.ACTION_TIME_TICK) {
+                arc.invalidate()
+                // Keeps the weather (and the rain on the glass) fresh while the home screen stays up; it's at most every half hour.
+                if (::glanceImpl.isInitialized) glanceImpl.refreshWeather(false)
+            } else arc.timeChanged()
             night.update()
         }
     }
@@ -159,6 +164,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         root.addView(arc, FrameLayout.LayoutParams(match, match))
         // Real Android widgets sit right over their pieces.
         widgetLayer = WidgetLayer(this, widgetHost, widgetMgr)
+        // Holding a real widget opens the home menu, the same as holding anywhere else.
+        widgetLayer.onHold = { x, y -> arc.openHomeMenuAt(x, y) }
+        widgetLayer.onHoldTouch = { ev -> arc.onTouchEvent(ev) }
         root.addView(widgetLayer, FrameLayout.LayoutParams(match, match))
         calendar = CalendarPage(this, store, { c -> drawHomeForGlass(c) }) {
             requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), REQ_CALENDAR)
@@ -189,7 +197,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         widgetBar = WidgetBar(this, store, { sheet.glassSource?.invoke() }, object : WidgetBar.Listener {
             override fun pieces(): List<HomeWidgets.Piece>? = arc.widgetPieces()
             override fun select(uid: Int) = arc.selectPiece(uid)
-            override fun changed() = arc.piecesStyled()
+            override fun changed() { noteEdit(); arc.piecesStyled(); offerEditUndo("Changed") }
+            override fun redraw() = arc.invalidate()
+            override fun naturalSize(p: HomeWidgets.Piece): Pair<Float, Float> = arc.pieceNaturalSize(p)
             override fun add(type: Int) {
                 when (type) {
                     HomeWidgets.APPWIDGET -> pickAppWidget()
@@ -204,20 +214,18 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 }
             }
             override fun remove() = arc.removePiece()
-            override fun nudge(dx: Int, dy: Int) = arc.nudgePiece(dx, dy)
-            override fun nudgeDone() = arc.nudgeDone()
-            override fun align(v: Int) = arc.alignPiece(v)
-            override fun moveTo(where: Int) = arc.movePiece(where)
+            override fun nudge(dx: Int, dy: Int) { noteEdit(); arc.nudgePiece(dx, dy) }
+            override fun nudgeDone() { arc.nudgeDone(); offerEditUndo("Moved") }
+            override fun align(v: Int) { noteEdit(); arc.alignPiece(v); offerEditUndo("Changed") }
+            override fun vAlign(v: Int) { noteEdit(); arc.vAlignPiece(v); offerEditUndo("Changed") }
+            override fun moveTo(where: Int) { noteEdit(); arc.movePiece(where); offerEditUndo("Moved") }
             override fun reset() {
                 // Back to the built-in layout (with a way back to yours).
                 val before = store.homeWidgetsJson
                 closeWidgetEditor()
                 HomeWidgets.clear(store)
                 arc.invalidate()
-                undoPill.show("Back to the built-in layout", Retro.RING[1]) {
-                    store.homeWidgetsJson = before
-                    arc.invalidate()
-                }
+                undoPill.show("Back to the built-in layout", Retro.RING[1]) { restoreWidgets(before) }
             }
             override fun done() = closeWidgetEditor()
             override fun editText(p: HomeWidgets.Piece) = editPieceText(p)
@@ -225,20 +233,22 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             override fun partners(p: HomeWidgets.Piece): List<HomeWidgets.Piece> = arc.piecePartners(p)
             override fun join(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = arc.joinPiece(p, o)
             override fun separate(p: HomeWidgets.Piece) = arc.separatePiece(p)
-            override fun setScale(p: HomeWidgets.Piece, s: Float) = arc.setPieceScale(p, s)
-            override fun setStretch(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) = arc.setPieceStretch(p, wDp, hDp)
-            override fun setPill(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) = arc.setPiecePill(p, wDp, hDp)
+            override fun setScale(p: HomeWidgets.Piece, s: Float) { noteEdit(); arc.setPieceScale(p, s) }
+            override fun setStretch(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) { noteEdit(); arc.setPieceStretch(p, wDp, hDp) }
+            override fun setPill(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) { noteEdit(); arc.setPiecePill(p, wDp, hDp) }
             override fun pillSize(p: HomeWidgets.Piece): Pair<Float, Float> = arc.piecePillSize(p)
-            override fun matchPill(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = arc.matchPiecePill(p, o)
-            override fun matchText(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = arc.matchPieceText(p, o)
-            override fun sizeDone() = arc.pieceSizeDone()
+            override fun matchPill(p: HomeWidgets.Piece, o: HomeWidgets.Piece) { noteEdit(); arc.matchPiecePill(p, o) }
+            override fun matchText(p: HomeWidgets.Piece, o: HomeWidgets.Piece) { noteEdit(); arc.matchPieceText(p, o) }
+            override fun sizeDone() { arc.pieceSizeDone(); offerEditUndo("Resized") }
             override fun gridChanged() = arc.invalidate()
-            override fun setPadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?) = arc.setPiecePadding(p, xDp, yDp)
+            override fun setPadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?) { noteEdit(); arc.setPiecePadding(p, xDp, yDp) }
             override fun padding(p: HomeWidgets.Piece): Pair<Float, Float> = arc.piecePadding(p)
-            override fun setTurn(p: HomeWidgets.Piece, v: Int) = arc.setPieceTurn(p, v)
+            override fun setTurn(p: HomeWidgets.Piece, v: Int) { noteEdit(); arc.setPieceTurn(p, v); offerEditUndo("Turned") }
         })
         root.addView(widgetBar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
         undoPill.above = { widgetBar.coverBottom() }
+        // The bar hops and changes height; the undo pill keeps just above it.
+        widgetBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (undoPill.visibility == android.view.View.VISIBLE) undoPill.reposition() }
         iconMenu = IconMenu(this, store)
         root.addView(iconMenu, FrameLayout.LayoutParams(match, match))
         sheet.onAppMenu = { app, fromList -> openIconMenu(app, fromList) }
@@ -258,7 +268,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     private fun handleBack() {
         when {
-            widgetBar.isOpen -> closeWidgetEditor()
+            widgetBar.isOpen -> if (!widgetBar.back()) closeWidgetEditor()
             iconMenu.isOpen -> iconMenu.hide()
             lookEditor.isOpen -> lookEditor.hide()
             calendar.isOpen && !sheet.isOpen && !setup.isShowing -> { if (!calendar.back()) calendar.close() }
@@ -303,6 +313,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         wasStopped = true
         coveredSinceLaunch = true
         if (::undoPill.isInitialized) undoPill.dismiss()
+        arc.closeHomeMenu()
         arc.clearReveal()
         glanceImpl.stop()
         glucoseImpl.stop()
@@ -427,7 +438,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             REQ_STEPS -> {
                 if (granted) PieceData.ensureSteps(this, force = true) { arc.invalidate() }
                 else toast("Steps need Health Connect permission.")
-                widgetBar.piecesChanged()
+                widgetBar.piecesChanged(force = true)
                 arc.invalidate()
             }
             PickerSheet.REQ_CONTACTS -> {
@@ -486,6 +497,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    /** A note for you: in Settings when it's open, otherwise a toast. */
+    private fun status(msg: String) { if (setup.isShowing) setup.setStatus(msg) else toast(msg) }
 
     /** Going home briefly shows the system wallpaper; make it the launcher's own color (home screen only). */
     private fun matchWallpaperOnce() = syncWallpaper(force = false)
@@ -681,15 +695,59 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun layoutShapes(i: Int): List<HomePieces.Shape> = arc.presetShapes(i)
 
-    override fun useLayout(i: Int) {
-        val before = store.homeWidgetsJson
-        if (!arc.applyPreset(i)) return
-        setup.hide()
-        widgetBar.piecesChanged()
-        undoPill.show("${HomePieces.PRESETS[i].first} layout", Retro.RING[1]) {
-            store.homeWidgetsJson = before
-            arc.invalidate()
+    // A run of changes from the panel (a slider drag, a few taps of +) undoes as one.
+    private var editBefore: String? = null
+    private var editAt = 0L
+    private var editShown: String? = null
+
+    /** About to change the layout from the panel: remember how it was (once per run of changes). */
+    private fun noteEdit() {
+        val now = SystemClock.uptimeMillis()
+        if (editBefore == null || now - editAt > 2500L) { editBefore = store.homeWidgetsJson; editShown = null }
+        editAt = now
+    }
+
+    /** A change from the panel finished: offer to undo the whole run. */
+    private fun offerEditUndo(label: String) {
+        val b = editBefore ?: return
+        editAt = SystemClock.uptimeMillis()
+        if (store.homeWidgetsJson == b || editShown == b) return
+        editShown = b
+        undoPill.show(label, Retro.RING[1]) {
+            editBefore = null
+            editShown = null
+            restoreWidgets(b)
         }
+    }
+
+    /** Your own layout from before you tried ready-made ones, so Undo goes back to it (not the one tried before). */
+    private var presetUndoBase: String? = null
+    private var presetAt = 0L
+
+    override fun useLayout(i: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (!setup.isShowing || now - presetAt < 600L) return
+        presetAt = now
+        val before = presetUndoBase ?: store.homeWidgetsJson
+        if (!arc.applyPreset(i)) return
+        presetUndoBase = before
+        setup.hide()
+        widgetBar.piecesChanged(force = true)
+        undoPill.show("${HomePieces.PRESETS[i].first} layout", Retro.RING[1]) {
+            presetUndoBase = null
+            restoreWidgets(before)
+        }
+    }
+
+    /** Puts a saved home layout back (undo): fresh piece state, and the panel told if it's open. */
+    private fun restoreWidgets(json: String) {
+        store.homeWidgetsJson = json
+        arc.forgetPieces()
+        if (widgetBar.isOpen) {
+            arc.selectPiece(-1)
+            widgetBar.piecesChanged(force = true)
+        }
+        arc.invalidate()
     }
 
     override fun openWidgetEditor() {
@@ -703,12 +761,15 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         arc.editingWidgets = false
         widgetLayer.passThrough = false
         widgetBar.hide()
+        undoPill.postDelayed({ undoPill.reposition() }, 260L)
         // Widgets you removed (and didn't undo) give their spot back to Android a little later.
         mainHandler.postDelayed({ cleanUpWidgets() }, 9000L)
     }
 
     private fun cleanUpWidgets() {
         if (widgetBar.isOpen) return
+        // An undo might still bring a widget back: try again once it's gone.
+        if (undoPill.showing) { mainHandler.postDelayed({ cleanUpWidgets() }, 6000L); return }
         val used = arc.widgetIdsInUse()
         try {
             for (id in widgetHost.appWidgetIds) if (id !in used) widgetHost.deleteAppWidgetId(id)
@@ -724,7 +785,21 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             "photo" -> pickPhoto()
             "settings" -> openSettings()
             "toggled:night" -> night.update()
-            "toggled:weather", "toggled:lock" -> arc.invalidate()
+            "toggled:weather" -> {
+                // Rain only falls when it's raining, so turning it on shows a little now to prove it's working.
+                if (store.weatherGlass) {
+                    when {
+                        store.backdrop != 2 -> toast("Rain on the glass shows over a photo. Pick one in Settings › Wallpaper & look.")
+                        !store.showWeather || !glanceImpl.hasLocation() -> {
+                            arc.showRainBriefly()
+                            toast("Rain follows your weather. Turn on Weather in Settings › Info.")
+                        }
+                        else -> arc.showRainBriefly()
+                    }
+                }
+                arc.invalidate()
+            }
+            "toggled:lock" -> arc.invalidate()
         }
     }
 
@@ -865,11 +940,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun widgetUndo(message: String, before: String) {
-        undoPill.show(message, Retro.RING[1]) {
-            store.homeWidgetsJson = before
-            arc.invalidate()
-            widgetBar.piecesChanged(force = true)
-        }
+        undoPill.show(message, Retro.RING[1]) { restoreWidgets(before) }
     }
 
     override fun openBattery() {
@@ -1029,7 +1100,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         try {
             startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), REQ_PHOTO)
         } catch (e: Exception) {
-            setup.setStatus("Couldn't open the photo picker.")
+            status("Couldn't open the photo picker.")
         }
     }
 
@@ -1077,9 +1148,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 if (ok) {
                     loadBackdrop()
                     store.backdrop = 2
-                    setup.setStatus("Backdrop photo set.")
+                    status("Backdrop photo set.")
                 } else {
-                    setup.setStatus("Couldn't use that photo.")
+                    status("Couldn't use that photo.")
                 }
                 arc.invalidate()
             }

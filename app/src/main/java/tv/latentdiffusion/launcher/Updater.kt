@@ -124,7 +124,9 @@ object Updater {
 
     private fun install(ctx: Context, apk: File, report: ((String) -> Unit)?) {
         if (!ctx.packageManager.canRequestPackageInstalls()) {
-            report?.invoke("Allow Bloom to install updates, then check again.")
+            // In the background (nobody asked just now): keep it waiting rather than pop a settings screen up.
+            if (report == null) { pending = apk; return }
+            report.invoke("Allow Bloom to install updates, then check again.")
             val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try { ctx.startActivity(i) } catch (e: Exception) { }

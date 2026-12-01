@@ -55,13 +55,7 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
         s.append("UNDO")
         s.setSpan(ForegroundColorSpan(color), start, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         text = s
-        // Clear of the gesture bar.
-        val bottom = rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())?.bottom ?: (24 * d).toInt()
-        (layoutParams as? FrameLayout.LayoutParams)?.let {
-            val cover = above()
-            val want = if (cover > 0) cover + (14 * d).toInt() else bottom + (28 * d).toInt()
-            if (it.bottomMargin != want) { it.bottomMargin = want; layoutParams = it }
-        }
+        reposition()
         removeCallbacks(hideLater)
         animate().cancel()
         if (visibility != VISIBLE) {
@@ -72,6 +66,19 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
         animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
         postDelayed(hideLater, 5000L)
     }
+
+    /** Clear of the gesture bar, or above whatever covers the bottom (the widget bar, as it changes). */
+    fun reposition() {
+        val bottom = rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())?.bottom ?: (24 * d).toInt()
+        (layoutParams as? FrameLayout.LayoutParams)?.let {
+            val cover = above()
+            val want = if (cover > 0) cover + (14 * d).toInt() else bottom + (28 * d).toInt()
+            if (it.bottomMargin != want) { it.bottomMargin = want; layoutParams = it }
+        }
+    }
+
+    /** Waiting for a tap on Undo. */
+    val showing get() = visibility == VISIBLE && onUndo != null
 
     fun dismiss() {
         removeCallbacks(hideLater)

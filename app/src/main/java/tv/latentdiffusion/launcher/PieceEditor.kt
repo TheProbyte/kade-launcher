@@ -104,6 +104,16 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     private class Gap(val a: RectF, val b: RectF, val g: Float)
 
+    /** How far a finger goes before a press becomes a drag (the phone's own touch slop). */
+    private val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+    /** How the moving pieces were when the gesture started (put back if it's cancelled), and the saved layout then. */
+    private var startState: List<Piece> = emptyList()
+    private var gestureBefore = ""
+    /** A pill that only became exact because you took hold of its handle. */
+    private var madeExact = false
+    /** Who a removed piece was joined with, so undo can join them again. */
+    private val lastPartners = HashMap<Int, List<Int>>()
+
     /** A line to snap to. [edge]: which of ours meets it (0 start, 1 middle, 2 end). */
     private class Cand(
         val v: Float, val edge: Int, val kind: Int,
@@ -191,6 +201,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     fun end() {
         if (mode != NONE) finishGesture(false)
+        // Any slide still settling lands now, so nothing's left nudged on the home screen.
+        list?.forEach { p -> pieces.liveOrNull(p.uid)?.let { it.offX = 0f; it.offY = 0f } }
         selected = -1
         pieces.draggingUid = -1
         pieces.dragSet.clear()
@@ -220,6 +232,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             val lv = pieces.measure(m)
             pieces.moveBoxTo(m, lv, lv.box.left + dxDp * d, lv.box.top + dyDp * d)
         }
+        keepOnScreen(HomeWidgets.members(l, p))
         readoutUntil = SystemClock.uptimeMillis() + 1400L
         readA.to(1f)
         collectOthers(HomeWidgets.members(l, p))
@@ -227,6 +240,23 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val now = SystemClock.uptimeMillis()
         if (now - lastSaveAt > 250L) save()
         view.invalidate()
+    }
+
+    /** Shifts [ms] (one piece, or a joined pill) back onto the screen if it's gone past an edge. */
+    private fun keepOnScreen(ms: List<Piece>) {
+        if (ms.isEmpty()) return
+        val u = RectF()
+        var any = false
+        for (m in ms) { val b = pieces.measure(m).box; if (!any) u.set(b) else u.union(b); any = true }
+        val w = view.width.toFloat()
+        val top = env.safeTop()
+        val bottom = env.safeBottom()
+        var dx = 0f
+        var dy = 0f
+        if (u.left < 0f) dx = -u.left else if (u.right > w) dx = max(-u.left, w - u.right)
+        if (u.top < top) dy = top - u.top else if (u.bottom > bottom) dy = max(top - u.top, bottom - u.bottom)
+        if (dx == 0f && dy == 0f) return
+        for (m in ms) { val lv = pieces.measure(m); pieces.moveBoxTo(m, lv, lv.box.left + dx, lv.box.top + dy) }
     }
 
     fun nudgeDone() {
@@ -243,6 +273,20 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val w = view.width.toFloat().coerceAtLeast(1f)
         p.align = v
         p.x = when (v) { 1 -> lv.content.centerX(); 2 -> lv.content.right; else -> lv.content.left } / w
+        pieces.place(p, lv)
+        pieces.moveBoxTo(p, lv, l0, t0)
+        save()
+        env.changed()
+        view.invalidate()
+    }
+
+    /** Which way it grows up and down (0 down from its top, 2 up from its bottom), keeping it where it is. */
+    fun setVAlign(v: Int) {
+        val p = selPiece() ?: return
+        val lv = pieces.measure(p)
+        val l0 = lv.box.left
+        val t0 = lv.box.top
+        p.vAlign = v
         pieces.place(p, lv)
         pieces.moveBoxTo(p, lv, l0, t0)
         save()
@@ -284,6 +328,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val l = list ?: return
         val p = selPiece() ?: return
         val i = l.indexOf(p)
+        lastPartners[p.uid] = if (p.group != 0) l.filter { it.group == p.group && it.uid != p.uid }.map { it.uid } else emptyList()
         env.removed(p.copy(), i)
         pieces.shrinkAway(p.uid)
         buzz(CONFIRM)
@@ -294,8 +339,17 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     /** Puts a removed piece back (undo). */
     fun restore(p: Piece, index: Int) {
         val l = list ?: return
+        val oldUid = p.uid
         if (l.any { it.uid == p.uid }) p.uid = HomeWidgets.nextUid(l)
-        if (p.group != 0 && l.none { it.group == p.group }) p.group = 0
+        if (p.group != 0 && l.none { it.group == p.group }) {
+            // Its pill-mate was left on its own when it went: join them up again.
+            val mates = lastPartners[oldUid]?.mapNotNull { u -> l.firstOrNull { it.uid == u && it.group == 0 } } ?: emptyList()
+            if (mates.isNotEmpty()) {
+                val g = HomeWidgets.nextGroup(l)
+                for (m in mates) m.group = g
+                p.group = g
+            } else p.group = 0
+        }
         l.add(index.coerceIn(0, l.size), p)
         pieces.popIn(p.uid)
         save()
@@ -340,8 +394,10 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     /** Its text size, as a share (1 = 100%). */
     fun setScale(p: Piece, s: Float) {
         val k = HomeWidgets.kind(p.type)
+        val b0 = RectF(pieces.measure(p).box)
         p.scale = s.coerceIn(k.minScale, k.maxScale)
         syncStretch(p)
+        if (p.style != 0) keepBox(p, b0)
         sized(p)
     }
 
@@ -355,22 +411,23 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     /** An exact pill size (dp), or null to let the pill fit what's inside. Its top stays put. */
     fun setPill(p: Piece, wDp: Float?, hDp: Float?) {
-        val top = pieces.measure(p).box.top
+        val b0 = RectF(pieces.measure(p).box)
         if (wDp == null || hDp == null) {
             p.bw = 0f; p.bh = 0f
         } else {
             p.bw = max(20f, wDp); p.bh = max(16f, hDp)
-            keepTop(p, top)
             syncStretch(p)
         }
+        keepBox(p, b0)
         sized(p)
     }
 
     /** Room inside the pill (dp), or null for the usual amount. */
     fun setPadding(p: Piece, xDp: Float?, yDp: Float?) {
         val b0 = RectF(pieces.measure(p).box)
-        if (xDp != null) p.padX = xDp.coerceIn(0f, 60f)
-        if (yDp != null) p.padY = yDp.coerceIn(0f, 60f)
+        // Below 0: back to the usual room for its size.
+        if (xDp != null) p.padX = if (xDp < 0f) -1f else xDp.coerceIn(0f, 60f)
+        if (yDp != null) p.padY = if (yDp < 0f) -1f else yDp.coerceIn(0f, 60f)
         if (p.fixed) {
             // An exact pill: what stretches gets less room inside; anything else gets a pill that fits it plus the padding.
             val grow = HomeWidgets.growOf(p)
@@ -410,6 +467,12 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     fun padding(p: Piece): Pair<Float, Float> = pieces.padH(p) / d to pieces.padV(p) / d
 
+    /** Its own width and height (dp) at scale 1, as it lays itself out now. */
+    fun naturalSize(p: Piece): Pair<Float, Float> {
+        val lv = pieces.measure(p)
+        return lv.nw / d to lv.nh / d
+    }
+
     /** The pill's size right now (dp), whether exact or fitted. */
     fun pillSize(p: Piece): Pair<Float, Float> {
         val lv = pieces.measure(p)
@@ -420,14 +483,16 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     fun matchPill(p: Piece, o: Piece) {
         if (p.style == 0) p.style = if (o.style != 0) o.style else 2
         if (o.style == 0) o.style = p.style
-        p.bw = 0f; p.bh = 0f
-        o.bw = 0f; o.bh = 0f
-        val a = pieces.measure(p)
-        val b = pieces.measure(o)
-        val w = max(a.box.width(), b.box.width()) / d
-        val h = max(a.box.height(), b.box.height()) / d
+        // The size [o] has now (exact if it's been given one), grown to fit [p] if [p]'s bigger.
+        val pb = RectF(pieces.measure(p).box)
+        val ob = RectF(pieces.measure(o).box)
+        val w = max(pb.width(), ob.width()) / d
+        val h = max(pb.height(), ob.height()) / d
         p.bw = w; p.bh = h
         o.bw = w; o.bh = h
+        syncStretch(p); syncStretch(o)
+        keepBox(o, ob)
+        keepBox(p, pb)
         sized(o)
         sized(p)
         buzz(CONFIRM)
@@ -505,6 +570,11 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 pieces.moveBoxTo(p, lv, lv.box.left + dx, lv.box.top)
                 lv.offX -= dx
             }
+            // Never slid off the screen.
+            val b = RectF(lv.box)
+            keepOnScreen(listOf(p))
+            lv.offX += b.left - lv.box.left
+            lv.offY += b.top - lv.box.top
         }
         buzz(CONFIRM)
         save()
@@ -558,10 +628,19 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             qv.offX -= dx
             qv.offY -= dy
         }
+        // Kept on screen (the slide still eases over from where it was).
+        val before = mine.map { RectF(pieces.measure(it).box) }
+        keepOnScreen(mine)
+        mine.forEachIndexed { i, q ->
+            val qv = pieces.measure(q)
+            qv.offX += before[i].left - qv.box.left
+            qv.offY += before[i].top - qv.box.top
+        }
         for (q in mine + theirs) {
+            // Only the newcomers merge in; a pill that was already one doesn't come apart and back.
+            if (q.group != gid) pieces.live(q.uid).joinA.snap(0f)
             q.group = gid
             q.style = style
-            pieces.live(q.uid).joinA.snap(0f)
             pieces.measure(q)
         }
         buzz(CONFIRM)
@@ -572,6 +651,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     fun onTouch(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // A touch that never finished (no lift or cancel came) is closed off first.
+                if (mode != NONE) finishGesture(false)
                 driver = e.getPointerId(0)
                 downX = e.x
                 downY = e.y
@@ -583,14 +664,19 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 fine = false
                 fineA.to(0f)
                 val sel = selPiece()
+                val hit0 = pieces.hit(e.x, e.y, 10f * d)
                 if (sel != null) {
-                    val h = handleAt(sel, e.x, e.y)
+                    // Its handles win, unless you've clearly pressed on another piece.
+                    val mine = hit0 == null || hit0.uid == sel.uid || (sel.group != 0 && hit0.group == sel.group)
+                    val h = if (mine) handleAt(sel, e.x, e.y) else 0
                     if (h != 0) {
                         beginResize(sel, h, e.x, e.y)
                         return
                     }
                 }
-                val hit = pieces.hit(e.x, e.y, 10f * d)
+                // The chosen piece stays chosen when you press on it, even under another one.
+                val inSel = sel != null && selBox()?.contains(e.x, e.y) == true
+                val hit = if (inSel) sel else hit0
                 if (hit != null) {
                     if (hit.uid != selected) buzz(TICK)
                     select(hit.uid)
@@ -623,14 +709,15 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 lastX = x
                 lastY = y
                 lastT = e.eventTime
-                travel += hypot(dx, dy)
+                // How far from where you pressed (not the wiggle along the way).
+                travel = max(travel, hypot(x - downX, y - downY))
                 // How fast you're going (dp a millisecond), smoothed.
                 speed = speed * 0.65f + (hypot(dx, dy) / d / dtMs) * 0.35f
                 val k = if (fine) 0.25f else 1f
                 dx *= k
                 dy *= k
                 when (mode) {
-                    PRESS, EMPTY -> if (travel > SLOP * d) startMove()
+                    PRESS, EMPTY -> if (travel > touchSlop) startMove()
                     MOVE -> moveBy(dx, dy)
                     SCALE, WIDE, TALL, FRAME, FRAME_W, FRAME_H -> resizeBy(dx, dy)
                 }
@@ -640,6 +727,9 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 if (e.getPointerId(idx) == driver) {
                     val ni = if (idx == 0) 1 else 0
                     driver = e.getPointerId(ni)
+                    // Carry on from the other finger without a jump.
+                    downX += e.getX(ni) - lastX
+                    downY += e.getY(ni) - lastY
                     lastX = e.getX(ni)
                     lastY = e.getY(ni)
                 }
@@ -661,9 +751,23 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         fine = false
         fineA.to(0f)
         when (was) {
-            EMPTY -> if (up && travel <= SLOP * d) select(-1)
+            EMPTY -> if (up && travel <= touchSlop) select(-1)
             MOVE, SCALE, WIDE, TALL, FRAME, FRAME_W, FRAME_H -> {
-                val before = env.store.homeWidgetsJson
+                val before = gestureBefore.ifEmpty { env.store.homeWidgetsJson }
+                if (!up) {
+                    // Cancelled (the system took the touch, say a back swipe): everything goes back how it was.
+                    for (o in startState) {
+                        val m = list?.firstOrNull { it.uid == o.uid } ?: continue
+                        m.x = o.x; m.y = o.y; m.scale = o.scale; m.w = o.w; m.h = o.h
+                        m.bw = o.bw; m.bh = o.bh; m.align = o.align; m.topV2 = o.topV2
+                        pieces.liveOrNull(m.uid)?.let { it.offX = 0f; it.offY = 0f }
+                        pieces.measure(m)
+                    }
+                } else if (was != MOVE && madeExact && travel <= touchSlop) {
+                    // Only took hold of a handle: the pill goes back to fitting what's inside.
+                    target?.let { it.bw = 0f; it.bh = 0f; syncStretch(it); pieces.measure(it) }
+                }
+                madeExact = false
                 val jc = joinCand
                 var joined = false
                 if (was == MOVE && up && jc != null) {
@@ -679,10 +783,11 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 for (m in movers) pieces.liveOrNull(m.uid)?.lift?.to(0f)
                 pieces.draggingUid = -1
                 pieces.dragSet.clear()
-                save()
+                if (up) save()
                 env.changed()
                 env.dragging(false)
                 if (joined) env.undoable("Joined into one pill", before)
+                else if (up && env.store.homeWidgetsJson != before) env.undoable(if (was == MOVE) "Moved" else "Resized", before)
                 readoutUntil = SystemClock.uptimeMillis() + 600L
                 guideA.to(0f)
                 zoneA.to(0f)
@@ -692,6 +797,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         }
         target = null
         movers = emptyList()
+        startState = emptyList()
+        gestureBefore = ""
         view.invalidate()
     }
 
@@ -712,6 +819,9 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val p = target ?: return
         val l = list ?: return
         movers = HomeWidgets.members(l, p)
+        startState = movers.map { it.copy() }
+        gestureBefore = env.store.homeWidgetsJson
+        shownS = null; shownS2 = null
         val r = movingBox(r3)
         mode = MOVE
         curL = r.left
@@ -843,7 +953,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         colGaps.clear()
         val l = list ?: return
         val ids = moving.map { it.uid }.toHashSet()
-        val groups = HashSet<Int>()
+        // A joined pill that's moving (or being resized) doesn't count as something to snap to.
+        val groups = moving.map { it.group }.filter { it != 0 }.toHashSet()
         for (p in l) {
             if (p.uid in ids) continue
             val lv = pieces.liveOrNull(p.uid) ?: continue
@@ -1067,8 +1178,12 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             h == 3 -> TALL
             else -> SCALE
         }
-        // Reshaping a pill gives it an exact size, starting from the one it has now.
-        if (p.style != 0 && !p.fixed) {
+        startState = listOf(p.copy())
+        gestureBefore = env.store.homeWidgetsJson
+        shownX = null; shownY = null; shownS = null; shownS2 = null
+        // Reshaping a pill gives it an exact size, starting from the one it has now (undone if you don't move).
+        madeExact = p.style != 0 && !p.fixed
+        if (madeExact) {
             p.bw = lv.box.width() / d
             p.bh = lv.box.height() / d
             pieces.measure(p)
@@ -1166,18 +1281,18 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 val fX: (Float) -> Float = { s -> edgeXAt(p, s) }
                 val cands = ArrayList<Cand>()
                 for (v in xLines()) cands.add(Cand(v, 0, EDGE, line = v, vert = true))
+                // (Only lines and sizes it can actually reach between its smallest and biggest.)
                 for (v in yLines()) {
                     val s = scaleFor({ edgeYAt(p, it) }, v, k.minScale, k.maxScale)
-                    cands.add(Cand(fX(s), 0, EDGE, line = v, vert = false))
+                    if (abs(edgeYAt(p, s) - v) < 1f) cands.add(Cand(fX(s), 0, EDGE, line = v, vert = false))
                 }
                 for (o in others) {
                     // Same width or height as another pill.
                     val sw = scaleFor({ footW(p, it) }, o.width(), k.minScale, k.maxScale)
-                    cands.add(Cand(fX(sw), 0, SIZE, a = o))
+                    if (abs(footW(p, sw) - o.width()) < 1f) cands.add(Cand(fX(sw), 0, SIZE, a = o))
                     val sh = scaleFor({ footH(p, it) }, o.height(), k.minScale, k.maxScale)
-                    cands.add(Cand(fX(sh), 0, SIZE, a = o, vert = false))
+                    if (abs(footH(p, sh) - o.height()) < 1f) cands.add(Cand(fX(sh), 0, SIZE, a = o, vert = false))
                 }
-                list?.forEach { o -> if (o !== p && o.type == p.type) cands.add(Cand(fX(o.scale), 0, SIZE)) }
                 val edge = solve(sa, fX(sRaw), 0f, cands, thr)
                 val s = scaleFor(fX, edge, k.minScale, k.maxScale).coerceIn(k.minScale, k.maxScale)
                 p.scale = s
@@ -1229,7 +1344,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                     1 -> 2f * (fx - startB.centerX())
                     else -> fx - startB.left
                 }
-                val minW = k.minW * d * s0 + 2f * pad
+                val minW = min(k.minW * d * s0 + 2f * pad, startB.width())
                 val cands = ArrayList<Cand>()
                 for (v in xLines()) {
                     val w = when (p.align) { 2 -> startB.right - v; 1 -> 2f * (v - startB.centerX()); else -> v - startB.left }
@@ -1255,6 +1370,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 resizeLabel = "${(hh / d).roundToInt()} tall"
             }
         }
+        // While you size it, its top stays under control even if it grows upward.
+        if (p.vAlign == 2) keepTop(p, startB.top)
         pieces.measure(p)
         shownS = sa.lock
         shownS2 = sb.lock
@@ -1262,13 +1379,10 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         view.invalidate()
     }
 
-    /** An exact pill sits centred on what's inside; move what's inside so the pill's top stays at [top]. */
+    /** Keeps the pill's top at [top] (after its size changed). */
     private fun keepTop(p: Piece, top: Float) {
         val lv = pieces.measure(p)
-        val ch = pieces.ownH(p, lv) // its own height, not shrunk to fit
-        val want = top + p.bh * d / 2f - ch / 2f
-        p.y = want / view.height.toFloat().coerceAtLeast(1f)
-        pieces.place(p, lv)
+        pieces.moveBoxTo(p, lv, lv.box.left, top)
     }
 
     /** Things that stretch (the verse, a widget, a graph…) fill their exact pill. */
