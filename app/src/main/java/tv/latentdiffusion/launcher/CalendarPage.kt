@@ -194,7 +194,7 @@ class CalendarPage(
     }
 
     /** The pane follows a spring, so it keeps the speed you let go at and settles without a jolt. */
-    private val slide = Spring(230f, 0.9f) { x -> setPane(x) }
+    private val slide = Spring(230f, 0.9f, 0.4f) { x -> setPane(x) }
     /** How far the pane has to move per finger movement, so it's fully out by the time your finger reaches the edge. */
     private var dragGain = 1f
 
@@ -256,7 +256,13 @@ class CalendarPage(
     }
 
     /** A small spring (stiffness in 1/s², damping ratio), stepped each frame; never overshoots past fully open. */
-    private inner class Spring(val k: Float, val zeta: Float, val apply: (Float) -> Unit) : android.view.Choreographer.FrameCallback {
+    private inner class Spring(
+        val k: Float,
+        val zeta: Float,
+        /** How close counts as there, and how slow counts as stopped, in this spring's own units. */
+        val eps: Float,
+        val apply: (Float) -> Unit,
+    ) : android.view.Choreographer.FrameCallback {
         private var x = 0f
         private var v = 0f
         private var target = 0f
@@ -305,7 +311,7 @@ class CalendarPage(
                 if (x > maxX) { x = maxX; if (v > 0f) v = 0f }
                 if (x < minX) { x = minX; if (v < 0f) v = 0f }
             }
-            if (abs(x - target) < 0.4f && abs(v) < 12f) {
+            if (abs(x - target) < eps && abs(v) < eps * 30f) {
                 x = target
                 running = false
                 apply(x)
@@ -374,7 +380,7 @@ class CalendarPage(
             Color.TRANSPARENT, Retro.withAlpha(Color.WHITE, 0.09f), android.graphics.Shader.TileMode.CLAMP)
         // A fine highlight that slides along the edge as the pane moves.
         spec.shader = android.graphics.LinearGradient(0f, -h * 0.5f, 0f, h * 0.5f,
-            intArrayOf(Retro.withAlpha(Color.WHITE, 0.1f), Retro.withAlpha(Color.WHITE, 0.5f), Retro.withAlpha(Color.WHITE, 0.1f)),
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.06f), Retro.withAlpha(Color.WHITE, 0.32f), Retro.withAlpha(Color.WHITE, 0.06f)),
             floatArrayOf(0f, 0.5f, 1f), android.graphics.Shader.TileMode.CLAMP)
         shade.shader = android.graphics.LinearGradient(x1, 0f, x1 + shadowW, 0f,
             intArrayOf(Retro.withAlpha(Retro.BG, 0.24f), Retro.withAlpha(Retro.BG, 0.08f), Color.TRANSPARENT),
@@ -406,7 +412,7 @@ class CalendarPage(
         if (edgeA > 0.01f) {
             edgeShaders(height)
             if (glass) {
-                val x0 = w - clearW
+                val x0 = kotlin.math.floor(w - clearW)
                 val sc = c.saveLayer(x0, 0f, w, h, null)
                 c.save()
                 c.translate(-loc[0].toFloat(), -loc[1].toFloat())
@@ -414,7 +420,7 @@ class CalendarPage(
                 c.drawRenderNode(content)
                 c.restore()
                 clearMask.alpha = (255 * edgeA).toInt()
-                c.drawRect(x0, 0f, w, h, clearMask)
+                c.drawRect(x0 - 4f, 0f, w + 1f, h, clearMask) // covers the layer's every pixel
                 c.restoreToCount(sc)
             }
             sheen.alpha = (255 * edgeA).toInt()
@@ -422,7 +428,7 @@ class CalendarPage(
             specM.setTranslate(0f, h * (0.25f + 0.5f * progress))
             spec.shader?.setLocalMatrix(specM)
             spec.alpha = (255 * edgeA).toInt()
-            c.drawRect(w - 1f * d, 0f, w, h, spec)
+            c.drawRect(w - 0.8f * d, 0f, w, h, spec)
             c.drawRect(w, 0f, w + shadowW, h, shade)
         }
         super.dispatchDraw(c)
@@ -507,7 +513,7 @@ class CalendarPage(
     private var pinchAcc = 1f
     /** Where the pinch says the month should be (the spring glides there). */
     private var pinchGoal = 0f
-    private val grow = Spring(150f, 0.92f) { e -> setExpand(e) }.apply { maxX = 1f; minX = 0f }
+    private val grow = Spring(150f, 0.92f, 0.002f) { e -> setExpand(e) }.apply { maxX = 1f; minX = 0f }
 
     private val scaler = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(det: android.view.ScaleGestureDetector): Boolean {
