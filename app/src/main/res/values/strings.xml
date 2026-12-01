@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="lock_service_desc">Lets Kade Launcher lock your phone when you double-tap the home screen, and pull down notifications when you swipe down. It does not read your screen.</string>
+    <string name="home_wallpaper_name">Kade Launcher background</string>
+    <string name="home_wallpaper_desc">Your Kade Launcher backdrop, held perfectly still when you swipe home.</string>
 </resources>

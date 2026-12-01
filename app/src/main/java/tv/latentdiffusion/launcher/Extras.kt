@@ -411,6 +411,8 @@ object HomeBackdrop {
      * Every copy of the photo is drawn at this size so it matches the wallpaper exactly.
      */
     fun wallpaperScale(): Float {
+        // Our own live wallpaper ignores Android's zoom, so it's always shown at its true size.
+        if (liveWallpaper) return 1f
         if (wpScale > 0f) return wpScale
         wpScale = try {
             val r = android.content.res.Resources.getSystem()
@@ -464,7 +466,18 @@ object HomeBackdrop {
     /** Renders the whole background for a [w]×[h] screen. [mode]: 0 plain, 1 grain, 2 photo + grain. */
     fun render(photo: Bitmap?, mode: Int, w: Int, h: Int): Bitmap {
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
+        drawOn(Canvas(out), photo, mode, w, h)
+        return out
+    }
+
+    /** The decoded backdrop photo, shared with the live wallpaper (same process) so it isn't decoded twice. */
+    @Volatile var photo: Bitmap? = null
+
+    /** True when the launcher's own live wallpaper is the home wallpaper: Android never zooms it. */
+    @Volatile var liveWallpaper = false
+
+    /** Draws the whole background onto [c] (a [w]×[h] screen). */
+    fun drawOn(c: Canvas, photo: Bitmap?, mode: Int, w: Int, h: Int) {
         c.drawColor(Retro.BG)
         if (mode == 2 && photo != null) {
             val src = android.graphics.Rect()
@@ -479,6 +492,5 @@ object HomeBackdrop {
             }
             c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
         }
-        return out
     }
 }

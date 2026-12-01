@@ -43,6 +43,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun musicReady(): Boolean
         fun weatherReady(): Boolean
         fun ringColorsChanged()
+        fun liveWallpaperOn(): Boolean
+        fun setupLiveWallpaper(report: (String) -> Unit)
         /** The color a ring gets when you haven't picked one (retro, or from the photo). */
         fun autoRingColor(ring: Int): Int
         fun photoColorsReady(): Boolean
@@ -293,6 +295,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             }
         }
         photoRow = link({ "Change backdrop photo" }) { actions.pickPhoto() }
+        link({ if (actions.liveWallpaperOn()) "Smooth home wallpaper: on" else "Turn on smooth home wallpaper (no zoom going home)" }) {
+            actions.setupLiveWallpaper { status.text = it }
+        }
         choice("Status bar on home", { if (store.hideStatusBar) "Hidden" else "Shown" }) { store.hideStatusBar = !store.hideStatusBar }
         choice("Night mode (warmer, dimmer)", { arrayOf("Off", "After sunset", "Always")[store.nightMode.coerceIn(0, 2)] }) {
             store.nightMode = (store.nightMode + 1) % 3

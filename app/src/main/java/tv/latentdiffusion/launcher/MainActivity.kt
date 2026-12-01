@@ -333,8 +333,25 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         return "v2|$mode|${if (mode == 2 && backdrop != null) backdropFile.lastModified() else 0}|${dm.widthPixels}x${dm.heightPixels}"
     }
 
+    private fun liveWallpaperActive(): Boolean = try {
+        android.app.WallpaperManager.getInstance(this).wallpaperInfo?.component ==
+            android.content.ComponentName(this, HomeWallpaperService::class.java)
+    } catch (e: Exception) {
+        false
+    }
+
     /** Is the system wallpaper still the one we made from the current backdrop? */
     private fun checkWallpaper() {
+        val live = liveWallpaperActive()
+        if (live != HomeBackdrop.liveWallpaper) {
+            HomeBackdrop.liveWallpaper = live
+            if (::arc.isInitialized) arc.backdropGeometryChanged()
+        }
+        if (live) {
+            // Our own live wallpaper draws the backdrop itself, always matching.
+            if (!wallpaperOk) { wallpaperOk = true; if (::arc.isInitialized) arc.invalidate() }
+            return
+        }
         if (wallpaperBusy) return
         val id = try {
             android.app.WallpaperManager.getInstance(this).getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM)
@@ -363,6 +380,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val mode = store.backdrop
         val photo = if (mode == 2) backdrop else null
         if (mode == 2 && photo == null) return // photo still loading; this runs again once it's in
+        if (liveWallpaperActive()) {
+            // Never replace the live wallpaper with a picture; just have it redraw the new backdrop.
+            HomeWallpaperService.redrawAll()
+            report?.invoke(true)
+            return
+        }
         val sig = currentWallpaperSig()
         if (!force && store.wallpaperSig == sig) return
         // Saved first: a new wallpaper can restart the app (new system colors), and it mustn't loop.
@@ -392,6 +415,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         } else {
             null
         }
+        HomeBackdrop.photo = backdrop
         backdropBlur = null
         val src = backdrop ?: run { photoColors = null; applyRingColors(); return }
         Thread {
@@ -890,6 +914,23 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun musicReady(): Boolean = glanceImpl.hasMediaAccess()
 
     override fun weatherReady(): Boolean = glanceImpl.hasLocation()
+
+    override fun liveWallpaperOn(): Boolean = liveWallpaperActive()
+
+    override fun setupLiveWallpaper(report: (String) -> Unit) {
+        if (liveWallpaperActive()) {
+            report("The smooth home wallpaper is on.")
+            return
+        }
+        val i = Intent(android.app.WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+            .putExtra(android.app.WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                android.content.ComponentName(this, HomeWallpaperService::class.java))
+        if (startSafely(i)) {
+            report("Tap Set wallpaper, then Home screen (or both, if you want it on the lock screen too).")
+        } else {
+            report("Couldn't open the wallpaper picker.")
+        }
+    }
 
     override fun ringColorsChanged() {
         applyRingColors()

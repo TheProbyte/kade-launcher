@@ -15,6 +15,8 @@
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
 
+    <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -50,6 +52,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The home background as a live wallpaper, so Android's gesture zoom never moves it. -->
+        <service
+            android:name=".HomeWallpaperService"
+            android:exported="true"
+            android:label="@string/home_wallpaper_name"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/home_wallpaper" />
+        </service>
+
         <!-- A website added as an app: full screen, its own entry in recents (one per web app). -->
         <activity
             android:name=".WebAppActivity"

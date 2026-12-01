@@ -1313,6 +1313,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val locTmp = IntArray(2)
     private val grainM = android.graphics.Matrix()
 
+    /** The wallpaper's display scale changed (switched to or from the live wallpaper): redo every copy. */
+    fun backdropGeometryChanged() {
+        glassShader = null
+        grainReady = false
+        invalidate()
+    }
+
     private fun updateScreenGeom() {
         val (w, h) = HomeBackdrop.screenSize(context)
         getLocationOnScreen(locTmp)
