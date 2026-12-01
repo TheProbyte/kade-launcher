@@ -906,6 +906,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = dragX.step(dt, now) or moving
         moving = quickRot.step(dt, now) or moving
         moving = menuP.step(dt, now) or moving
+        moving = textSwap.step(dt, now) or moving
         moving = dragY.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (i in 0 until maxRings) {
@@ -1145,16 +1146,47 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             canceling -> "let go to close"
             else -> "slide to a ring"
         }
+        val color = if (cat >= 0) Retro.RING[cat] else Retro.INK
+        // Crossfade: when the words change, the old ones drift up and fade while the new ones settle in.
+        if (crumb != curCrumb || label != curLabel || sub != curSub) {
+            if (curLabel.isNotEmpty() && a > 0.5f) {
+                oldCrumb = curCrumb; oldLabel = curLabel; oldSub = curSub; oldColor = curColor
+                textSwap.snap(0f)
+                textSwap.to(1f)
+            } else {
+                textSwap.snap(1f)
+            }
+            curCrumb = crumb; curLabel = label; curSub = sub
+        }
+        curColor = color
+        val t = textSwap.value.coerceIn(0f, 1f)
+        if (t < 0.99f) drawTopWords(c, oldCrumb, oldLabel, oldSub, oldColor, a * (1f - t), -7f * d * t)
+        drawTopWords(c, curCrumb, curLabel, curSub, curColor, a * t, 7f * d * (1f - t))
+        c.restore()
+    }
+
+    private var curCrumb = ""
+    private var curLabel = ""
+    private var curSub = ""
+    private var curColor = Retro.INK
+    private var oldCrumb = ""
+    private var oldLabel = ""
+    private var oldSub = ""
+    private var oldColor = Retro.INK
+    private val textSwap = Spring(1f, 260f, 1f)
+
+    private fun drawTopWords(c: Canvas, crumb: String, label: String, sub: String, color: Int, a: Float, dy: Float) {
+        if (a <= 0.01f) return
         datePaint.color = Retro.withAlpha(Retro.DIM, a)
         datePaint.textSize = 13f * d
         c.drawText("${timeText()} · $crumb", padX, topY + 14f * d, datePaint)
-        labelPaint.color = Retro.withAlpha(if (cat >= 0) Retro.RING[cat] else Retro.INK, a)
+        labelPaint.color = Retro.withAlpha(color, a)
         val shown = TextUtils.ellipsize(label, labelPaint, width - 2 * padX, TextUtils.TruncateAt.END).toString()
-        c.drawText(shown, padX - 2f * d, topY + 82f * d, labelPaint)
+        c.drawText(shown, padX - 2f * d, topY + 82f * d + dy, labelPaint)
+        datePaint.color = Retro.withAlpha(Retro.DIM, a)
         datePaint.textSize = 15f * d
-        c.drawText(sub, padX, topY + 116f * d, datePaint)
+        c.drawText(sub, padX, topY + 116f * d + dy * 0.6f, datePaint)
         datePaint.textSize = 16f * d
-        c.restore()
     }
 
     /** True when the frosted-glass look is on (photo backdrop + glass ring style), with the blur ready. */

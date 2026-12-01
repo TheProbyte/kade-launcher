@@ -97,7 +97,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         panel.setPadding(dp(24), dp(12), dp(24), dp(16))
 
         val handle = View(ctx).apply {
-            background = GradientDrawable().apply { setColor(Color.parseColor("#3A3026")); cornerRadius = 2f * d }
+            background = GradientDrawable().apply { setColor(Retro.withAlpha(Retro.INK, 0.4f)); cornerRadius = 2f * d }
         }
         panel.addView(handle, LinearLayout.LayoutParams(dp(44), dp(4)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
@@ -230,8 +230,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         grid.verticalSpacing = dp(14)
         grid.selector = ColorDrawable(Color.TRANSPARENT)
         grid.isVerticalScrollBarEnabled = false
-        grid.clipToPadding = false
-        grid.setPadding(0, dp(16), 0, dp(16))
+        grid.clipToPadding = true
+        grid.setPadding(0, 0, 0, 0)
+        // Soft fades where the list runs under the title and into the recents row.
+        grid.isVerticalFadingEdgeEnabled = true
+        grid.setFadingEdgeLength(dp(64))
         grid.adapter = adapter
         grid.setOnItemClickListener { _, _, position, _ ->
             val app = filtered.getOrNull(position) ?: return@setOnItemClickListener
