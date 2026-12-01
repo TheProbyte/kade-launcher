@@ -2026,14 +2026,14 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun setTextShadows(s: Float) {
         val col = Retro.withAlpha(Retro.BG, min(0.8f, s * 1.5f))
-        clockPaint.setShadowLayer(14f * d, 0f, 1f * d, col)
+        // Not the clock: its digits roll one by one inside a clip, which cut the halo off mid-roll
+        // (it popped back when the minute finished). The big digits read fine on the shade alone.
         datePaint.setShadowLayer(7f * d, 0f, 1f * d, col)
         hintPaint.setShadowLayer(6f * d, 0f, 1f * d, col)
         versePaint.setShadowLayer(7f * d, 0f, 1f * d, col)
     }
 
     private fun clearTextShadows() {
-        clockPaint.clearShadowLayer()
         datePaint.clearShadowLayer()
         hintPaint.clearShadowLayer()
         versePaint.clearShadowLayer()
