@@ -174,7 +174,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             when {
                 iconMenu.isOpen -> iconMenu.hide()
                 lookEditor.isOpen -> lookEditor.hide()
-                calendar.isOpen && !sheet.isOpen && !setup.isShowing -> calendar.close()
+                calendar.isOpen && !sheet.isOpen && !setup.isShowing -> { if (!calendar.back()) calendar.close() }
                 sheet.isOpen -> sheet.hide()
                 setup.isShowing && store.setupDone -> setup.hide()
                 else -> arc.reset()

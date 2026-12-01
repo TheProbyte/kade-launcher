@@ -433,6 +433,14 @@ class Store(ctx: Context) {
         e.apply()
     }
 
+    /** Calendars you've hidden from (or brought back into) the home calendar page, by calendar id. */
+    var calHidden: Set<String>
+        get() = prefs.getStringSet("cal_hidden", emptySet())?.toSet() ?: emptySet()
+        set(v) = prefs.edit().putStringSet("cal_hidden", HashSet(v)).apply()
+    var calShown: Set<String>
+        get() = prefs.getStringSet("cal_shown", emptySet())?.toSet() ?: emptySet()
+        set(v) = prefs.edit().putStringSet("cal_shown", HashSet(v)).apply()
+
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden_apps", emptySet())?.toSet() ?: emptySet()
         set(v) = prefs.edit().putStringSet("hidden_apps", HashSet(v)).apply()

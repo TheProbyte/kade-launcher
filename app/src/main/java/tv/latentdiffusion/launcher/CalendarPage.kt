@@ -75,6 +75,14 @@ class CalendarPage(
     private val dayLabel = TextView(ctx)
     private val list = LinearLayout(ctx)
     private val scroll = ScrollView(ctx)
+    // The card that comes up from the bottom (a day's plans in the full month, or which calendars show).
+    private val cardLayer = FrameLayout(ctx)
+    private val card = LinearLayout(ctx)
+    private val cardTitle = TextView(ctx)
+    private val cardBody = LinearLayout(ctx)
+    /** The day the card shows, or null when it's the calendar list. */
+    private var cardFor: LocalDate? = null
+    private var cardShowing = false
 
     private var shown: YearMonth = YearMonth.now()
     private var selected: LocalDate = LocalDate.now()
@@ -140,6 +148,15 @@ class CalendarPage(
         head.addView(todayBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
+        // Which calendars show here (separate from the Calendar app's own choices).
+        val cals = CalDots(ctx)
+        cals.setOnClickListener { showCalendars() }
+        head.addView(cals, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(10); bottomMargin = dp(4) })
+        title.setOnLongClickListener {
+            if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            showCalendars()
+            true
+        }
         panel.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(14)
         })
@@ -175,8 +192,10 @@ class CalendarPage(
             )
             val bottom = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
             panel.setPadding(dp(24), top + dp(20), dp(24), bottom + dp(18))
+            card.setPadding(dp(22), dp(18), dp(22), bottom + dp(12))
             insets
         }
+        buildCard()
         showMonth()
     }
 
@@ -244,12 +263,14 @@ class CalendarPage(
 
     fun close(v: Float = 0f) {
         isOpen = false
+        hideCard()
         slide.start(translationX, min(v, 0f), -fullW) { if (!isOpen) visibility = INVISIBLE }
     }
 
     /** Closes straight away (pressing Home). */
     fun closeNow() {
         isOpen = false
+        hideCard()
         slide.stop()
         setPane(-fullW)
         visibility = INVISIBLE
@@ -547,6 +568,7 @@ class CalendarPage(
     private fun setExpand(e: Float) {
         if (e == expand) return
         expand = e
+        if (e < 0.5f && cardOpen && cardFor != null) hideCard()
         scroll.alpha = (1f - e * 1.6f).coerceIn(0f, 1f)
         month.requestLayout()
         month.invalidate()
@@ -566,6 +588,7 @@ class CalendarPage(
         if (m == shown) { selected = day; showDay(); month.invalidate(); return }
         shown = m
         selected = day
+        if (cardFor != null) hideCard()
         // The new month slides in from the side you swiped toward.
         month.animate().cancel()
         month.alpha = 0f
@@ -614,8 +637,11 @@ class CalendarPage(
             try {
                 val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
                     .appendPath(begin.toString()).appendPath(end.toString()).build()
-                cr.query(uri, PROJ, "${CalendarContract.Instances.VISIBLE}=1", null, "${CalendarContract.Instances.BEGIN} ASC")?.use { cur ->
+                val hidden = store.calHidden
+                val shownCals = store.calShown
+                cr.query(uri, PROJ, null, null, "${CalendarContract.Instances.BEGIN} ASC")?.use { cur ->
                     while (cur.moveToNext()) {
+                        if (!calOn(cur.getLong(7).toString(), cur.getInt(8) != 0, hidden, shownCals)) continue
                         val allDay = cur.getInt(4) != 0
                         val col = cur.getInt(6).let { if (it == 0) Retro.RING[1] else it or 0xFF000000.toInt() }
                         val ev = Ev(cur.getLong(0), cur.getString(1)?.takeIf { it.isNotBlank() } ?: "(No title)",
@@ -645,16 +671,26 @@ class CalendarPage(
     private val timeFmt: DateTimeFormatter
         get() = DateTimeFormatter.ofPattern(if (android.text.format.DateFormat.is24HourFormat(context)) "H:mm" else "h:mm a")
 
-    /** What's on the selected day, under the month. */
+    /** What's on the selected day, above the month (and in the day card, if it's open). */
     private fun showDay() {
         dayLabel.text = selected.format(DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.getDefault())).uppercase()
         list.removeAllViews()
         list.addView(dayLabel)
+        fillDay(list, selected)
+        todayBtn.visibility = if (shown == YearMonth.now() && selected == LocalDate.now()) INVISIBLE else VISIBLE
+        val cf = cardFor
+        if (cardOpen && cf != null) {
+            cardBody.removeAllViews()
+            fillDay(cardBody, cf)
+        }
+    }
+
+    private fun fillDay(into: LinearLayout, day: LocalDate) {
         if (!hasPermission()) {
-            list.addView(row("Show your events here", "Tap to allow calendar access", Retro.RING[1]) { askPermission() })
+            into.addView(row("Show your events here", "Tap to allow calendar access", Retro.RING[1]) { askPermission() })
             return
         }
-        val evs = byDay[selected].orEmpty()
+        val evs = byDay[day].orEmpty()
         val zone = ZoneId.systemDefault()
         if (evs.isEmpty() && loadedFor != null) {
             val t = TextView(context)
@@ -663,18 +699,18 @@ class CalendarPage(
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             t.setTextColor(Retro.FAINT)
             t.setPadding(0, dp(10), 0, dp(10))
-            list.addView(t)
+            into.addView(t)
         }
         for (ev in evs) {
             val whenText = if (ev.allDay) "All day" else {
                 val a = Instant.ofEpochMilli(ev.begin).atZone(zone)
                 val b = Instant.ofEpochMilli(ev.end).atZone(zone)
-                val from = if (a.toLocalDate() != selected) "…" else a.format(timeFmt)
-                val to = if (b.toLocalDate() != selected) "…" else b.format(timeFmt)
+                val from = if (a.toLocalDate() != day) "…" else a.format(timeFmt)
+                val to = if (b.toLocalDate() != day) "…" else b.format(timeFmt)
                 "$from – $to"
             }
             val sub = listOfNotNull(whenText, ev.where).joinToString("  ·  ")
-            list.addView(row(ev.title, sub, Retro.blend(ev.color, Retro.INK, 0.35f)) { openEvent(ev) })
+            into.addView(row(ev.title, sub, Retro.blend(ev.color, Retro.INK, 0.35f)) { openEvent(ev) })
         }
         val add = TextView(context)
         add.text = "+  Add something"
@@ -682,9 +718,225 @@ class CalendarPage(
         add.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         add.setTextColor(Retro.RING[1])
         add.setPadding(0, dp(14), 0, dp(14))
-        add.setOnClickListener { addEvent(selected) }
-        list.addView(add)
-        todayBtn.visibility = if (shown == YearMonth.now() && selected == LocalDate.now()) INVISIBLE else VISIBLE
+        add.setOnClickListener { addEvent(day) }
+        into.addView(add)
+    }
+
+    // ---------------------------------------------------------------- cards: a day's plans (full month), which calendars
+
+    val cardOpen get() = cardShowing
+
+    private fun buildCard() {
+        cardLayer.visibility = GONE
+        cardLayer.setOnClickListener { hideCard() }
+        card.orientation = LinearLayout.VERTICAL
+        card.isClickable = true
+        val r = 26f * d
+        card.background = GradientDrawable().apply {
+            setColor(Retro.withAlpha(Retro.SHEET, 0.95f))
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.12f))
+        }
+        val head = LinearLayout(context)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        cardTitle.typeface = Fonts.display
+        cardTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+        cardTitle.setTextColor(Retro.INK)
+        cardTitle.isSingleLine = true
+        cardTitle.ellipsize = TextUtils.TruncateAt.END
+        head.addView(cardTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val done = TextView(context)
+        done.text = "Done"
+        done.typeface = Fonts.bodyMedium
+        done.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        done.setTextColor(Retro.RING[1])
+        done.setPadding(dp(14), dp(6), 0, dp(6))
+        done.setOnClickListener { hideCard() }
+        head.addView(done)
+        card.addView(head)
+        cardBody.orientation = LinearLayout.VERTICAL
+        val sc = object : ScrollView(context) {
+            override fun onMeasure(w: Int, h: Int) =
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec((resources.displayMetrics.heightPixels * 0.5f).toInt(), MeasureSpec.AT_MOST))
+        }
+        sc.isVerticalScrollBarEnabled = false
+        sc.overScrollMode = OVER_SCROLL_NEVER
+        sc.addView(cardBody, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        cardLayer.addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        addView(cardLayer, LayoutParams(resources.displayMetrics.widthPixels, LayoutParams.MATCH_PARENT, Gravity.START))
+    }
+
+    private fun openCard() {
+        card.animate().cancel()
+        if (!cardShowing) {
+            cardShowing = true
+            cardLayer.visibility = VISIBLE
+            card.alpha = 0f
+            card.translationY = 50f * d
+        }
+        card.animate().alpha(1f).translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2.2f)).start()
+    }
+
+    private fun hideCard() {
+        if (!cardShowing) return
+        cardShowing = false
+        card.animate().cancel()
+        card.animate().alpha(0f).translationY(40f * d).setDuration(180L).withEndAction {
+            if (!cardShowing) {
+                cardLayer.visibility = GONE
+                cardFor = null
+            }
+        }.start()
+    }
+
+    /** The full month stays; this day's plans come up in a card. */
+    private fun showDayCard(day: LocalDate) {
+        cardFor = day
+        cardTitle.text = day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.getDefault()))
+        cardBody.removeAllViews()
+        fillDay(cardBody, day)
+        openCard()
+    }
+
+    /** Back: close a card first, then the full month, then the page. True if something was closed. */
+    fun back(): Boolean {
+        if (cardOpen) { hideCard(); return true }
+        if (expand > 0.5f) { collapse(); return true }
+        return false
+    }
+
+    private class Cal(val id: String, val name: String, val account: String, val color: Int, val visible: Boolean)
+
+    private fun calOn(id: String, providerVisible: Boolean, hidden: Set<String>, shownCals: Set<String>) = when (id) {
+        in hidden -> false
+        in shownCals -> true
+        else -> providerVisible
+    }
+
+    /** Which calendars show here: tap one to hide or show it (the month updates as you go). */
+    private fun showCalendars() {
+        cardFor = null
+        cardTitle.text = "Calendars"
+        cardBody.removeAllViews()
+        openCard()
+        if (!hasPermission()) {
+            cardBody.addView(row("Show your events here", "Tap to allow calendar access", Retro.RING[1]) { askPermission() })
+            return
+        }
+        val cr = context.contentResolver
+        WORKER.execute {
+            val cals = ArrayList<Cal>()
+            try {
+                cr.query(CalendarContract.Calendars.CONTENT_URI, arrayOf(
+                    CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                    CalendarContract.Calendars.ACCOUNT_NAME, CalendarContract.Calendars.CALENDAR_COLOR, CalendarContract.Calendars.VISIBLE,
+                ), null, null, "${CalendarContract.Calendars.ACCOUNT_NAME} ASC, ${CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} ASC")?.use { cur ->
+                    while (cur.moveToNext()) {
+                        val col = cur.getInt(3).let { if (it == 0) Retro.RING[1] else it or 0xFF000000.toInt() }
+                        cals.add(Cal(cur.getLong(0).toString(), cur.getString(1) ?: "Calendar", cur.getString(2) ?: "", col, cur.getInt(4) != 0))
+                    }
+                }
+            } catch (e: Exception) { }
+            main.post {
+                if (!cardOpen || cardFor != null) return@post
+                cardBody.removeAllViews()
+                if (cals.isEmpty()) {
+                    val t = TextView(context)
+                    t.text = "No calendars on this phone."
+                    t.typeface = Fonts.body
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    t.setTextColor(Retro.FAINT)
+                    t.setPadding(0, dp(10), 0, dp(10))
+                    cardBody.addView(t)
+                }
+                for (cal in cals) cardBody.addView(calRow(cal))
+            }
+        }
+    }
+
+    private fun calRow(cal: Cal): View {
+        val r = LinearLayout(context)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(0, dp(10), 0, dp(10))
+        val dotV = View(context)
+        r.addView(dotV, LinearLayout.LayoutParams(dp(14), dp(14)).apply { rightMargin = dp(14) })
+        val col = LinearLayout(context)
+        col.orientation = LinearLayout.VERTICAL
+        val t = TextView(context)
+        t.text = cal.name
+        t.typeface = Fonts.bodyMedium
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        t.isSingleLine = true
+        t.ellipsize = TextUtils.TruncateAt.END
+        col.addView(t)
+        if (cal.account.isNotEmpty() && cal.account != cal.name) {
+            val a = TextView(context)
+            a.text = cal.account
+            a.typeface = Fonts.body
+            a.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            a.setTextColor(Retro.DIM)
+            a.isSingleLine = true
+            a.ellipsize = TextUtils.TruncateAt.END
+            col.addView(a)
+        }
+        r.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val state = TextView(context)
+        state.typeface = Fonts.bodyMedium
+        state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        state.setPadding(dp(12), dp(5), dp(12), dp(5))
+        r.addView(state)
+        fun paint() {
+            val on = calOn(cal.id, cal.visible, store.calHidden, store.calShown)
+            val c = Retro.blend(cal.color, Retro.INK, 0.3f)
+            dotV.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                if (on) setColor(c) else setStroke(dp(2), Retro.withAlpha(c, 0.7f))
+            }
+            t.setTextColor(if (on) Retro.INK else Retro.FAINT)
+            state.text = if (on) "Shown" else "Hidden"
+            state.setTextColor(if (on) Retro.BG else Retro.DIM)
+            state.background = GradientDrawable().apply {
+                cornerRadius = 40f * d
+                if (on) setColor(Retro.INK) else setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.25f))
+            }
+        }
+        paint()
+        r.setOnClickListener {
+            if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            val on = calOn(cal.id, cal.visible, store.calHidden, store.calShown)
+            if (on) {
+                store.calShown = store.calShown - cal.id
+                store.calHidden = store.calHidden + cal.id
+            } else {
+                store.calHidden = store.calHidden - cal.id
+                store.calShown = store.calShown + cal.id
+            }
+            paint()
+            reload()
+        }
+        return r
+    }
+
+    /** The "which calendars" button: three small colored dots in a ring. */
+    private inner class CalDots(ctx: Context) : View(ctx) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(c: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 1f * d
+            p.color = Retro.withAlpha(Retro.INK, 0.3f)
+            c.drawCircle(cx, cy, min(cx, cy) - 1f * d, p)
+            p.style = Paint.Style.FILL
+            val g = 6.5f * d
+            for (k in 0 until 3) {
+                p.color = Retro.RING[k % Retro.RING.size]
+                c.drawCircle(cx + (k - 1) * g, cy, 2.4f * d, p)
+            }
+        }
     }
 
     private fun row(titleText: String, sub: String, color: Int, onTap: () -> Unit): View {
@@ -765,9 +1017,14 @@ class CalendarPage(
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 val day = dayAt(e.x, e.y) ?: return false
                 val m = YearMonth.from(day)
-                val wasExpanded = expand > 0.5f
-                goTo(m, day, if (m.isAfter(shown)) 1 else -1)
-                if (wasExpanded) collapse()
+                if (expand > 0.5f) {
+                    if (m != shown) goTo(m, day, if (m.isAfter(shown)) 1 else -1)
+                    else if (day != selected) { selected = day; showDay(); invalidate() }
+                    if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    showDayCard(day)
+                } else {
+                    goTo(m, day, if (m.isAfter(shown)) 1 else -1)
+                }
                 return true
             }
             override fun onLongPress(e: MotionEvent) {
@@ -848,9 +1105,9 @@ class CalendarPage(
                 if (isToday) {
                     circ.color = Retro.RING[1]
                     c.drawCircle(cx, cy, r, circ)
-                } else if (isSel && e < 0.99f) {
+                } else if (isSel) {
                     ring.strokeWidth = 1.5f * d
-                    ring.color = Retro.withAlpha(Retro.INK, 0.55f * (1f - e))
+                    ring.color = Retro.withAlpha(Retro.INK, 0.55f)
                     c.drawCircle(cx, cy, r, ring)
                 }
                 num.typeface = if (isToday || isSel) Fonts.bodyMedium else Fonts.body
@@ -926,6 +1183,8 @@ class CalendarPage(
             CalendarContract.Instances.ALL_DAY,
             CalendarContract.Instances.EVENT_LOCATION,
             CalendarContract.Instances.DISPLAY_COLOR,
+            CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.VISIBLE,
         )
     }
 }
