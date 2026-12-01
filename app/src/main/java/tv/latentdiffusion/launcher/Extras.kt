@@ -377,3 +377,56 @@ object SearchSmarts {
         return if (s.contains('.')) s.trimEnd('0').trimEnd('.') else s
     }
 }
+
+/**
+ * The home screen's background, shared by the launcher and the system wallpaper so they match
+ * pixel for pixel: the photo (center-cropped), a dark veil, and film grain.
+ */
+object HomeBackdrop {
+    const val GRAIN_ALPHA = 22
+    const val PHOTO_DIM = 0.55f
+
+    private var grain: Bitmap? = null
+
+    /** The same grain every time (fixed seed), so the wallpaper and the live screen line up. */
+    fun grainBitmap(): Bitmap {
+        grain?.let { return it }
+        val n = 192
+        val rnd = java.util.Random(1979L)
+        val g = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+        g.setPixels(IntArray(n * n) { val v = rnd.nextInt(256); Color.argb(255, v, v, v) }, 0, n, 0, 0, n, n)
+        grain = g
+        return g
+    }
+
+    /** The photo's crop for a [w]×[h] screen, exactly as the home screen draws it. */
+    fun crop(photo: Bitmap, w: Int, h: Int, out: android.graphics.Rect) {
+        val scale = max(w.toFloat() / photo.width, h.toFloat() / photo.height)
+        val sw = w / scale
+        val sh = h / scale
+        val sx = (photo.width - sw) / 2f
+        val sy = (photo.height - sh) / 2f
+        out.set(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt())
+    }
+
+    /** Renders the whole background for a [w]×[h] screen. [mode]: 0 plain, 1 grain, 2 photo + grain. */
+    fun render(photo: Bitmap?, mode: Int, w: Int, h: Int): Bitmap {
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(Retro.BG)
+        if (mode == 2 && photo != null) {
+            val src = android.graphics.Rect()
+            crop(photo, w, h, src)
+            c.drawBitmap(photo, src, android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat()), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            c.drawColor(Retro.withAlpha(Retro.BG, PHOTO_DIM))
+        }
+        if (mode != 0) {
+            val p = Paint().apply {
+                shader = android.graphics.BitmapShader(grainBitmap(), android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+                alpha = GRAIN_ALPHA
+            }
+            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        }
+        return out
+    }
+}

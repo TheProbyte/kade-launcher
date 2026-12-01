@@ -145,14 +145,27 @@ object Updater {
     }
 
     /** Paints the home-screen wallpaper the launcher's background color, so going home doesn't flash the old one. */
-    fun matchWallpaper(ctx: Context, done: ((Boolean) -> Unit)? = null) {
+    /**
+     * Makes the system (home) wallpaper an exact copy of the home screen's background. Android
+     * shows the wallpaper while it animates an app closing, so the app shrinks over your photo
+     * and the home screen appears on top with nothing changing underneath.
+     */
+    fun matchWallpaper(ctx: Context, photo: Bitmap?, mode: Int, done: ((Boolean) -> Unit)? = null) {
         val app = ctx.applicationContext
         val main = Handler(Looper.getMainLooper())
+        val bounds = try {
+            ctx.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        } catch (e: Exception) {
+            null
+        }
+        val w = bounds?.width() ?: ctx.resources.displayMetrics.widthPixels
+        val h = bounds?.height() ?: ctx.resources.displayMetrics.heightPixels
         Thread {
             val ok = try {
-                val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-                bmp.eraseColor(Retro.BG)
-                WallpaperManager.getInstance(app).setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
+                val bmp = HomeBackdrop.render(photo, mode, w, h)
+                val wm = WallpaperManager.getInstance(app)
+                try { wm.suggestDesiredDimensions(w, h) } catch (e: Exception) { }
+                wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
                 true
             } catch (e: Exception) {
                 false

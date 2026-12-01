@@ -21,6 +21,11 @@ class Store(ctx: Context) {
         get() = bool("setup_done", false)
         set(v) = setBool("setup_done", v)
 
+    /** What the system wallpaper was last made from (backdrop mode, photo, screen size). */
+    var wallpaperSig: String
+        get() = prefs.getString("wallpaper_sig", "") ?: ""
+        set(v) = prefs.edit().putString("wallpaper_sig", v).apply()
+
     var wallpaperMatched: Boolean
         get() = bool("wallpaper_matched", false)
         set(v) = setBool("wallpaper_matched", v)

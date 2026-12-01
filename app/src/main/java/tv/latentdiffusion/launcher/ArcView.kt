@@ -237,6 +237,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     // Coming home: the quick apps pop out of the glass one after another.
     private val arriveS = Array(5) { Spring(1f, 430f, 0.52f) }
     private val puckArrive = Spring(1f, 380f, 0.5f)
+    private val topArrive = Spring(1f, 240f, 1f)
     // Folder apps rise out of the glass like ring slots do.
     private val folderRise = Array(maxSlots) { Spring(0f, 320f, 0.58f) }
     // One sweep of light across the glass band as it blooms.
@@ -990,6 +991,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val now = SystemClock.uptimeMillis()
         puckArrive.snap(0.55f)
         puckArrive.to(1f, 0L, now)
+        topArrive.snap(0f)
+        topArrive.to(1f, 40L, now)
         for (i in arriveS.indices) {
             arriveS[i].snap(0f)
             arriveS[i].to(1f, 70L + i * 55L, now)
@@ -1157,6 +1160,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = textSwap.step(dt, now) or moving
         moving = dragY.step(dt, now) or moving
         moving = puckArrive.step(dt, now) or moving
+        moving = topArrive.step(dt, now) or moving
         moving = gCardP.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (q in arriveS) moving = q.step(dt, now) or moving
@@ -1169,7 +1173,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 moving = slotSel[i][j].step(dt, now) or moving
             }
         }
-        bgZoom = if (sBackdrop == 2 && !placing) 1f + BG_ZOOM * bloom.value.coerceIn(0f, 1f) else 1f
+        // Opening with Glass zoom keeps leaning in, as if you're moving into the photo.
+        val dive = if (revealing && revealApp != null && sOpenAnim == 5) {
+            val t = ((now - revealStart) / (440f / speed)).coerceIn(0f, 1f)
+            1f - (1f - t) * (1f - t) * (1f - t)
+        } else 0f
+        bgZoom = if (sBackdrop == 2 && !placing) 1f + BG_ZOOM * max(bloom.value.coerceIn(0f, 1f), dive) + 0.07f * dive else 1f
         bgPx = (ax + width / 2f) / 2f
         bgPy = (ay + height / 2f) / 2f
         photoGlass = computePhotoGlass()
@@ -1224,18 +1233,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             if (bmp != null) {
                 val vw = width.toFloat()
                 val vh = height.toFloat()
-                val scale = max(vw / bmp.width, vh / bmp.height)
-                val sw = vw / scale
-                val sh = vh / scale
-                val sx = (bmp.width - sw) / 2f
-                val sy = (bmp.height - sh) / 2f
-                srcRect.set(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt())
+                HomeBackdrop.crop(bmp, width, height, srcRect)
                 dstRect.set(0f, 0f, vw, vh)
                 c.save()
                 if (bgZoom != 1f) c.scale(bgZoom, bgZoom, bgPx, bgPy)
                 c.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
                 c.restore()
-                fill.color = Retro.withAlpha(Retro.BG, 0.55f)
+                fill.color = Retro.withAlpha(Retro.BG, HomeBackdrop.PHOTO_DIM)
                 c.drawRect(0f, 0f, vw, vh, fill)
             }
         }
@@ -1245,12 +1249,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun ensureGrain() {
         if (!grainReady) {
-            val n = 192
-            val g = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
-            val px = IntArray(n * n) { val v = Random.nextInt(256); Color.argb(255, v, v, v) }
-            g.setPixels(px, 0, n, 0, 0, n, n)
-            grainPaint.shader = BitmapShader(g, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-            grainPaint.alpha = 22
+            grainPaint.shader = BitmapShader(HomeBackdrop.grainBitmap(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            grainPaint.alpha = HomeBackdrop.GRAIN_ALPHA
             grainReady = true
         }
     }
@@ -1391,14 +1391,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun drawRestTop(c: Canvas) {
         urgentShown = false
-        val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f)) * (1f - 0.6f * gCardP.value.coerceIn(0f, 1f))
+        val arr = topArrive.value.coerceIn(0f, 1f)
+        val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f)) * (1f - 0.6f * gCardP.value.coerceIn(0f, 1f)) * arr
         if (a <= 0.01f) {
             clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty()
             return
         }
         refreshTime()
         c.save()
-        c.translate(0f, -14f * d * (1f - a))
+        c.translate(0f, -14f * d * (1f - a) + 8f * d * (1f - arr))
         val g = host.glance
 
         // Clock (tap: clock app)

@@ -255,10 +255,26 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     /** Going home briefly shows the system wallpaper; make it the launcher's own color (home screen only). */
-    private fun matchWallpaperOnce() {
-        if (store.wallpaperMatched) return
-        store.wallpaperMatched = true
-        Updater.matchWallpaper(this)
+    private fun matchWallpaperOnce() = syncWallpaper(force = false)
+
+    /**
+     * Keeps the system wallpaper identical to the home background (photo, veil, grain), redoing it
+     * only when the backdrop actually changes.
+     */
+    private fun syncWallpaper(force: Boolean, report: ((Boolean) -> Unit)? = null) {
+        if (!store.setupDone && !force) return
+        val mode = store.backdrop
+        val photo = if (mode == 2) backdrop else null
+        if (mode == 2 && photo == null) return // photo still loading; this runs again once it's in
+        val dm = resources.displayMetrics
+        val sig = "v2|$mode|${if (photo != null) backdropFile.lastModified() else 0}|${dm.widthPixels}x${dm.heightPixels}"
+        if (!force && store.wallpaperSig == sig) return
+        // Saved first: a new wallpaper can restart the app (new system colors), and it mustn't loop.
+        store.wallpaperSig = sig
+        Updater.matchWallpaper(this, photo, mode) { ok ->
+            if (!ok) store.wallpaperSig = ""
+            report?.invoke(ok)
+        }
     }
 
     // ---------------------------------------------------------------- backdrop photo
@@ -279,6 +295,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                     backdropBlur = b
                     photoColors = colors
                     applyRingColors()
+                    matchWallpaperOnce()
                     if (::setup.isInitialized && setup.isShowing) setup.refreshAll()
                     if (::arc.isInitialized) arc.invalidate()
                 }
@@ -602,6 +619,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun settingsChanged() {
         Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
         night.update()
+        matchWallpaperOnce()
         applyStatusBar()
         if (!store.showMusic) glanceImpl.stopMedia() else glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)
@@ -611,9 +629,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun checkUpdates(report: (String) -> Unit) = Updater.check(this, force = true, report = report)
 
     override fun matchWallpaper(report: (String) -> Unit) {
-        Updater.matchWallpaper(this) { ok ->
-            if (ok) store.wallpaperMatched = true
-            report(if (ok) "Home wallpaper matched." else "Couldn't set the wallpaper.")
+        syncWallpaper(force = true) { ok ->
+            report(if (ok) "Home wallpaper now matches the launcher's background." else "Couldn't set the wallpaper.")
         }
     }
 
