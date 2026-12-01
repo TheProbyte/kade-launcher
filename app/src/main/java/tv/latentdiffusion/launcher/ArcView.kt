@@ -139,6 +139,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var sClockBehind = true
     private var sWeatherGlass = true
     private var sRainStyle = WeatherGlass.Style()
+    private var sHomeLayout = 0
 
     /** The live look editor is open: always paint our own copy of the photo so every change shows at once. */
     var previewLook = false
@@ -190,6 +191,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sClockBehind = p.clockBehind
         sWeatherGlass = p.weatherGlass
         sRainStyle = WeatherGlass.Style.from(p)
+        sHomeLayout = p.homeLayout
         sOpenAnim = p.openAnim
         sQuickSets = p.quickSets
         sLock = p.lockLayout
@@ -1931,76 +1933,71 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             glucoseRect.setEmpty()
         }
 
-        // Now playing (only while something plays; tap: the player)
+        // The "now" lines: what's playing, and the countdown you've pinned.
         var y = sy + 40f * d
         // Paused music stays (dimmed) for ten minutes, so you can hold it to resume.
         val recentlyPlaying = g.playing || (g.pausedAt > 0L && System.currentTimeMillis() - g.pausedAt < 10L * 60 * 1000)
-        if (sShowMusic && recentlyPlaying && !g.trackTitle.isNullOrBlank()) {
-            val ma = if (g.playing) 1f else 0.45f
-            for (k in musicBars.indices) {
-                fill.color = Retro.withAlpha(Retro.RING[1], a * ma)
-                val h = 12f * d * musicBars[k]
-                pillRect.set(padX + k * 5f * d, y - h, padX + k * 5f * d + 3f * d, y)
-                c.drawRoundRect(pillRect, 1.5f * d, 1.5f * d, fill)
-            }
-            val text = g.trackLine
-            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.9f * (0.4f + 0.6f * ma))
-            datePaint.textSize = 14f * d
-            val shown = ell(text, datePaint, width - 2 * padX - 24f * d)
-            c.drawText(shown, padX + 22f * d, y, datePaint)
-            musicRect.set(padX - 8f * d, y - 22f * d, padX + 24f * d + datePaint.measureText(shown) + 8f * d, y + 10f * d)
-            datePaint.textSize = 16f * d
-            y += 34f * d
-        } else {
-            musicRect.setEmpty()
-        }
-
-        // A countdown you've pinned: a small ring that fills as the day nears, and a quiet line.
+        val hasMusic = sShowMusic && recentlyPlaying && !g.trackTitle.isNullOrBlank()
         val cd = host.countdown()
-        if (cd != null) {
-            val rx = padX + 6f * d
-            val ry = y - 5.5f * d
-            val rr = 5.5f * d
-            stroke.strokeWidth = 1.6f * d
-            stroke.color = Retro.withAlpha(Retro.INK, a * 0.22f)
-            c.drawCircle(rx, ry, rr, stroke)
-            stroke.color = Retro.withAlpha(Retro.RING[1], a)
-            cdArc.set(rx - rr, ry - rr, rx + rr, ry + rr)
-            c.drawArc(cdArc, -90f, 360f * max(0.04f, cd.progress), false, stroke)
-            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.84f)
-            datePaint.textSize = 14f * d
-            val shown = ell(cd.text, datePaint, width - 2 * padX - 22f * d)
-            c.drawText(shown, padX + 20f * d, y, datePaint)
-            countdownRect.set(padX - 8f * d, y - 22f * d, padX + 22f * d + datePaint.measureText(shown) + 8f * d, y + 10f * d)
-            countdownDay = cd.day
-            datePaint.textSize = 16f * d
+        countdownDay = cd?.day
+        val nowMs = SystemClock.uptimeMillis()
+        // A newly pinned countdown eases in.
+        if (cd != null && !cdWasShown) cdShownAt = nowMs
+        cdWasShown = cd != null
+        val cdIn = if (cd == null) 1f else easeOutCubic(((nowMs - cdShownAt) / 560f).coerceIn(0f, 1f))
+        if (cd != null && cdIn < 1f && !snapshotting) postInvalidateOnAnimation()
+        musicRect.setEmpty()
+        countdownRect.setEmpty()
+        val tidy = sHomeLayout == 0
+        if (tidy && hasMusic && cd != null) {
+            // Tidy: one line that takes turns, rolling gently between the song and the countdown.
+            val period = 8000L
+            val curMusic = (nowMs / period) % 2 == 0L
+            val into = nowMs % period
+            val t = if (into < 560L) easeOutCubic(into / 560f) else 1f
+            if (t < 1f) {
+                if (curMusic) drawCountdownLine(c, cd, y - 12f * d * t, a * (1f - t), false, 0f)
+                else drawMusicLine(c, g, y - 12f * d * t, a * (1f - t), false)
+                if (!snapshotting) postInvalidateOnAnimation()
+            } else if (!snapshotting) {
+                removeCallbacks(nowWake)
+                postDelayed(nowWake, period - into)
+            }
+            if (curMusic) drawMusicLine(c, g, y + 12f * d * (1f - t), a * t, true)
+            else drawCountdownLine(c, cd, y + 12f * d * (1f - t), a * t * cdIn, true, 0f)
             y += 34f * d
         } else {
-            countdownRect.setEmpty()
-            countdownDay = null
+            if (hasMusic) {
+                drawMusicLine(c, g, y, a, true)
+                y += 34f * d
+            }
+            if (cd != null) {
+                drawCountdownLine(c, cd, y, a * cdIn, true, 1f - cdIn)
+                y += 34f * d
+            }
         }
+        val topEnd = y
 
-        // Today's verse: one quiet line or two in italics, its reference small underneath. Tap: read it.
+        // Today's verse: in italics, its reference small underneath. Tap: read it.
+        // Tidy puts it low on the side away from the dot (the top stays just time and glance).
         val verse = sVerse
         if (verse != null) {
-            val w = ((width - 2 * padX) * 0.84f).toInt()
-            versePaint.textSize = 15f * d
-            if (verseFace !== Fonts.display) {
-                verseFace = Fonts.display
-                versePaint.typeface = android.graphics.Typeface.create(Fonts.display, android.graphics.Typeface.ITALIC)
+            val roomBeside = ax - quickRadius - quickR0 - 24f * d - padX
+            val low = tidy && !placing && ax > width * 0.6f && roomBeside >= 170f * d
+            val w = (if (low) min(roomBeside, (width - 2 * padX) * 0.84f) else (width - 2 * padX) * 0.84f).toInt()
+            val size = if (low) 14.5f * d else 15f * d
+            val lay = verseLayoutFor(verse, w, size, if (low) 6 else 3)
+            val blockH = lay.height + 18f * d + 6f * d
+            val vy = if (low) height - 76f * d - blockH else y - 4f * d
+            if (low) {
+                // Its own soft shade, if the photo's bright there.
+                val vs = textShadeRect(1, padX, vy - 10f * d, padX + w, vy + blockH + 6f * d) * a
+                if (vs > 0.01f) {
+                    drawTextShadeRect(c, vs, padX, vy - 10f * d, padX + w, vy + blockH + 6f * d)
+                    setTextShadows(max(shade, vs))
+                }
             }
-            if (verseLayout == null || verse != verseLaidOut || w != verseLaidW) {
-                verseLayout = android.text.StaticLayout.Builder.obtain(verse, 0, verse.length, versePaint, w)
-                    .setLineSpacing(3f * d, 1f)
-                    .setMaxLines(3)
-                    .setEllipsize(TextUtils.TruncateAt.END)
-                    .build()
-                verseLaidOut = verse
-                verseLaidW = w
-            }
-            val lay = verseLayout!!
-            val vy = y - 4f * d
-            versePaint.color = Retro.withAlpha(Retro.INK, a * 0.78f)
+            versePaint.color = Retro.withAlpha(Retro.INK, a * (if (low) 0.74f else 0.78f))
             c.save()
             c.translate(padX, vy)
             lay.draw(c)
@@ -2009,7 +2006,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             hintPaint.color = Retro.withAlpha(Retro.DIM, a)
             c.drawText(sVerseRef ?: "", padX, refY, hintPaint)
             verseRect.set(padX - 8f * d, vy - 8f * d, padX + w + 8f * d, refY + 10f * d)
-            y = refY + 36f * d
+            if (!low) y = refY + 36f * d
         } else {
             verseRect.setEmpty()
         }
@@ -2021,9 +2018,77 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.drawText("SWIPE UP ANYWHERE TO SEARCH", padX, y + 40f * d, hintPaint)
             c.drawText("HOLD ANYWHERE ELSE FOR SETTINGS", padX, y + 60f * d, hintPaint)
         }
-        textBottom = y - 26f * d
-        if (shade > 0.01f) clearTextShadows()
+        textBottom = max(topEnd, y) - 26f * d
+        clearTextShadows()
         c.restore()
+    }
+
+    private var cdWasShown = false
+    private var cdShownAt = 0L
+    private val nowWake = Runnable { invalidate() }
+    private var verseLaidSize = 0f
+    private var verseLaidLines = 0
+
+    private fun easeOutCubic(t: Float): Float { val u = 1f - t; return 1f - u * u * u }
+
+    private fun verseLayoutFor(verse: String, w: Int, size: Float, lines: Int): android.text.StaticLayout {
+        versePaint.textSize = size
+        if (verseFace !== Fonts.display) {
+            verseFace = Fonts.display
+            versePaint.typeface = android.graphics.Typeface.create(Fonts.display, android.graphics.Typeface.ITALIC)
+        }
+        val cur = verseLayout
+        if (cur != null && verse == verseLaidOut && w == verseLaidW && size == verseLaidSize && lines == verseLaidLines) return cur
+        val lay = android.text.StaticLayout.Builder.obtain(verse, 0, verse.length, versePaint, w)
+            .setLineSpacing(3f * d, 1f)
+            .setMaxLines(lines)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        verseLayout = lay
+        verseLaidOut = verse
+        verseLaidW = w
+        verseLaidSize = size
+        verseLaidLines = lines
+        return lay
+    }
+
+    /** What's playing: little bars and the song. */
+    private fun drawMusicLine(c: Canvas, g: Glance, y: Float, alpha: Float, hit: Boolean) {
+        if (alpha <= 0.01f) return
+        val ma = if (g.playing) 1f else 0.45f
+        for (k in musicBars.indices) {
+            fill.color = Retro.withAlpha(Retro.RING[1], alpha * ma)
+            val h = 12f * d * musicBars[k]
+            pillRect.set(padX + k * 5f * d, y - h, padX + k * 5f * d + 3f * d, y)
+            c.drawRoundRect(pillRect, 1.5f * d, 1.5f * d, fill)
+        }
+        datePaint.color = Retro.withAlpha(Retro.INK, alpha * 0.9f * (0.4f + 0.6f * ma))
+        datePaint.textSize = 14f * d
+        val shown = ell(g.trackLine, datePaint, width - 2 * padX - 24f * d)
+        c.drawText(shown, padX + 22f * d, y, datePaint)
+        if (hit) musicRect.set(padX - 8f * d, y - 22f * d, padX + 24f * d + datePaint.measureText(shown) + 8f * d, y + 10f * d)
+        datePaint.textSize = 16f * d
+    }
+
+    /** A countdown you've pinned: a small ring that fills as the day nears, and a quiet line. */
+    private fun drawCountdownLine(c: Canvas, cd: Countdowns.Line, y: Float, alpha: Float, hit: Boolean, slide: Float) {
+        if (alpha <= 0.01f) return
+        val dx = -10f * d * slide
+        val rx = padX + 6f * d + dx
+        val ry = y - 5.5f * d
+        val rr = 5.5f * d * (1f - 0.4f * slide)
+        stroke.strokeWidth = 1.6f * d
+        stroke.color = Retro.withAlpha(Retro.INK, alpha * 0.22f)
+        c.drawCircle(rx, ry, rr, stroke)
+        stroke.color = Retro.withAlpha(Retro.RING[1], alpha)
+        cdArc.set(rx - rr, ry - rr, rx + rr, ry + rr)
+        c.drawArc(cdArc, -90f, 360f * max(0.04f, cd.progress) * (1f - slide), false, stroke)
+        datePaint.color = Retro.withAlpha(Retro.INK, alpha * 0.84f)
+        datePaint.textSize = 14f * d
+        val shown = ell(cd.text, datePaint, width - 2 * padX - 22f * d)
+        c.drawText(shown, padX + 20f * d + dx, y, datePaint)
+        if (hit) countdownRect.set(padX - 8f * d, y - 22f * d, padX + 22f * d + datePaint.measureText(shown) + 8f * d, y + 10f * d)
+        datePaint.textSize = 16f * d
     }
 
     /** Draws the home screen as it is right now (no animation steps), for the calendar's frosted glass. */
@@ -2253,6 +2318,70 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val behind = bright * (1f - lk.dim) + 0.05f * lk.dim
         val need = 1f - 0.2f / max(behind, 0.01f)
         return if (need < 0.06f) 0f else need.coerceAtMost(0.5f)
+    }
+
+    private val shadeKeys = arrayOf("", "")
+    private val shadeVals = floatArrayOf(0f, 0f)
+
+    /** Shade strength for any block of text ([slot] keeps each block's measurement apart). */
+    private fun textShadeRect(slot: Int, l: Float, t: Float, r: Float, b: Float): Float {
+        if (sBackdrop != 2) return 0f
+        return when (sTextShade) {
+            1 -> 0.30f
+            2 -> 0.48f
+            3 -> 0f
+            else -> {
+                val bmp = host.backdropBitmap() ?: return 0f
+                if (scrW == 0 || width == 0) return 0f
+                val lk = HomeBackdrop.look
+                val key = "${System.identityHashCode(bmp)}|${lk.dim}|${lk.focus}|$scrW|$scrH|$offX|$offY|${(l / (12f * d)).toInt()}|${(t / (12f * d)).toInt()}|${(r / (12f * d)).toInt()}|${(b / (12f * d)).toInt()}"
+                if (shadeKeys[slot] != key) {
+                    shadeKeys[slot] = key
+                    shadeVals[slot] = try { measureShadeRect(bmp, l, t, r, b, lk) } catch (e: Exception) { 0f }
+                }
+                shadeVals[slot]
+            }
+        }
+    }
+
+    private fun measureShadeRect(bmp: Bitmap, l0: Float, t0: Float, r0: Float, b0: Float, lk: HomeBackdrop.Look): Float {
+        HomeBackdrop.crop(bmp, scrW, scrH, shadeSrc)
+        val ws = HomeBackdrop.wallpaperScale()
+        fun px(vx: Float): Int {
+            val sx = scrW / 2f + (vx + offX - scrW / 2f) / ws
+            return (shadeSrc.left + sx / scrW * shadeSrc.width()).toInt().coerceIn(0, bmp.width - 1)
+        }
+        fun py(vy: Float): Int {
+            val sy = scrH / 2f + (vy + offY - scrH / 2f) / ws
+            return (shadeSrc.top + sy / scrH * shadeSrc.height()).toInt().coerceIn(0, bmp.height - 1)
+        }
+        val l = px(l0); val r = px(r0); val t = py(t0); val b = py(b0)
+        if (r - l < 4 || b - t < 4) return 0f
+        val small = Bitmap.createScaledBitmap(Bitmap.createBitmap(bmp, l, t, r - l, b - t), 32, 24, true)
+        val pix = IntArray(32 * 24)
+        small.getPixels(pix, 0, 32, 0, 0, 32, 24)
+        val lum = FloatArray(pix.size) { i ->
+            val p = pix[i]
+            (0.2126f * ((p shr 16) and 255) + 0.7152f * ((p shr 8) and 255) + 0.0722f * (p and 255)) / 255f
+        }
+        lum.sort()
+        val bright = lum[(lum.size * 0.7f).toInt()]
+        val behind = bright * (1f - lk.dim) + 0.05f * lk.dim
+        val need = 1f - 0.2f / max(behind, 0.01f)
+        return if (need < 0.06f) 0f else need.coerceAtMost(0.5f)
+    }
+
+    /** A soft oval of shade behind any block of text. */
+    private fun drawTextShadeRect(c: Canvas, s: Float, left: Float, top: Float, right: Float, bottom: Float) {
+        val cx = (left + right) / 2f
+        val cy = (top + bottom) / 2f
+        val rx = (right - left) / 2f * 1.35f
+        val ry = (bottom - top) / 2f * 1.45f
+        shadeM.setScale(rx, ry)
+        shadeM.postTranslate(cx, cy)
+        shadePaint.shader.setLocalMatrix(shadeM)
+        shadePaint.alpha = (255 * s).toInt().coerceIn(0, 255)
+        c.drawRect(cx - rx, cy - ry, cx + rx, cy + ry, shadePaint)
     }
 
     /** A soft oval of shade behind the text block, fading out well before any edge. */

@@ -441,6 +441,10 @@ class Store(ctx: Context) {
     var countdownsJson: String
         get() = prefs.getString("countdowns", "[]") ?: "[]"
         set(v) = prefs.edit().putString("countdowns", v).apply()
+    /** Home text layout: 0 tidy (one "now" line that takes turns, the verse low beside the dot), 1 classic. */
+    var homeLayout: Int
+        get() = int("home_layout", 0)
+        set(v) = setInt("home_layout", v)
     /** Shade busier days darker in the calendar. */
     var calShade: Boolean
         get() = bool("cal_shade", false)

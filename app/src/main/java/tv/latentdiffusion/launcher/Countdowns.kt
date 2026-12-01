@@ -60,6 +60,13 @@ object Countdowns {
         return !had
     }
 
+    /** How far along a pinned event's countdown is (0 just pinned … 1 here), or 0 if it isn't pinned. */
+    fun progress(store: Store, id: Long, begin: Long): Float {
+        val p = list(store).firstOrNull { it.id == id && it.begin == begin } ?: return 0f
+        val total = (p.begin - p.pinnedAt).coerceAtLeast(1L)
+        return (1f - (p.begin - System.currentTimeMillis()).toFloat() / total).coerceIn(0f, 1f)
+    }
+
     /** Keeps pinned titles current with the calendar (renamed events), and drops ones that are over. */
     fun refresh(store: Store, events: Collection<CalendarPage.Ev>) {
         val pins = list(store)

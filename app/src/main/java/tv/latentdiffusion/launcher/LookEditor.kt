@@ -196,6 +196,7 @@ class LookEditor(
                 })
             }
             1 -> {
+                content.addView(pills("Layout", listOf("Tidy", "Classic"), { store.homeLayout }) { store.homeLayout = it; listener.homeChanged() })
                 content.addView(pills("Shade behind text", listOf("Auto", "Soft", "Strong", "Off"), { store.textShade }) { store.textShade = it; listener.homeChanged() })
                 content.addView(pills("Clock behind the subject", listOf("Off", "On"), { if (store.clockBehind) 1 else 0 }) {
                     store.clockBehind = it == 1; listener.clockBehindChanged()

@@ -76,7 +76,61 @@ class CalendarPage(
     private val list = LinearLayout(ctx)
     private val scroll = ScrollView(ctx)
     // The card that comes up from the bottom (a day's plans in the full month, or which calendars show).
-    private val cardLayer = FrameLayout(ctx)
+    private val cardLayer = object : FrameLayout(ctx) {
+        private var downX = 0f
+        private var downY = 0f
+        private var dragging = false
+        private var lastY = 0f
+        private var lastT = 0L
+        private var vy = 0f
+        private var startTy = 0f
+        private val at = IntArray(2)
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY; dragging = false; lastY = e.rawY; lastT = e.eventTime; vy = 0f
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = e.rawY - downY
+                    val dx = e.rawX - downX
+                    card.getLocationOnScreen(at)
+                    val onCard = downY >= at[1]
+                    val atTop = cardScroll?.canScrollVertically(-1) != true
+                    if (!dragging && onCard && atTop && dy > 10f * d && dy > abs(dx) * 1.2f) {
+                        dragging = true
+                        startTy = card.translationY
+                        cardSpring.stop()
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!dragging) return super.onTouchEvent(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (e.eventTime > lastT) vy = (e.rawY - lastY) / ((e.eventTime - lastT) / 1000f) * 0.6f + vy * 0.4f
+                    lastY = e.rawY
+                    lastT = e.eventTime
+                    val raw = startTy + (e.rawY - downY)
+                    // A little resistance upward, free downward.
+                    card.translationY = if (raw < 0f) raw * 0.25f else raw
+                    card.invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    if (vy > 650f * d || card.translationY > card.height * 0.32f) hideCard(vy)
+                    else cardSpring.start(card.translationY, vy, 0f) {}
+                }
+            }
+            return true
+        }
+    }
+    private var cardScroll: ScrollView? = null
     private val card = LinearLayout(ctx)
     private val cardTitle = TextView(ctx)
     private val cardBody = LinearLayout(ctx)
@@ -730,10 +784,14 @@ class CalendarPage(
             val sub = listOfNotNull(whenText, ev.where).joinToString("  ·  ")
             val pinned = Countdowns.isPinned(store, ev.id, ev.begin)
             val r = row(ev.title, sub, Retro.blend(ev.color, Retro.INK, 0.35f), pinned) { openEvent(ev) }
+            if (pinned) (r.tag as? RowParts)?.ring?.show(Countdowns.progress(store, ev.id, ev.begin))
             if (ev.end > System.currentTimeMillis()) r.setOnLongClickListener {
-                if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                Countdowns.toggle(store, ev)
-                showDay()
+                val now = Countdowns.toggle(store, ev)
+                if (store.haptics != 0) performHapticFeedback(if (now) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
+                animatePin(r, now, Countdowns.progress(store, ev.id, ev.begin))
+                // The other list (behind the card, or the card) catches up without interrupting this one.
+                if (into === cardBody) { list.removeAllViews(); list.addView(dayLabel); fillDay(list, selected) }
+                else if (cardOpen && cardFor != null) { cardBody.removeAllViews(); fillDay(cardBody, cardFor!!) }
                 onPinsChanged?.invoke()
                 true
             }
@@ -796,39 +854,55 @@ class CalendarPage(
         }
         sc.isVerticalScrollBarEnabled = false
         sc.overScrollMode = OVER_SCROLL_NEVER
+        cardScroll = sc
         sc.addView(cardBody, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         card.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
         cardLayer.addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         addView(cardLayer, LayoutParams(resources.displayMetrics.widthPixels, LayoutParams.MATCH_PARENT, Gravity.START))
     }
 
+    /** The card rides a spring (it settles with a little give), like the pane. */
+    private val cardSpring = Spring(300f, 0.84f, 0.5f) { y ->
+        card.translationY = y
+        card.invalidate() // its glass stays lined up with the screen as it moves
+    }.apply { maxX = 1e6f; minX = -14f * d }
+
     private fun openCard() {
-        card.animate().cancel()
         cardLayer.animate().cancel()
         if (!cardShowing) {
             cardShowing = true
             cardLayer.visibility = VISIBLE
             cardLayer.alpha = 0f
-            card.alpha = 0f
-            card.translationY = 50f * d
+            card.translationY = resources.displayMetrics.heightPixels * 0.55f
         }
-        cardLayer.animate().alpha(1f).setDuration(200L).start()
-        card.animate().alpha(1f).translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2.2f))
-            .setUpdateListener { card.invalidate() }.start()
+        cardLayer.animate().alpha(1f).setStartDelay(0L).setDuration(220L).start()
+        cardSpring.start(card.translationY, 0f, 0f) {}
     }
 
-    private fun hideCard() {
+    private fun hideCard(v: Float = 0f) {
         if (!cardShowing) return
         cardShowing = false
-        card.animate().cancel()
         cardLayer.animate().cancel()
-        cardLayer.animate().alpha(0f).setDuration(180L).start()
-        card.animate().alpha(0f).translationY(40f * d).setDuration(180L).setUpdateListener { card.invalidate() }.withEndAction {
+        cardLayer.animate().alpha(0f).setStartDelay(60L).setDuration(220L).start()
+        val away = max(card.height.toFloat(), resources.displayMetrics.heightPixels * 0.5f) + 40f * d
+        cardSpring.start(card.translationY, max(v, 0f), away) {
             if (!cardShowing) {
                 cardLayer.visibility = GONE
                 cardFor = null
             }
-        }.start()
+        }
+    }
+
+    /** The card's rows drift up into place one after another. */
+    private fun staggerIn(box: LinearLayout) {
+        for (i in 0 until box.childCount) {
+            val v = box.getChildAt(i)
+            v.animate().cancel()
+            v.alpha = 0f
+            v.translationY = 12f * d
+            v.animate().alpha(1f).translationY(0f).setStartDelay(70L + i * 38L).setDuration(300L)
+                .setInterpolator(DecelerateInterpolator(2f)).start()
+        }
     }
 
     /** The full month stays; this day's plans come up in a card. */
@@ -838,6 +912,7 @@ class CalendarPage(
         cardBody.removeAllViews()
         fillDay(cardBody, day)
         openCard()
+        staggerIn(cardBody)
     }
 
     /** Back: close a card first, then the full month, then the page. True if something was closed. */
@@ -901,6 +976,7 @@ class CalendarPage(
                     cardBody.addView(t)
                 }
                 for (cal in cals) cardBody.addView(calRow(cal))
+                staggerIn(cardBody)
             }
         }
     }
@@ -1114,11 +1190,7 @@ class CalendarPage(
         t.ellipsize = TextUtils.TruncateAt.END
         col.addView(t)
         val s = TextView(context)
-        s.text = if (!pinned) sub else android.text.SpannableStringBuilder(sub).apply {
-            val at = length
-            append("  ·  counting down")
-            setSpan(android.text.style.ForegroundColorSpan(Retro.RING[1]), at, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+        s.text = subText(sub, pinned)
         s.typeface = Fonts.body
         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         s.setTextColor(Retro.DIM)
@@ -1127,8 +1199,102 @@ class CalendarPage(
         s.setPadding(0, dp(2), 0, 0)
         col.addView(s)
         r.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val ring = PinRing(context)
+        ring.visibility = if (pinned) VISIBLE else GONE
+        r.addView(ring, LinearLayout.LayoutParams(dp(30), dp(30)).apply { leftMargin = dp(10); gravity = Gravity.CENTER_VERTICAL })
+        r.tag = RowParts(s, ring, sub)
         r.setOnClickListener { onTap() }
         return r
+    }
+
+    private class RowParts(val sub: TextView, val ring: PinRing, val base: String)
+
+    private fun subText(sub: String, pinned: Boolean): CharSequence = if (!pinned) sub else android.text.SpannableStringBuilder(sub).apply {
+        val at = length
+        append("  ·  counting down")
+        setSpan(android.text.style.ForegroundColorSpan(Retro.RING[1]), at, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    /** Pinning: the ring pops in and winds all the way round, then settles to where the countdown is; the row glows. */
+    private fun animatePin(r: View, pinned: Boolean, progress: Float) {
+        val parts = r.tag as? RowParts ?: return
+        parts.sub.text = subText(parts.base, pinned)
+        parts.sub.alpha = 0.25f
+        parts.sub.animate().alpha(1f).setDuration(320L).start()
+        val ring = parts.ring
+        ring.animate().cancel()
+        if (pinned) {
+            ring.visibility = VISIBLE
+            ring.scaleX = 0.2f; ring.scaleY = 0.2f; ring.alpha = 0f
+            ring.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(460L).setInterpolator(android.view.animation.OvershootInterpolator(2.4f)).start()
+            ring.wind(progress)
+            val glow = GradientDrawable().apply { cornerRadius = 14f * d; setColor(Retro.withAlpha(Retro.RING[1], 0.18f)) }
+            r.background = glow
+            android.animation.ValueAnimator.ofInt(255, 0).apply {
+                duration = 900L
+                startDelay = 150L
+                addUpdateListener { glow.alpha = it.animatedValue as Int }
+                start()
+            }
+        } else {
+            ring.animate().scaleX(0.3f).scaleY(0.3f).alpha(0f).setDuration(220L).withEndAction { ring.visibility = GONE }.start()
+        }
+    }
+
+    /** A countdown's ring: a track, the part that's passed, and (when it's just set) a ripple outward. */
+    private inner class PinRing(ctx: Context) : View(ctx) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+        private val oval = android.graphics.RectF()
+        private var sweep = 0f
+        private var pulse = 0f
+        private var anim: android.animation.ValueAnimator? = null
+
+        fun show(progress: Float) {
+            anim?.cancel()
+            sweep = max(0.08f, progress)
+            pulse = 0f
+            invalidate()
+        }
+
+        fun wind(progress: Float) {
+            anim?.cancel()
+            val end = max(0.08f, progress)
+            anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1100L
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener {
+                    val t = it.animatedValue as Float
+                    if (t < 0.55f) {
+                        val k = t / 0.55f
+                        sweep = 1f - (1f - k) * (1f - k) * (1f - k)
+                    } else {
+                        val k = (t - 0.55f) / 0.45f
+                        val e = 1f - (1f - k) * (1f - k)
+                        sweep = 1f + (end - 1f) * e
+                    }
+                    pulse = (t / 0.7f).coerceAtMost(1f)
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        override fun onDraw(c: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = min(cx, cy) - 4f * d
+            if (pulse in 0.001f..0.999f) {
+                p.strokeWidth = 1.5f * d
+                p.color = Retro.withAlpha(Retro.RING[1], 0.5f * (1f - pulse))
+                c.drawCircle(cx, cy, r * (1f + 0.7f * pulse), p)
+            }
+            p.strokeWidth = 2.2f * d
+            p.color = Retro.withAlpha(Retro.INK, 0.18f)
+            c.drawCircle(cx, cy, r, p)
+            p.color = Retro.RING[1]
+            oval.set(cx - r, cy - r, cx + r, cy + r)
+            c.drawArc(oval, -90f, 360f * sweep, false, p)
+        }
     }
 
     private fun openEvent(ev: Ev) {
