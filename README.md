@@ -8,16 +8,22 @@ A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL
   the ring names the ring locks, so you can sweep across to any slot. Slide back onto the dot to cancel.
 - **Let go on a slot** to open its app. Empty slots ask which app should live there, then remember it.
 - **Let go on a ring** to open its first slot.
-- **Hold on a filled slot** for a moment to swap or clear it.
+- **Hold on a filled slot** for a second (a ring fills around it) to swap or clear it.
+- **Double-tap the dot** to jump back to the last app you were in.
 - **Flick straight up** from the dot to search every app.
 - **Home info** (top left, all optional): tap the clock for alarms, the date for your calendar,
-  the weather for your weather app; a battery pill; what's playing (only while something plays).
+  the weather for your weather app; a battery pill; what's playing (only while something plays);
+  Dexcom glucose (tap: Dexcom, hold: the last 3 hours with your low and high lines).
 - **Swipe down anywhere** for notifications. **Double-tap empty space** to lock.
 - **Folders:** any slot can hold a folder; let go on it and tap an app.
-- **Swipe up anywhere to search** (or flick up from the dot) — recent apps first, plus settings, math, contacts and web. Hold an app in search to select it, tap more, then Hide.
+- **Swipe up anywhere to search** (or flick up from the dot) — recent apps first, fuzzy matching
+  ("yts" finds YT Studio) with your most-used apps on top, plus "timer 10", unit conversions
+  ("5 mi in km", "350 f to c"), math, settings, contacts and web. Hold an app in search to select it, tap more, then Hide.
 - **Hold anywhere else on the home screen** for Settings: ring and slot counts, quick apps, ring size,
   move the dot anywhere, themed or full-color icons, clock font, backdrop (film grain or your photo),
-  hide the status bar, vibration strength, animation speed, hidden apps, updates.
+  hide the status bar, ring colors (retro, from your photo, or picked per ring), night mode,
+  vibration strength, how apps open (including Glass zoom), animation speed, hidden apps, updates,
+  and saving/restoring your whole layout to a file.
 - Updates itself from this repo's Releases every few hours.
 - Haptic ticks as your thumb crosses each ring and slot.
 
@@ -36,5 +42,11 @@ Plain Kotlin and the Android framework (no extra libraries). The arc is one cust
 with spring animations (`ArcView.kt`). Every push to `main` builds a signed APK with GitHub Actions
 and publishes it as a release. The fonts (Fraunces and Outfit, from Google Fonts) are fetched at build time.
 
-`app/app-signing.keystore` is a personal sideload key so updates install over each other.
-It is not used for anything else.
+`app/app-signing.keystore` is a shared sideload key so updates install over each other.
+
+### Private signing key
+
+If the repo has these Actions secrets, builds are signed with that private key instead:
+`KEYSTORE_B64` (the keystore, base64), `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+Switching keys means the next build can't install over the old one: save your layout to a file
+first (Settings → Backup), uninstall, install the new build, then restore from the file.
