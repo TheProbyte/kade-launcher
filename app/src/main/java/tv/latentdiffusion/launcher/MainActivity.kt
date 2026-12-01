@@ -52,6 +52,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private val lookFile by lazy { File(filesDir, HomeBackdrop.LOOK_FILE) }
     private lateinit var undoPill: UndoPill
     private lateinit var iconMenu: IconMenu
+    private lateinit var calendar: CalendarPage
     /** The app whose new icon picture is being picked. */
     private var iconTarget: String? = null
     @Volatile private var backdropBlur: Bitmap? = null
@@ -132,6 +133,10 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         night = NightOverlay(this, store)
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))
+        calendar = CalendarPage(this, store, { sheet.glassSource?.invoke() }) {
+            requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), REQ_CALENDAR)
+        }
+        root.addView(calendar, FrameLayout.LayoutParams(match, match))
         root.addView(setup, FrameLayout.LayoutParams(match, match))
         root.addView(sheet, FrameLayout.LayoutParams(match, match))
         undoPill = UndoPill(this) { store.haptics != 0 }
@@ -152,6 +157,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
             when {
                 iconMenu.isOpen -> iconMenu.hide()
+                calendar.isOpen && !sheet.isOpen && !setup.isShowing -> calendar.close()
                 sheet.isOpen -> sheet.hide()
                 setup.isShowing && store.setupDone -> setup.hide()
                 else -> arc.reset()
@@ -199,6 +205,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         }
         night.update()
         checkWallpaper()
+        updateSubject(false)
         DailyVerse.refresh(store) { arc.invalidate() }
         applyStatusBar()
         glanceImpl.startMedia()
@@ -238,6 +245,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         }
         if (late && arc.isOpening) return
         // Home pressed (or swiped) while already home: close whatever is open.
+        if (calendar.isOpen) calendar.close()
+        if (iconMenu.isOpen) iconMenu.hide()
         if (sheet.isOpen) sheet.hide()
         if (setup.isShowing && store.setupDone) setup.hide()
         arc.reset()
@@ -289,6 +298,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 if (granted) glanceImpl.refreshWeather(true)
                 setup.setStatus(if (granted) "Weather is on." else "Weather needs location to know where you are.")
             }
+            REQ_CALENDAR -> calendar.reload()
             PickerSheet.REQ_CONTACTS -> {
                 if (!granted) store.contactsDeclined = true
                 sheet.refresh()
@@ -499,7 +509,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                     matchWallpaperOnce()
                     checkWallpaper()
                     if (::setup.isInitialized && setup.isShowing) { setup.refreshAll(); setup.backdropChanged() }
-                    if (::arc.isInitialized) arc.backdropGeometryChanged()
+                    if (::arc.isInitialized) { arc.backdropGeometryChanged(); updateSubject(false) }
                 }
             }
         }.start()
@@ -520,6 +530,34 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val (w, h) = HomeBackdrop.screenSize(this)
         if (w <= 0 || h <= 0) return null
         return p.height.toFloat() / p.width > h.toFloat() / w
+    }
+
+    // ---------------------------------------------------------------- calendar page, clock behind the subject
+
+    override fun calendarDrag(dx: Float, start: Boolean) {
+        if (start) calendar.beginDrag()
+        calendar.dragTo(dx)
+    }
+
+    override fun calendarRelease(vx: Float) = calendar.release(vx)
+
+    override fun clockBehindChanged() = updateSubject(true)
+
+    /** Finds (once per photo) the subject the clock tucks behind, then redraws. */
+    private fun updateSubject(fromSettings: Boolean) {
+        val photo = backdrop
+        if (!store.clockBehind || store.backdrop != 2 || photo == null || !backdropFile.exists()) {
+            arc.invalidate()
+            return
+        }
+        SubjectMask.ensure(this, store, backdropFile, photo, fromSettings) { r ->
+            arc.invalidate()
+            if (fromSettings && setup.isShowing) setup.setStatus(when (r) {
+                SubjectMask.FOUND -> "Found the subject. The clock tucks behind it wherever they meet."
+                SubjectMask.NONE -> "No clear subject in this photo, so the clock stays in front."
+                else -> "Couldn't look for the subject yet (Android may still be getting it ready). It'll try again in a minute."
+            })
+        }
     }
 
     // ---------------------------------------------------------------- icon menu
@@ -1306,5 +1344,6 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         private const val REQ_EXPORT = 44
         private const val REQ_IMPORT = 45
         private const val REQ_ICON = 46
+        private const val REQ_CALENDAR = 47
     }
 }

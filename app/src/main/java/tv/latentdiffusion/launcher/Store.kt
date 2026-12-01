@@ -271,7 +271,7 @@ class Store(ctx: Context) {
     fun exportJson(): org.json.JSONObject {
         val out = org.json.JSONObject()
         for ((k, v) in prefs.all) {
-            if (k.startsWith("dexcom_") || k in setOf("weather_cache", "weather_time", "weather_json", "verse_text", "verse_day", "look_sig")) continue
+            if (k.startsWith("dexcom_") || k in setOf("weather_cache", "weather_time", "weather_json", "verse_text", "verse_day", "look_sig", "subject_sig")) continue
             val o = org.json.JSONObject()
             when (v) {
                 is Boolean -> o.put("t", "b").put("v", v)
@@ -362,6 +362,18 @@ class Store(ctx: Context) {
     var textShade: Int
         get() = int("text_shade", 0)
         set(v) = setInt("text_shade", v)
+    /** Tuck the clock behind the photo's subject (when it reaches up there). */
+    var clockBehind: Boolean
+        get() = bool("clock_behind", true)
+        set(v) = setBool("clock_behind", v)
+    /** Which saved photo the subject outline was worked out for. */
+    var subjectSig: String
+        get() = prefs.getString("subject_sig", "") ?: ""
+        set(v) = prefs.edit().putString("subject_sig", v).apply()
+    /** Raindrops, fog and a sunset glow on the photo, following the weather. */
+    var weatherGlass: Boolean
+        get() = bool("weather_glass", true)
+        set(v) = setBool("weather_glass", v)
     /** Blur the photo while you hold the dot: 0 off, 1 soft, 2 strong. */
     var holdBlur: Int
         get() = int("hold_blur", 1)

@@ -52,6 +52,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun pickForSlot(ring: Int, slot: Int, editing: Boolean)
         fun pickForQuick(index: Int, editing: Boolean)
         fun openSearch()
+        /** Swipe right from the home screen: the calendar page follows your finger ([start] on the first move). */
+        fun calendarDrag(dx: Float, start: Boolean)
+        fun calendarRelease(vx: Float)
         fun openSettings()
         fun backdropBitmap(): Bitmap?
         fun backdropBlurred(): Bitmap?
@@ -129,6 +132,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var sBackdrop = 0
     private var sHoldBlur = 1
     private var sTextShade = 0
+    private var sClockBehind = true
+    private var sWeatherGlass = true
     private var sOpenAnim = 0
     private var sQuickSets = 1
     private var sLock = false
@@ -166,6 +171,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sBackdrop = p.backdrop
         sHoldBlur = p.holdBlur
         sTextShade = p.textShade
+        sClockBehind = p.clockBehind
+        sWeatherGlass = p.weatherGlass
         sOpenAnim = p.openAnim
         sQuickSets = p.quickSets
         sLock = p.lockLayout
@@ -454,6 +461,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
     }
     private var bgDownX = 0f
+    private var calDragging = false
+    private var calStartX = 0f
+    private var calLastX = 0f
+    private var calLastT = 0L
+    private var calVx = 0f
     private var bgDownY = 0f
     private var bgPressing = false
     private val bgRunnable = Runnable {
@@ -713,6 +725,25 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     val dx = e.x - bgDownX
                     val dy = e.y - bgDownY
                     if (hypot(dx, dy) > 12f * d) { cancelBg(); bgTapCandidate = false }
+                    if (calDragging) {
+                        val t = SystemClock.uptimeMillis()
+                        if (t > calLastT) calVx = (e.x - calLastX) / ((t - calLastT) / 1000f) * 0.6f + calVx * 0.4f
+                        calLastX = e.x
+                        calLastT = t
+                        host.calendarDrag(max(0f, e.x - calStartX), false)
+                        return true
+                    }
+                    if (!bgSwiped && dx > 22f * d && dx > abs(dy) * 1.4f) {
+                        // Swipe right: the month calendar slides in with your finger.
+                        bgSwiped = true
+                        calDragging = true
+                        calStartX = e.x
+                        calLastX = e.x
+                        calLastT = SystemClock.uptimeMillis()
+                        calVx = 0f
+                        host.calendarDrag(0f, true)
+                        return true
+                    }
                     if (!bgSwiped && abs(dy) > 64f * d && abs(dx) < abs(dy) * 0.8f) {
                         if (dy > 0 && sSwipeDown) {
                             bgSwiped = true
@@ -747,6 +778,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             }
             MotionEvent.ACTION_UP -> {
                 qSwipe = false
+                if (calDragging) {
+                    calDragging = false
+                    bgTracking = false
+                    cancelBg()
+                    host.calendarRelease(calVx)
+                    return true
+                }
                 if (qDragging) {
                     qDragging = false
                     val delta = quickRot.value - qStartRot
@@ -777,6 +815,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 bgTracking = false
+                if (calDragging) { calDragging = false; host.calendarRelease(-1f) }
                 if (qDragging) { qDragging = false; quickRot.to(quickRotTarget.toFloat()) }
                 cancelBg()
                 cancelQuick()
@@ -1502,6 +1541,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             canvas.drawColor(Retro.BG)
             drawBackdrop(canvas)
         }
+        if (drawWeatherGlass(canvas, now)) moving = true
         if (placing) {
             drawPlacing(canvas)
         } else {
@@ -1537,6 +1577,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             postInvalidateOnAnimation()
         } else {
             lastFrame = 0L
+            // Still drops: wake up just in time for the next one to run (nothing redraws meanwhile).
+            removeCallbacks(rainWake)
+            if (weatherGlass.raining && sWeatherGlass && sBackdrop == 2) postDelayed(rainWake, weatherGlass.msUntilNext(now))
             // An urgent low pulses gently; a calmer redraw rate is plenty for that.
             if (urgentShown) postInvalidateDelayed(40L)
         }
@@ -1765,6 +1808,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         // Clock (tap: clock app)
         val clockBase = topY + 74f * d
         drawClock(c, padX - 4f * d, clockBase, a)
+        drawSubjectOverClock(c, a, arr, shade)
         clockRect.set(padX - 8f * d, clockBase - 80f * d, padX + clockPaint.measureText(timeStr) + 8f * d, clockBase + 12f * d)
 
         // Date (tap: calendar) · weather (tap: weather app)
@@ -1931,6 +1975,137 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         textBottom = y - 26f * d
         if (shade > 0.01f) clearTextShadows()
         c.restore()
+    }
+
+    // ---------------------------------------------------------------- weather on the glass
+
+    private val weatherGlass = WeatherGlass(d)
+    private val rainWake = Runnable { invalidate() }
+    private val rainM = android.graphics.Matrix()
+    private var glowAt = 0L
+    private var glowAmt = 0f
+
+    /** Raindrops / fog / sunset glow over the photo. True while drops are moving. */
+    private fun drawWeatherGlass(c: Canvas, now: Long): Boolean {
+        if (!sWeatherGlass || sBackdrop != 2 || placing || width == 0 || scrW == 0) {
+            weatherGlass.setup(WeatherGlass.Kind.NONE, width, height, now)
+            return false
+        }
+        val g = host.glance
+        val code = if (g.weatherAge < 3L * 60 * 60 * 1000) g.nowCode else -1
+        val kind = WeatherGlass.kindFor(code)
+        weatherGlass.setup(kind, width, height, now)
+        var moving = false
+        if (weatherGlass.raining) {
+            val photo = host.backdropBitmap() ?: return false
+            moving = weatherGlass.step(now)
+            photoToView(photo, rainM)
+            weatherGlass.draw(c, photo, rainM, HomeBackdrop.look.dim, now)
+        }
+        val clear = code in 0..2
+        weatherGlass.drawAtmosphere(c, kind == WeatherGlass.Kind.FOG, if (clear) sunsetGlow() else 0f)
+        return moving
+    }
+
+    /** Maps the photo onto this view exactly as the wallpaper shows it (and follows our own zoom). */
+    private fun photoToView(photo: Bitmap, out: android.graphics.Matrix) {
+        val vw = scrW.toFloat()
+        val vh = scrH.toFloat()
+        HomeBackdrop.fit(photo.width, photo.height, vw, vh, fitTmp)
+        out.setTranslate(-fitTmp[1], -fitTmp[2])
+        out.postScale(fitTmp[0], fitTmp[0])
+        val ws = HomeBackdrop.wallpaperScale()
+        out.postScale(ws, ws, vw / 2f, vh / 2f)
+        out.postTranslate(-offX, -offY)
+        if (bgZoom != 1f) out.postScale(bgZoom, bgZoom, bgPx, bgPy)
+    }
+
+    /** 0..1: a warm glow peaking just before sunset (worked out once a minute). */
+    private fun sunsetGlow(): Float {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - glowAt < 60_000L) return glowAmt
+        glowAt = nowMs
+        val p = host.prefs
+        val cal = java.util.Calendar.getInstance()
+        val set = Night.sunTimes(p.lastLat, p.lastLon, cal).second
+        val m = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60f + cal.get(java.util.Calendar.MINUTE)
+        glowAmt = (1f - abs(m - (set - 12f)) / 42f).coerceIn(0f, 1f)
+        return glowAmt
+    }
+
+    // ---------------------------------------------------------------- clock behind the subject
+
+    private var subjLayer: Bitmap? = null
+    private var subjKey = ""
+    private var subjTop = 0f
+    private val subjPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val dstIn = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+    private val srcAtop = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
+
+    /**
+     * The photo's subject, cut out and drawn over the clock so the clock sits behind it. It's an
+     * exact copy of the wallpaper there (same crop, dim, vignette and grain), so it's invisible
+     * except where it covers the digits. It steps aside while we zoom the photo ourselves.
+     */
+    private fun drawSubjectOverClock(c: Canvas, a: Float, arr: Float, shade: Float) {
+        val layer = subjectLayer() ?: return
+        val za = (1f - abs(bgZoom - 1f) / 0.004f).coerceIn(0f, 1f)
+        if (za < 0.01f) return
+        // The text block slides a little as it arrives; the subject belongs to the photo and doesn't.
+        val shift = -14f * d * (1f - a) + 8f * d * (1f - arr)
+        val y0 = subjTop - shift
+        subjPaint.alpha = (255 * za).toInt()
+        if (shade > 0.01f) {
+            // The shade behind the text covers the subject the same as everything around it.
+            val sc = c.saveLayer(0f, y0, width.toFloat(), y0 + layer.height, null)
+            c.drawBitmap(layer, 0f, y0, subjPaint)
+            shadePaint.xfermode = srcAtop
+            drawTextShade(c, shade)
+            shadePaint.xfermode = null
+            c.restoreToCount(sc)
+        } else {
+            c.drawBitmap(layer, 0f, y0, subjPaint)
+        }
+    }
+
+    private fun subjectLayer(): Bitmap? {
+        if (!sClockBehind || sBackdrop != 2 || scrW == 0 || width == 0) return null
+        val photo = host.backdropBitmap() ?: return null
+        val mask = SubjectMask.forPhoto(photo) ?: return null
+        val lk = HomeBackdrop.look
+        val ws = HomeBackdrop.wallpaperScale()
+        val key = "${System.identityHashCode(photo)}|${System.identityHashCode(mask)}|$scrW|$scrH|$offX|$offY|$width|$ws|" +
+            "${lk.dim}|${lk.grain}|${lk.vignette}|${lk.focus}"
+        if (key == subjKey) return subjLayer
+        subjKey = key
+        subjTop = topY - 26f * d
+        subjLayer = try { buildSubject(photo, mask, subjTop, topY + 98f * d, ws) } catch (e: Throwable) { null }
+        return subjLayer
+    }
+
+    /** The wallpaper over the clock's band, as on screen, keeping only the subject. Null if it doesn't reach up there. */
+    private fun buildSubject(photo: Bitmap, mask: Bitmap, top: Float, bottom: Float, ws: Float): Bitmap? {
+        val lh = (bottom - top).toInt()
+        if (lh <= 0) return null
+        val out = Bitmap.createBitmap(width, lh, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        // Screen → this band, then the same enlargement Android gives the wallpaper.
+        c.translate(-offX, -(top + offY))
+        c.scale(ws, ws, scrW / 2f, scrH / 2f)
+        HomeBackdrop.drawOn(c, photo, 2, scrW, scrH)
+        val src = Rect()
+        HomeBackdrop.crop(photo, scrW, scrH, src)
+        val f = mask.width / photo.width.toFloat()
+        val msrc = Rect((src.left * f).toInt(), (src.top * f).toInt(), (src.right * f).toInt(), (src.bottom * f).toInt())
+        c.drawBitmap(mask, msrc, android.graphics.RectF(0f, 0f, scrW.toFloat(), scrH.toFloat()),
+            Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = dstIn })
+        // Skip it entirely if the subject doesn't reach the clock.
+        val step = max(1, (6f * d).toInt())
+        for (y in 0 until lh step step) for (x in 0 until width step step) {
+            if ((out.getPixel(x, y) ushr 24) > 40) return out
+        }
+        out.recycle()
+        return null
     }
 
     // ---------------------------------------------------------------- shade behind the text

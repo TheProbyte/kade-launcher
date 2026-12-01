@@ -53,3 +53,8 @@ android {
         checkReleaseBuilds = false
     }
 }
+
+dependencies {
+    // On-phone subject finder (Google Play services) for tucking the clock behind the photo's subject.
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+}

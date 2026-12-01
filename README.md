@@ -25,6 +25,11 @@ A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL
   hide the status bar, ring colors (retro, from your photo, or picked per ring), night mode,
   vibration strength, how apps open (including Glass zoom), animation speed, hidden apps, updates,
   and saving/restoring your whole layout to a file.
+- **Swipe right** from home for this month's calendar on frosted glass: dots on days with plans, tap a day for
+  what's on, hold one to add something, swipe up/down for other months, swipe left to go back.
+- **Clock behind the subject:** the photo's subject (found on the phone, once per photo) sits in front of the clock
+  wherever they meet. **Weather on the glass:** raindrops that bend the photo when it rains, haze in fog, a warm
+  glow at a clear sunset. Both in Settings → Wallpaper.
 - **Undo:** removing, swapping, hiding or auto-filling apps shows an UNDO pill for a few seconds.
 - Updates itself from this repo's Releases every few hours.
 - Haptic ticks as your thumb crosses each ring and slot.

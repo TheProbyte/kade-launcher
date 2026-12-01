@@ -54,6 +54,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun importBackup(report: (String) -> Unit)
         /** A wallpaper look setting changed; [regrade] when the photo itself needs reworking (color, blur). */
         fun lookChanged(regrade: Boolean)
+        fun clockBehindChanged()
         fun photoIsTall(): Boolean?
     }
 
@@ -330,6 +331,13 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }) {
             store.bdFocus = (store.bdFocus + 1) % 3
             actions.lookChanged(false)
+        })
+        lookRows.add(choice("Clock behind the subject", { if (store.clockBehind) "On" else "Off" }) {
+            store.clockBehind = !store.clockBehind
+            actions.clockBehindChanged()
+        })
+        lookRows.add(choice("Weather on the glass", { if (store.weatherGlass) "On" else "Off" }) {
+            store.weatherGlass = !store.weatherGlass
         })
         lookRows.add(choice("Shade behind text", { arrayOf("Auto", "Soft", "Strong", "Off")[store.textShade.coerceIn(0, 3)] }) {
             store.textShade = (store.textShade + 1) % 4

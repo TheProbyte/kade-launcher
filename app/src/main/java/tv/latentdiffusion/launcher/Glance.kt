@@ -66,6 +66,9 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
         private set
     var nowWord: String = ""
         private set
+    /** The current weather code (Open-Meteo / WMO), -1 if unknown. */
+    var nowCode: Int = -1
+        private set
     /** When the weather was last fetched (ms). */
     val weatherAge get() = System.currentTimeMillis() - store.weatherTime
     private var fetching = false
@@ -192,7 +195,8 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
         if (body == null) return
         try {
             val j = JSONObject(body)
-            nowWord = word(j.optJSONObject("current")?.optInt("weather_code", -1) ?: -1)
+            nowCode = j.optJSONObject("current")?.optInt("weather_code", -1) ?: -1
+            nowWord = word(nowCode)
             val h = j.getJSONObject("hourly")
             val times = h.getJSONArray("time")
             val temps = h.getJSONArray("temperature_2m")
