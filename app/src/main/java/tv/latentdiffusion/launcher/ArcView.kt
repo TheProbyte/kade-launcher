@@ -1167,7 +1167,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** Called when the launcher comes back to the front: never replay the open animation. */
     fun onReturned() {
-        if (revealLaunched) clearReveal()
+        if (revealing || revealLaunched) clearReveal()
     }
 
     /** Back home (or the screen just turned on): the dot settles and the quick apps pop out one by one. */
@@ -1420,7 +1420,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         // At rest the real wallpaper (an exact copy of the background) shows through, so Android's
         // own wallpaper zoom when you swipe home plays out smoothly. We only paint our own copy
         // while we're zooming it ourselves, or if the wallpaper doesn't match yet.
-        if (!host.wallpaperIsBackdrop || bgZoom != 1f) {
+        if (!host.wallpaperIsBackdrop || abs(bgZoom - 1f) > 0.0005f) {
             canvas.drawColor(Retro.BG)
             drawBackdrop(canvas)
         }
@@ -2949,7 +2949,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val size = (56f * d).toInt()
             val bounds = Rect((revealX - size / 2).toInt(), (revealY - size / 2).toInt(), (revealX + size / 2).toInt(), (revealY + size / 2).toInt())
             post { host.openApp(app, bounds) }
-            postDelayed({ if (revealing) { revealing = false; revealFade.to(0f); invalidate() } }, 1500L)
+            postDelayed({ if (revealing) { revealing = false; revealFade.to(0f); invalidate() } }, 600L)
         }
         return revealing || alpha > 0.01f
     }

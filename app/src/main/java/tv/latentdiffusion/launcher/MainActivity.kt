@@ -99,6 +99,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         repo.prewarm(store.placedKeys())
         applyRingColors()
         loadBackdrop()
+        // Know right away whether the wallpaper already matches, so a fresh start never paints its
+        // own copy of the photo first and then swaps to the wallpaper.
+        checkWallpaper()
         glanceImpl = Glance(this, store) { if (::arc.isInitialized) arc.invalidate() }
         glucoseImpl = Glucose(store) { onGlucose() }
 
@@ -136,6 +139,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun onStart() {
         super.onStart()
+        if (arc.isOpening && arc.openHandedOver) arc.clearReveal()
         registerReceiver(timeReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_TIME_CHANGED)
@@ -234,6 +238,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun onPause() {
         super.onPause()
         isResumedNow = false
+        // An app was just handed over: once it's covering us, put the home screen back to its resting
+        // look (no zoomed photo, no pane). Otherwise a quick swipe home could show that last opening
+        // frame behind the shrinking app and then snap to the real home screen.
+        if (arc.isOpening && arc.openHandedOver) {
+            mainHandler.postDelayed({ if (!isResumedNow && arc.isOpening) arc.clearReveal() }, 300L)
+        }
     }
     private var pendingOpen: Runnable? = null
     private var lastLaunched: AppEntry? = null
