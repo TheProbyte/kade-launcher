@@ -367,14 +367,17 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openApp(app: AppEntry, bounds: Rect) {
         store.pushRecent(app.key)
         store.bumpLaunch(app.key)
-        // Android ignores custom fades when an app opens in its own task and slides it in from the
-        // side instead. A "scale up" from the whole screen is honored, and it's a plain crossfade:
-        // the app fades in over whatever we drew (color, glass pane) while the home screen holds still.
+        // Opening an app starts a new task, and Android swaps any animation we ask for with its own
+        // sideways slide unless the launch says "this animation is for the task too". That flag only
+        // exists inside the options bundle, so it's added by hand. Result: the app fades in over the
+        // color or glass pane while the home screen holds still underneath.
         val opts = if (store.openAnim == 3 && !bounds.isEmpty) {
-            ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height())
+            ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height()).toBundle()
         } else {
-            ActivityOptions.makeScaleUpAnimation(arc, 0, 0, arc.width, arc.height)
-        }.toBundle()
+            ActivityOptions.makeCustomAnimation(this, R.anim.kade_open_enter, R.anim.kade_open_hold).toBundle().apply {
+                putBoolean("android:activity.overrideTaskTransition", true)
+            }
+        }
         repo.launch(app, bounds, opts)
     }
 
