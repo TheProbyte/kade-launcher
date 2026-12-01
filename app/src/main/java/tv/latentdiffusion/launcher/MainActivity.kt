@@ -917,6 +917,19 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun liveWallpaperOn(): Boolean = liveWallpaperActive()
 
+    override fun webAppCount(): Int = WebApps.list(store).size
+
+    override fun manageWebApps() {
+        sheet.show(
+            mode = PickerSheet.Mode.PICK,
+            kickerText = "WEB APPS",
+            color = Retro.RING[0],
+            titleText = if (webAppCount() == 0) "No web apps yet" else "Tap one to delete",
+            onChoose = { app -> deleteWebApp(app) },
+            only = { it.isWeb },
+        )
+    }
+
     override fun setupLiveWallpaper(report: (String) -> Unit) {
         if (liveWallpaperActive()) {
             report("The smooth home wallpaper is on.")

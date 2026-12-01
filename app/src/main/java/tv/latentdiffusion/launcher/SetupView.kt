@@ -44,6 +44,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun weatherReady(): Boolean
         fun ringColorsChanged()
         fun liveWallpaperOn(): Boolean
+        fun webAppCount(): Int
+        fun manageWebApps()
         fun setupLiveWallpaper(report: (String) -> Unit)
         /** The color a ring gets when you haven't picked one (retro, or from the photo). */
         fun autoRingColor(ring: Int): Int
@@ -340,6 +342,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
         section("APPS & UPDATES")
         link({ "Hidden apps (${store.hidden.size})" }) { saveNames(); hide(); actions.openHidden() }
+        link({ "Web apps (${actions.webAppCount()}) · tap one to delete" }) { saveNames(); hide(); actions.manageWebApps() }
         link({ "Check for updates" }) { actions.checkUpdates { status.text = it } }
         link({ "Match home wallpaper to the launcher" }) { actions.matchWallpaper { status.text = it } }
 

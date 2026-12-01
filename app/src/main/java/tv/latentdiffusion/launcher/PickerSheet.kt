@@ -279,8 +279,10 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         onMakeFolder: (() -> Unit)? = null,
         currentKey: String? = null,
         onIconChanged: (() -> Unit)? = null,
+        only: ((AppEntry) -> Boolean)? = null,
     ) {
         this.mode = mode
+        this.only = only
         applyLook()
         this.currentKey = currentKey
         this.onIconChanged = onIconChanged
@@ -707,12 +709,17 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         cb?.invoke(app)
     }
 
+    /** Show only some apps (e.g. just web apps, to delete one). */
+    private var only: ((AppEntry) -> Boolean)? = null
+
     private fun refilter(q: String) {
         val needle = q.trim().lowercase()
         val hidden = store.hidden
-        val base = when (mode) {
-            Mode.HIDDEN -> repo.apps.filter { it.key in hidden }
-            Mode.FOLDER -> repo.apps.filter { it.key !in hidden || it.key in selected }
+        val keep = only
+        val base = when {
+            keep != null -> repo.apps.filter(keep)
+            mode == Mode.HIDDEN -> repo.apps.filter { it.key in hidden }
+            mode == Mode.FOLDER -> repo.apps.filter { it.key !in hidden || it.key in selected }
             else -> repo.apps.filter { it.key !in hidden }
         }
         filtered = if (needle.isEmpty()) base else {
