@@ -126,6 +126,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var sRingStyle = 0
     private var sBackdrop = 0
     private var sHoldBlur = 1
+    private var sTextShade = 0
     private var sOpenAnim = 0
     private var sQuickSets = 1
     private var sLock = false
@@ -162,6 +163,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sRingStyle = p.ringStyle
         sBackdrop = p.backdrop
         sHoldBlur = p.holdBlur
+        sTextShade = p.textShade
         sOpenAnim = p.openAnim
         sQuickSets = p.quickSets
         sLock = p.lockLayout
@@ -1751,6 +1753,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         c.save()
         c.translate(0f, -14f * d * (1f - a) + 8f * d * (1f - arr))
         val g = host.glance
+        // On a bright photo: a soft pool of shade behind the text, and a gentle halo on the letters.
+        val shade = textShade() * a
+        if (shade > 0.01f) {
+            drawTextShade(c, shade)
+            setTextShadows(shade)
+        }
 
         // Clock (tap: clock app)
         val clockBase = topY + 74f * d
@@ -1918,7 +1926,115 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.drawText("SWIPE UP ANYWHERE TO SEARCH", padX, y + 40f * d, hintPaint)
             c.drawText("HOLD ANYWHERE ELSE FOR SETTINGS", padX, y + 60f * d, hintPaint)
         }
+        textBottom = y - 26f * d
+        if (shade > 0.01f) clearTextShadows()
         c.restore()
+    }
+
+    // ---------------------------------------------------------------- shade behind the text
+
+    /** Bottom of the clock/info/verse block (from the last frame), for sizing the shade. */
+    private var textBottom = 0f
+    private var shadeKey = ""
+    private var shadeAuto = 0f
+    private val shadeSrc = Rect()
+    private val shadeM = android.graphics.Matrix()
+    private val shadePaint = Paint().apply {
+        shader = android.graphics.RadialGradient(
+            0f, 0f, 1f,
+            intArrayOf(Retro.BG, Retro.withAlpha(Retro.BG, 0.92f), Retro.withAlpha(Retro.BG, 0.5f), Retro.withAlpha(Retro.BG, 0f)),
+            floatArrayOf(0f, 0.5f, 0.78f, 1f), Shader.TileMode.CLAMP,
+        )
+    }
+
+    /** How strong the shade is (0–0.5): fixed for Soft/Strong; for Auto, just enough for the photo under the text. */
+    private fun textShade(): Float {
+        if (sBackdrop != 2) return 0f
+        return when (sTextShade) {
+            1 -> 0.30f
+            2 -> 0.48f
+            3 -> 0f
+            else -> autoShade()
+        }
+    }
+
+    private fun autoShade(): Float {
+        val bmp = host.backdropBitmap() ?: return 0f
+        if (scrW == 0 || width == 0) return 0f
+        val lk = HomeBackdrop.look
+        val bottom = if (textBottom > 0f) textBottom else topY + 240f * d
+        val key = "${System.identityHashCode(bmp)}|${lk.dim}|${lk.focus}|$scrW|$scrH|$offX|$offY|$width|${(bottom / (24f * d)).toInt()}"
+        if (key == shadeKey) return shadeAuto
+        shadeKey = key
+        shadeAuto = try { measureShade(bmp, bottom, lk) } catch (e: Exception) { 0f }
+        return shadeAuto
+    }
+
+    /**
+     * Looks at the photo right under the text (its brighter parts, after the dim) and works out how
+     * much shade brings it down to an easy-to-read level. Dark photos get none.
+     */
+    private fun measureShade(bmp: Bitmap, bottom: Float, lk: HomeBackdrop.Look): Float {
+        HomeBackdrop.crop(bmp, scrW, scrH, shadeSrc)
+        val ws = HomeBackdrop.wallpaperScale()
+        fun px(vx: Float): Int {
+            val sx = scrW / 2f + (vx + offX - scrW / 2f) / ws
+            return (shadeSrc.left + sx / scrW * shadeSrc.width()).toInt().coerceIn(0, bmp.width - 1)
+        }
+        fun py(vy: Float): Int {
+            val sy = scrH / 2f + (vy + offY - scrH / 2f) / ws
+            return (shadeSrc.top + sy / scrH * shadeSrc.height()).toInt().coerceIn(0, bmp.height - 1)
+        }
+        val l = px(padX)
+        val r = px(padX + (width - 2 * padX) * 0.84f)
+        val t = py(topY - 10f * d)
+        val b = py(bottom)
+        if (r - l < 4 || b - t < 4) return 0f
+        val region = Bitmap.createBitmap(bmp, l, t, r - l, b - t)
+        val small = Bitmap.createScaledBitmap(region, 32, 24, true)
+        val pix = IntArray(32 * 24)
+        small.getPixels(pix, 0, 32, 0, 0, 32, 24)
+        val lum = FloatArray(pix.size) { i ->
+            val p = pix[i]
+            (0.2126f * ((p shr 16) and 255) + 0.7152f * ((p shr 8) and 255) + 0.0722f * (p and 255)) / 255f
+        }
+        lum.sort()
+        val bright = lum[(lum.size * 0.7f).toInt()]
+        val behind = bright * (1f - lk.dim) + 0.05f * lk.dim
+        val need = 1f - 0.2f / max(behind, 0.01f)
+        return if (need < 0.06f) 0f else need.coerceAtMost(0.5f)
+    }
+
+    /** A soft oval of shade behind the text block, fading out well before any edge. */
+    private fun drawTextShade(c: Canvas, s: Float) {
+        val left = padX
+        val right = padX + (width - 2 * padX) * 0.84f
+        val top = topY - 6f * d
+        val bottom = max(if (textBottom > 0f) textBottom else topY + 240f * d, top + 120f * d)
+        val cx = (left + right) / 2f
+        val cy = (top + bottom) / 2f
+        val rx = (right - left) / 2f * 1.35f
+        val ry = (bottom - top) / 2f * 1.45f
+        shadeM.setScale(rx, ry)
+        shadeM.postTranslate(cx, cy)
+        shadePaint.shader.setLocalMatrix(shadeM)
+        shadePaint.alpha = (255 * s).toInt().coerceIn(0, 255)
+        c.drawRect(cx - rx, cy - ry, cx + rx, cy + ry, shadePaint)
+    }
+
+    private fun setTextShadows(s: Float) {
+        val col = Retro.withAlpha(Retro.BG, min(0.8f, s * 1.5f))
+        clockPaint.setShadowLayer(14f * d, 0f, 1f * d, col)
+        datePaint.setShadowLayer(7f * d, 0f, 1f * d, col)
+        hintPaint.setShadowLayer(6f * d, 0f, 1f * d, col)
+        versePaint.setShadowLayer(7f * d, 0f, 1f * d, col)
+    }
+
+    private fun clearTextShadows() {
+        clockPaint.clearShadowLayer()
+        datePaint.clearShadowLayer()
+        hintPaint.clearShadowLayer()
+        versePaint.clearShadowLayer()
     }
 
     private var gTextKey = ""

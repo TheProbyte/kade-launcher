@@ -358,6 +358,10 @@ class Store(ctx: Context) {
     var bdFocus: Int
         get() = int("bd_focus", 0)
         set(v) = setInt("bd_focus", v)
+    /** A soft shade behind the clock, info and verse on a photo: 0 auto (only when it's bright), 1 soft, 2 strong, 3 off. */
+    var textShade: Int
+        get() = int("text_shade", 0)
+        set(v) = setInt("text_shade", v)
     /** Blur the photo while you hold the dot: 0 off, 1 soft, 2 strong. */
     var holdBlur: Int
         get() = int("hold_blur", 1)

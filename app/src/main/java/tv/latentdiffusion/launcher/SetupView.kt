@@ -331,6 +331,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             store.bdFocus = (store.bdFocus + 1) % 3
             actions.lookChanged(false)
         })
+        lookRows.add(choice("Shade behind text", { arrayOf("Auto", "Soft", "Strong", "Off")[store.textShade.coerceIn(0, 3)] }) {
+            store.textShade = (store.textShade + 1) % 4
+        })
         lookRows.add(choice("Blur while holding the dot", { arrayOf("Off", "Soft", "Strong")[store.holdBlur.coerceIn(0, 2)] }) {
             store.holdBlur = (store.holdBlur + 1) % 3
         })
