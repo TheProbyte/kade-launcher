@@ -156,11 +156,18 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun onResume() {
         super.onResume()
         arc.onReturned()
+        isResumedNow = true
         if (wasStopped) {
             wasStopped = false
             returnedAt = android.os.SystemClock.uptimeMillis()
-            homeIntentSinceReturn = false
-            if (!sheet.isOpen && !setup.isShowing) arc.arrive()
+            // If home came back *with* its intent (delivered just before this), there's no late one to wait for.
+            homeIntentSinceReturn = homeIntentWhileAway
+            homeIntentWhileAway = false
+            if (!sheet.isOpen && !setup.isShowing) {
+                // An app you tapped got cut off on the way (Android flashed the previous app, then home):
+                // open it now instead of leaving you on the home screen.
+                if (!arc.resumeCutOpen()) arc.arrive()
+            }
         }
         night.update()
         checkWallpaper()
@@ -182,6 +189,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val now = android.os.SystemClock.uptimeMillis()
+        if (!isResumedNow) homeIntentWhileAway = true
         // After you swipe home, Android sends its own "go home" a moment later, once its animation
         // finishes. That one isn't you pressing home, so it mustn't cancel or bury an app you just opened.
         val late = !homeIntentSinceReturn && now - returnedAt < SETTLE_MS
@@ -209,6 +217,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     private var returnedAt = 0L
     private var homeIntentSinceReturn = true
+    private var homeIntentWhileAway = false
+    private var isResumedNow = false
+
+    override fun onPause() {
+        super.onPause()
+        isResumedNow = false
+    }
     private var pendingOpen: Runnable? = null
     private var lastLaunched: AppEntry? = null
     private var lastLaunchedAt = 0L

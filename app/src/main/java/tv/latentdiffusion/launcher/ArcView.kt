@@ -1182,8 +1182,35 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         invalidate()
     }
 
+    // An opening that got cut off before the app was handed to Android (Android briefly brought
+    // back the previous app, then home). Remembered so it can be finished when home comes back.
+    private var cutApp: AppEntry? = null
+    private var cutColor = 0
+    private var cutX = 0f
+    private var cutY = 0f
+    private var cutAt = 0L
+
+    /** Home is back after an opening was cut off: finish opening that app. Returns true if it did. */
+    fun resumeCutOpen(): Boolean {
+        val app = cutApp ?: return false
+        cutApp = null
+        val now = SystemClock.uptimeMillis()
+        if (now - cutAt > 3000L || dragging || menuOpen || placing) return false
+        startReveal(app, cutColor, PointF(cutX, cutY), now)
+        return true
+    }
+
     /** Drops the color flood instantly (the app it opened now covers us). */
     fun clearReveal() {
+        if (revealing && !revealLaunched) {
+            revealApp?.let {
+                cutApp = it
+                cutColor = revealColor
+                cutX = revealX
+                cutY = revealY
+                cutAt = SystemClock.uptimeMillis()
+            }
+        }
         revealing = false
         revealApp = null
         revealFade.snap(0f)
