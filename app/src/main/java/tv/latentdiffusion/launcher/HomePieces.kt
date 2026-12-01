@@ -378,21 +378,21 @@ class HomePieces(private val view: View, private val env: Env) {
         return env.shadeFor(p.uid, lv.content) * a
     }
 
-    /** How much room a pill leaves around what's inside it. */
-    fun padH(p: Piece) = 14f * d * p.scale.coerceIn(0.7f, 1.6f)
-    fun padV(p: Piece) = 9f * d * p.scale.coerceIn(0.7f, 1.6f)
+    /** How much room a pill leaves around what's inside it (yours, or the usual amount for its size). */
+    fun padH(p: Piece) = padHAt(p, p.scale)
+    fun padV(p: Piece) = padVAt(p, p.scale)
+    fun padHAt(p: Piece, s: Float) = if (p.padX >= 0f) p.padX * d else 14f * d * s.coerceIn(0.7f, 1.6f)
+    fun padVAt(p: Piece, s: Float) = if (p.padY >= 0f) p.padY * d else 9f * d * s.coerceIn(0.7f, 1.6f)
 
     /** The width its pill would be at scale [s] (fitting what's inside), for resizing. */
     fun footW(p: Piece, nw: Float, s: Float): Float {
         if (p.fixed) return p.bw * d
-        val k = 14f * d * s.coerceIn(0.7f, 1.6f)
-        return nw * s + (if (p.style != 0) 2f * k else 0f)
+        return nw * s + (if (p.style != 0) 2f * padHAt(p, s) else 0f)
     }
 
     fun footH(p: Piece, nh: Float, s: Float): Float {
         if (p.fixed) return p.bh * d
-        val k = 9f * d * s.coerceIn(0.7f, 1.6f)
-        return nh * s + (if (p.style != 0) 2f * k else 0f)
+        return nh * s + (if (p.style != 0) 2f * padVAt(p, s) else 0f)
     }
 
     /** Moves [p] so its pill (or itself, when plain) has its top-left at (left, top). */

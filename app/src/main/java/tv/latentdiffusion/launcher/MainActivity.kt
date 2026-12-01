@@ -233,6 +233,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             override fun matchText(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = arc.matchPieceText(p, o)
             override fun sizeDone() = arc.pieceSizeDone()
             override fun gridChanged() = arc.invalidate()
+            override fun setPadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?) = arc.setPiecePadding(p, xDp, yDp)
+            override fun padding(p: HomeWidgets.Piece): Pair<Float, Float> = arc.piecePadding(p)
         })
         root.addView(widgetBar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
         undoPill.above = { widgetBar.coverBottom() }
@@ -247,16 +249,21 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
         getSystemService(LauncherApps::class.java)?.registerCallback(appsCallback, Handler(Looper.getMainLooper()))
 
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
-            when {
-                widgetBar.isOpen -> closeWidgetEditor()
-                iconMenu.isOpen -> iconMenu.hide()
-                lookEditor.isOpen -> lookEditor.hide()
-                calendar.isOpen && !sheet.isOpen && !setup.isShowing -> { if (!calendar.back()) calendar.close() }
-                sheet.isOpen -> sheet.hide()
-                setup.isShowing && store.setupDone -> { if (!setup.back()) setup.hide() }
-                else -> arc.reset()
-            }
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+        // A Settings page slides aside with the back gesture; anything open over Settings still closes first.
+        setup.covered = { widgetBar.isOpen || iconMenu.isOpen || lookEditor.isOpen || sheet.isOpen }
+        setup.otherBack = { handleBack() }
+    }
+
+    private fun handleBack() {
+        when {
+            widgetBar.isOpen -> closeWidgetEditor()
+            iconMenu.isOpen -> iconMenu.hide()
+            lookEditor.isOpen -> lookEditor.hide()
+            calendar.isOpen && !sheet.isOpen && !setup.isShowing -> { if (!calendar.back()) calendar.close() }
+            sheet.isOpen -> sheet.hide()
+            setup.isShowing && store.setupDone -> { if (!setup.back()) setup.hide() }
+            else -> arc.reset()
         }
     }
 

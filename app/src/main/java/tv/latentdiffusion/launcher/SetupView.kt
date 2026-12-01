@@ -2,19 +2,23 @@ package tv.latentdiffusion.launcher
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
@@ -27,6 +31,11 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -828,17 +837,192 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         // Its sections follow one after another.
         for (k in 2 until p.col.childCount) ease(p.col.getChildAt(k), 60L + (k - 2) * 34L, 18f)
         hub.animate().translationX(-w * 0.25f).alpha(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
+        watchBack(true)
     }
 
-    private fun closePage() {
+    /** Back to the tiles. [swiped]: the page was already on its way out under your finger, so it keeps going. */
+    private fun closePage(swiped: Boolean = false) {
         val p = current ?: return
         current = null
+        swiping = false
+        watchBack(false)
         hideKeyboard()
         val w = width.toFloat().coerceAtLeast(1f)
-        p.scroll.animate().translationX(w * 0.6f).alpha(0f).setDuration(240L).setInterpolator(DecelerateInterpolator(2f))
+        val left = (1f - p.scroll.translationX / w).coerceIn(0f, 1f)
+        val time = if (swiped) (120L + 200L * left).toLong() else 240L
+        p.scroll.animate().cancel()
+        p.scroll.animate().translationX(if (swiped) w else w * 0.6f).alpha(0f).setStartDelay(0L).setDuration(time)
+            .setInterpolator(DecelerateInterpolator(if (swiped) 1.4f else 2f))
             .withEndAction { if (current !== p) p.scroll.visibility = GONE }.start()
         hub.visibility = VISIBLE
-        hub.animate().translationX(0f).alpha(1f).setDuration(280L).setInterpolator(DecelerateInterpolator(2f)).start()
+        hub.animate().cancel()
+        hub.animate().translationX(0f).alpha(1f).setStartDelay(0L).setDuration(if (swiped) time + 40L else 280L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+    }
+
+    // ================================================================ swiping back from a page
+
+    private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+    private var swipeX = 0f
+    private var swipeY = 0f
+    private var swiping = false
+    private var swipeBlocked = false
+    private var swipeVel: VelocityTracker? = null
+
+    /** Somewhere under ([x], [y]) inside [v] that scrolls sideways and still has room to go back left. */
+    private fun sidewaysAt(v: View, x: Float, y: Float): Boolean {
+        if (v.visibility != VISIBLE) return false
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        if (x < loc[0] || x > loc[0] + v.width || y < loc[1] || y > loc[1] + v.height) return false
+        if (v is HorizontalScrollView && v.canScrollHorizontally(-1)) return true
+        if (v is GlassSlider) return true
+        if (v is ViewGroup) for (i in v.childCount - 1 downTo 0) if (sidewaysAt(v.getChildAt(i), x, y)) return true
+        return false
+    }
+
+    private fun swipeDown(e: MotionEvent) {
+        swipeX = e.x
+        swipeY = e.y
+        swiping = false
+        val p = current
+        // A row of pills that's been scrolled along gets the swipe, unless you start right at the edge.
+        swipeBlocked = p == null || (e.x > 28f * d && sidewaysAt(p.scroll, e.rawX, e.rawY))
+        swipeVel?.recycle()
+        swipeVel = VelocityTracker.obtain().also { it.addMovement(e) }
+    }
+
+    /** True once a sideways drag to the right has clearly started. */
+    private fun swipeStarts(e: MotionEvent): Boolean {
+        if (swipeBlocked || swiping) return swiping
+        val dx = e.x - swipeX
+        val dy = e.y - swipeY
+        if (abs(dy) > touchSlop * 1.2f && abs(dy) > abs(dx)) { swipeBlocked = true; return false }
+        if (dx > touchSlop && dx > abs(dy) * 1.4f) {
+            swiping = true
+            swipeX += touchSlop // no jump: the page starts moving from here
+            current?.scroll?.animate()?.cancel()
+            hub.animate().cancel()
+            hideKeyboard()
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+        return false
+    }
+
+    /** The page [f] (0..1) of the way off to the right, the tiles coming back in behind it. */
+    private fun dragPage(f: Float) {
+        val p = current ?: return
+        val w = width.toFloat().coerceAtLeast(1f)
+        val t = f.coerceIn(0f, 1f)
+        p.scroll.translationX = t * w
+        p.scroll.alpha = 1f - 0.6f * t
+        hub.visibility = VISIBLE
+        hub.translationX = -w * 0.25f * (1f - t)
+        hub.alpha = (t * 1.3f).coerceAtMost(1f)
+    }
+
+    /** Changed your mind: the page springs back. */
+    private fun keepPage() {
+        val p = current ?: return
+        val w = width.toFloat().coerceAtLeast(1f)
+        p.scroll.animate().cancel()
+        p.scroll.animate().translationX(0f).alpha(1f).setStartDelay(0L).setDuration(260L)
+            .setInterpolator(OvershootInterpolator(0.8f)).start()
+        hub.animate().cancel()
+        hub.animate().translationX(-w * 0.25f).alpha(0f).setStartDelay(0L).setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (current == null) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> swipeDown(e)
+            MotionEvent.ACTION_MOVE -> {
+                swipeVel?.addMovement(e)
+                if (swipeStarts(e)) return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { swipeVel?.recycle(); swipeVel = null }
+        }
+        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (current == null && !swiping) return super.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> swipeDown(e)
+            MotionEvent.ACTION_MOVE -> {
+                swipeVel?.addMovement(e)
+                if (swipeStarts(e)) dragPage((e.x - swipeX) / width.toFloat().coerceAtLeast(1f))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (swiping) {
+                    val vt = swipeVel
+                    vt?.addMovement(e)
+                    vt?.computeCurrentVelocity(1000)
+                    val vx = (vt?.xVelocity ?: 0f) / d
+                    val f = (e.x - swipeX) / width.toFloat().coerceAtLeast(1f)
+                    val go = e.actionMasked == MotionEvent.ACTION_UP && vx > -200f && (f > 0.33f || vx > 700f)
+                    if (go) closePage(swiped = true) else keepPage()
+                    swiping = false
+                }
+                swipeVel?.recycle()
+                swipeVel = null
+            }
+        }
+        return true
+    }
+
+    // ---------------------------------------------------------------- the system back gesture, previewed
+
+    private var backDispatcher: OnBackInvokedDispatcher? = null
+    private var backCallback: OnBackInvokedCallback? = null
+    private var backCovered = false
+
+    /** Something open on top of Settings (a sheet, a menu) that back should close first. */
+    var covered: () -> Boolean = { false }
+    /** Back for whatever's on top, when [covered]. */
+    var otherBack: () -> Unit = {}
+
+    /** While a page is open, the back gesture slides it aside as you swipe (Android 14 and up). */
+    private fun watchBack(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 34) return
+        if (on) {
+            if (backCallback != null) return
+            val disp = findOnBackInvokedDispatcher() ?: return
+            val cb = pageBack()
+            disp.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, cb)
+            backDispatcher = disp
+            backCallback = cb
+        } else {
+            val cb = backCallback ?: return
+            try { backDispatcher?.unregisterOnBackInvokedCallback(cb) } catch (e: Exception) { }
+            backCallback = null
+            backDispatcher = null
+        }
+    }
+
+    @TargetApi(34)
+    private fun pageBack(): OnBackInvokedCallback = object : OnBackAnimationCallback {
+        override fun onBackStarted(backEvent: BackEvent) {
+            backCovered = covered()
+            if (backCovered) return
+            current?.scroll?.animate()?.cancel()
+            hub.animate().cancel()
+            hideKeyboard()
+        }
+        override fun onBackProgressed(backEvent: BackEvent) {
+            if (!swiping && !backCovered) dragPage(backEvent.progress * 0.45f)
+        }
+        override fun onBackInvoked() {
+            if (backCovered || covered()) { backCovered = false; otherBack(); return }
+            if (current != null) closePage(swiped = true)
+        }
+        override fun onBackCancelled() {
+            if (!swiping && !backCovered) keepPage()
+            backCovered = false
+        }
     }
 
     /** Scrolls to a setting you searched for and makes it glow for a moment. */
@@ -924,6 +1108,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         hub.alpha = 1f
         current?.scroll?.visibility = GONE
         current = null
+        swiping = false
+        watchBack(false)
         search.setText("")
         for (i in 0 until Store.MAX_RINGS) {
             welcomeFields[i].setText(store.rawName(i))
@@ -955,6 +1141,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         // Leaving Settings any way (Done, back, home) keeps the ring names you typed.
         if (store.setupDone) saveNames()
         hideKeyboard()
+        watchBack(false)
+        swiping = false
         animate().alpha(0f).translationY(-16f * d).setDuration(240L).withEndAction {
             visibility = GONE
             current?.scroll?.visibility = GONE

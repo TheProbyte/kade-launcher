@@ -72,6 +72,8 @@ class WidgetBar(
         fun matchText(p: HomeWidgets.Piece, o: HomeWidgets.Piece)
         fun sizeDone()
         fun gridChanged()
+        fun setPadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?)
+        fun padding(p: HomeWidgets.Piece): Pair<Float, Float>
     }
 
     private val d = resources.displayMetrics.density
@@ -607,16 +609,20 @@ class WidgetBar(
 
     private fun buildSize(p: HomeWidgets.Piece) {
         val k = HomeWidgets.kind(p.type)
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels / d
+        val screenH = dm.heightPixels / d
         body.addView(stepper(if (k.text) "Text size" else "Size", "%", 1f, k.minScale * 100f, k.maxScale * 100f,
             get = { p.scale * 100f }, set = { listener.setScale(p, it / 100f) }))
         val grow = HomeWidgets.growOf(p)
-        if (grow == HomeWidgets.GROW_WIDE || grow == HomeWidgets.GROW_BOTH) {
+        // With an exact pill, things that stretch just fill it.
+        if (!p.fixed && (grow == HomeWidgets.GROW_WIDE || grow == HomeWidgets.GROW_BOTH)) {
             body.addView(stepper("Width", "dp", 1f, k.minW, 1200f,
-                get = { if (p.w > 0f) p.w else max(k.defW, k.minW) }, set = { listener.setStretch(p, it, null) }))
+                get = { if (p.w > 0f) p.w else max(k.defW, k.minW) }, set = { listener.setStretch(p, it, null) }, slideMax = screenW))
         }
-        if (grow == HomeWidgets.GROW_TALL || grow == HomeWidgets.GROW_BOTH) {
+        if (!p.fixed && (grow == HomeWidgets.GROW_TALL || grow == HomeWidgets.GROW_BOTH)) {
             body.addView(stepper("Height", "dp", 1f, k.minH, 1200f,
-                get = { if (p.h > 0f) p.h else max(k.defH, k.minH) }, set = { listener.setStretch(p, null, it) }))
+                get = { if (p.h > 0f) p.h else max(k.defH, k.minH) }, set = { listener.setStretch(p, null, it) }, slideMax = screenH * 0.6f))
         }
         if (p.style != 0) {
             body.addView(Controls.pillsRow(context, "Pill size", listOf("Fits what's inside", "Exact size"), if (p.bw > 0f && p.bh > 0f) 1 else 0, ::tick) { v ->
@@ -630,8 +636,29 @@ class WidgetBar(
                 rebuild(true)
             })
             if (p.bw > 0f && p.bh > 0f) {
-                body.addView(stepper("Pill width", "dp", 1f, 20f, 1200f, get = { p.bw }, set = { listener.setPill(p, it, p.bh) }))
-                body.addView(stepper("Pill height", "dp", 1f, 16f, 800f, get = { p.bh }, set = { listener.setPill(p, p.bw, it) }))
+                body.addView(stepper("Pill width", "dp", 1f, 20f, 1200f, get = { p.bw }, set = { listener.setPill(p, it, p.bh) }, slideMax = screenW))
+                body.addView(stepper("Pill height", "dp", 1f, 16f, 800f, get = { p.bh }, set = { listener.setPill(p, p.bw, it) }, slideMax = screenH * 0.5f))
+            }
+            body.addView(stepper("Side padding", "dp", 1f, 0f, 60f,
+                get = { listener.padding(p).first }, set = { listener.setPadding(p, it, null) }, slideMax = 40f))
+            body.addView(stepper("Top & bottom padding", "dp", 1f, 0f, 60f,
+                get = { listener.padding(p).second }, set = { listener.setPadding(p, null, it) }, slideMax = 40f))
+            if (p.padX >= 0f || p.padY >= 0f) {
+                body.addView(TextView(context).apply {
+                    text = "Usual padding"
+                    typeface = Fonts.bodyMedium
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(Retro.RING[0])
+                    setPadding(0, dp(10f), 0, dp(2f))
+                    setOnClickListener {
+                        tick()
+                        p.padX = -1f
+                        p.padY = -1f
+                        listener.setPadding(p, null, null)
+                        listener.sizeDone()
+                        rebuild(true)
+                    }
+                })
             }
         } else {
             body.addView(note("Give it a Pill or Glass backing (in Look) to set its pill's exact size."))
@@ -682,11 +709,15 @@ class WidgetBar(
      * to tap and type an exact value.
      */
     @SuppressLint("ClickableViewAccessibility")
-    private fun stepper(name: String, unit: String, step: Float, min: Float, maxV: Float, get: () -> Float, set: (Float) -> Unit): View {
+    private fun stepper(name: String, unit: String, step: Float, min: Float, maxV: Float, get: () -> Float, set: (Float) -> Unit,
+                        slideMax: Float = maxV): View {
+        val wrap = LinearLayout(context)
+        wrap.orientation = VERTICAL
         val row = LinearLayout(context)
         row.orientation = HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(0, dp(10f), 0, 0)
+        wrap.addView(row)
         row.addView(Controls.label(context, name), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val value = TextView(context).apply {
             typeface = Fonts.bodyMedium
@@ -765,7 +796,17 @@ class WidgetBar(
             leftMargin = dp(8f); rightMargin = dp(8f)
         })
         row.addView(button("+", 1))
-        return row
+        // And a slider, so the number stays in sight while you size it (your thumb's on the slider, not the piece).
+        val lo = min.roundToInt()
+        val hi = max(lo + 1, slideMax.roundToInt())
+        val slider = GlassSlider(context, lo, hi, get().roundToInt().coerceIn(lo, hi), ::tick, {}) { v, final ->
+            set(v.toFloat().coerceIn(min, maxV))
+            paintValue()
+            if (final) listener.sizeDone()
+        }
+        values.add { slider.set(get().roundToInt().coerceIn(lo, hi)) }
+        wrap.addView(slider, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34f)))
+        return wrap
     }
 
     /** A small box to type an exact number in. */

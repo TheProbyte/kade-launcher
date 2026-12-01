@@ -145,13 +145,17 @@ object HomeWidgets {
         var bh = 0f
         /** Pieces with the same group share one pill and move together; 0 = on its own. */
         var group = 0
+        /** Room inside its pill, sides and top/bottom (dp); below 0 = the usual amount for its size. */
+        var padX = -1f
+        var padY = -1f
 
         fun copy(): Piece = Piece(uid, type, x, y, align, style, scale, w, h, font, color, opacity, case, JSONObject(opt.toString()))
-            .also { it.after = after; it.afterGap = afterGap; it.bw = bw; it.bh = bh; it.group = group }
+            .also { it.after = after; it.afterGap = afterGap; it.bw = bw; it.bh = bh; it.group = group; it.padX = padX; it.padY = padY }
 
         fun sameAs(o: Piece) = uid == o.uid && type == o.type && x == o.x && y == o.y && align == o.align &&
             style == o.style && scale == o.scale && w == o.w && h == o.h && font == o.font && color == o.color &&
-            opacity == o.opacity && case == o.case && opt.toString() == o.opt.toString() && bw == o.bw && bh == o.bh && group == o.group
+            opacity == o.opacity && case == o.case && opt.toString() == o.opt.toString() && bw == o.bw && bh == o.bh &&
+            group == o.group && padX == o.padX && padY == o.padY
 
         /** Has an exact pill size. */
         val fixed get() = style != 0 && bw > 0f && bh > 0f
@@ -164,6 +168,8 @@ object HomeWidgets {
                 if (after != 0) it.put("after", after).put("ag", afterGap.toDouble())
                 if (bw > 0f && bh > 0f) it.put("bw", bw.toDouble()).put("bh", bh.toDouble())
                 if (group != 0) it.put("g", group)
+                if (padX >= 0f) it.put("px", padX.toDouble())
+                if (padY >= 0f) it.put("py", padY.toDouble())
             }
 
         companion object {
@@ -178,6 +184,8 @@ object HomeWidgets {
                 it.bw = o.optDouble("bw", 0.0).toFloat()
                 it.bh = o.optDouble("bh", 0.0).toFloat()
                 it.group = o.optInt("g", 0)
+                it.padX = o.optDouble("px", -1.0).toFloat()
+                it.padY = o.optDouble("py", -1.0).toFloat()
             }
         }
     }

@@ -98,6 +98,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private val colGaps = ArrayList<Gap>()
     private val zones = ArrayList<RectF>()
     private var joinCand: Other? = null
+    private var joinVertical = false
     private var readoutUntil = 0L
     private var lastSaveAt = 0L
 
@@ -146,6 +147,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private val r3 = RectF()
 
     private fun selPiece(): Piece? = list?.firstOrNull { it.uid == selected }
+
+    private fun resizing() = mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME || mode == FRAME_W || mode == FRAME_H
 
     private fun grid(): Float {
         val g = HomeWidgets.GRIDS.getOrElse(env.store.homeGrid) { 0 }
@@ -336,6 +339,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     fun setScale(p: Piece, s: Float) {
         val k = HomeWidgets.kind(p.type)
         p.scale = s.coerceIn(k.minScale, k.maxScale)
+        syncStretch(p)
         sized(p)
     }
 
@@ -347,15 +351,47 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         sized(p)
     }
 
-    /** An exact pill size (dp), or null to let the pill fit what's inside. */
+    /** An exact pill size (dp), or null to let the pill fit what's inside. Its top stays put. */
     fun setPill(p: Piece, wDp: Float?, hDp: Float?) {
+        val top = pieces.measure(p).box.top
         if (wDp == null || hDp == null) {
             p.bw = 0f; p.bh = 0f
         } else {
             p.bw = max(20f, wDp); p.bh = max(16f, hDp)
+            keepTop(p, top)
+            syncStretch(p)
         }
         sized(p)
     }
+
+    /** Room inside the pill (dp), or null for the usual amount. */
+    fun setPadding(p: Piece, xDp: Float?, yDp: Float?) {
+        val b0 = RectF(pieces.measure(p).box)
+        if (xDp != null) p.padX = xDp.coerceIn(0f, 60f)
+        if (yDp != null) p.padY = yDp.coerceIn(0f, 60f)
+        if (p.fixed) {
+            // An exact pill: what stretches gets less room inside; anything else gets a pill that fits it plus the padding.
+            val grow = HomeWidgets.growOf(p)
+            val lv = pieces.measure(p)
+            if (xDp != null && grow != HomeWidgets.GROW_WIDE && grow != HomeWidgets.GROW_BOTH)
+                p.bw = max(20f, (lv.content.width() + 2f * pieces.padH(p)) / d)
+            if (yDp != null && grow != HomeWidgets.GROW_TALL && grow != HomeWidgets.GROW_BOTH)
+                p.bh = max(16f, (lv.content.height() + 2f * pieces.padV(p)) / d)
+            syncStretch(p)
+        }
+        // The pill keeps its top, and the edge it grows from.
+        val lv = pieces.measure(p)
+        val w = lv.box.width()
+        val left = when (p.align) {
+            1 -> b0.centerX() - w / 2f
+            2 -> b0.right - w
+            else -> b0.left
+        }
+        pieces.moveBoxTo(p, lv, left, b0.top)
+        sized(p)
+    }
+
+    fun padding(p: Piece): Pair<Float, Float> = pieces.padH(p) / d to pieces.padV(p) / d
 
     /** The pill's size right now (dp), whether exact or fitted. */
     fun pillSize(p: Piece): Pair<Float, Float> {
@@ -438,10 +474,20 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             if (!any) u.set(qv.box) else u.union(qv.box)
             any = true
         }
-        if (any && RectF.intersects(u, RectF(lv.box).apply { inset(-6f * d, 0f) })) {
-            val dx = if (lv.box.centerX() >= u.centerX()) u.right + 12f * d - lv.box.left else u.left - 12f * d - lv.box.right
-            pieces.moveBoxTo(p, lv, lv.box.left + dx, lv.box.top)
-            lv.offX -= dx
+        if (any && RectF.intersects(u, RectF(lv.box).apply { inset(-6f * d, -6f * d) })) {
+            // Slide it out the way it was joined: sideways from a row, up or down from a stack.
+            val overlapX = min(u.right, lv.box.right) - max(u.left, lv.box.left)
+            val overlapY = min(u.bottom, lv.box.bottom) - max(u.top, lv.box.top)
+            val stacked = overlapX / max(1f, lv.box.width()) > overlapY / max(1f, lv.box.height())
+            if (stacked) {
+                val dy = if (lv.box.centerY() >= u.centerY()) u.bottom + 12f * d - lv.box.top else u.top - 12f * d - lv.box.bottom
+                pieces.moveBoxTo(p, lv, lv.box.left, lv.box.top + dy)
+                lv.offY -= dy
+            } else {
+                val dx = if (lv.box.centerX() >= u.centerX()) u.right + 12f * d - lv.box.left else u.left - 12f * d - lv.box.right
+                pieces.moveBoxTo(p, lv, lv.box.left + dx, lv.box.top)
+                lv.offX -= dx
+            }
         }
         buzz(CONFIRM)
         save()
@@ -450,7 +496,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         view.invalidate()
     }
 
-    private fun joinPieces(mine: List<Piece>, theirs: List<Piece>) {
+    private fun joinPieces(mine: List<Piece>, theirs: List<Piece>, stack: Boolean? = null) {
         val l = list ?: return
         if (mine.isEmpty() || theirs.isEmpty()) return
         val gid = theirs.firstOrNull { it.group != 0 }?.group ?: mine.firstOrNull { it.group != 0 }?.group ?: HomeWidgets.nextGroup(l)
@@ -470,9 +516,25 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             if (first) mc.set(qv.content) else mc.union(qv.content)
             first = false
         }
-        val gap = 12f * d
-        val dx = if (mc.centerX() >= tc.centerX()) tc.right + gap - mc.left else tc.left - gap - mc.right
-        val dy = tc.centerY() - mc.centerY()
+        // Stacked (one above the other) or side by side: whichever way they already sit.
+        val vertical = stack ?: (abs(mc.centerY() - tc.centerY()) / max(1f, mc.height() + tc.height()) >
+            abs(mc.centerX() - tc.centerX()) / max(1f, mc.width() + tc.width()))
+        val dx: Float
+        val dy: Float
+        if (vertical) {
+            val gap = 6f * d
+            dy = if (mc.centerY() >= tc.centerY()) tc.bottom + gap - mc.top else tc.top - gap - mc.bottom
+            // Line up the way theirs grows: left edges, middles or right edges.
+            dx = when (theirs.first().align) {
+                1 -> tc.centerX() - mc.centerX()
+                2 -> tc.right - mc.right
+                else -> tc.left - mc.left
+            }
+        } else {
+            val gap = 12f * d
+            dx = if (mc.centerX() >= tc.centerX()) tc.right + gap - mc.left else tc.left - gap - mc.right
+            dy = tc.centerY() - mc.centerY()
+        }
         for (q in mine) {
             val qv = pieces.measure(q)
             pieces.moveBoxTo(q, qv, qv.box.left + dx, qv.box.top + dy)
@@ -553,7 +615,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 when (mode) {
                     PRESS, EMPTY -> if (travel > SLOP * d) startMove()
                     MOVE -> moveBy(dx, dy)
-                    SCALE, WIDE, TALL, FRAME -> resizeBy(dx, dy)
+                    SCALE, WIDE, TALL, FRAME, FRAME_W, FRAME_H -> resizeBy(dx, dy)
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -583,7 +645,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         fineA.to(0f)
         when (was) {
             EMPTY -> if (up && travel <= SLOP * d) select(-1)
-            MOVE, SCALE, WIDE, TALL, FRAME -> {
+            MOVE, SCALE, WIDE, TALL, FRAME, FRAME_W, FRAME_H -> {
                 val before = env.store.homeWidgetsJson
                 val jc = joinCand
                 var joined = false
@@ -591,7 +653,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                     val l = list
                     val theirs = l?.let { lst -> if (jc.group != 0) lst.filter { it.group == jc.group } else lst.filter { it.uid == jc.uid } }
                     if (!theirs.isNullOrEmpty()) {
-                        joinPieces(movers, theirs)
+                        joinPieces(movers, theirs, joinVertical)
                         joined = true
                     }
                 }
@@ -720,14 +782,27 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val meStyled = movers.any { it.style != 0 }
         var best: Other? = null
         var bestGap = Float.MAX_VALUE
+        var vertical = false
         for (o in otherInfo) {
             if (!meStyled && !o.styled) continue
+            // Side by side…
             val overlapY = min(me.bottom, o.r.bottom) - max(me.top, o.r.top)
-            if (overlapY < 0.55f * min(me.height(), o.r.height())) continue
-            val gap = if (me.centerX() >= o.r.centerX()) me.left - o.r.right else o.r.left - me.right
-            if (gap > 8f * d || gap < -0.45f * min(me.width(), o.r.width())) continue
-            if (abs(gap) < bestGap) { bestGap = abs(gap); best = o }
+            if (overlapY >= 0.55f * min(me.height(), o.r.height())) {
+                val gap = if (me.centerX() >= o.r.centerX()) me.left - o.r.right else o.r.left - me.right
+                if (gap <= 8f * d && gap >= -0.45f * min(me.width(), o.r.width()) && abs(gap) < bestGap) {
+                    bestGap = abs(gap); best = o; vertical = false
+                }
+            }
+            // …or one above the other.
+            val overlapX = min(me.right, o.r.right) - max(me.left, o.r.left)
+            if (overlapX >= 0.55f * min(me.width(), o.r.width())) {
+                val gap = if (me.centerY() >= o.r.centerY()) me.top - o.r.bottom else o.r.top - me.bottom
+                if (gap <= 8f * d && gap >= -0.45f * min(me.height(), o.r.height()) && abs(gap) < bestGap) {
+                    bestGap = abs(gap); best = o; vertical = true
+                }
+            }
         }
+        joinVertical = vertical
         if (best !== joinCand) {
             joinCand = best
             if (best != null) {
@@ -925,8 +1000,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private fun handlePoint(p: Piece, lv: HomePieces.Live, h: Int): FloatArray? {
         outline(lv, r1)
         r1.offset(lv.offX, lv.offY)
-        // An exact-size pill only sizes from its corner.
-        val grow = if (p.fixed) HomeWidgets.GROW_SCALE else HomeWidgets.growOf(p)
+        // A pill reshapes from all three: corner (freely), side (wider) and bottom (taller).
+        val grow = if (p.style != 0) HomeWidgets.GROW_BOTH else HomeWidgets.growOf(p)
         val sideX = if (p.align == 2) r1.left else r1.right
         return when (h) {
             1 -> floatArrayOf(sideX, max(r1.bottom, r1.centerY() + 22f * d))
@@ -941,10 +1016,18 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         target = p
         movers = listOf(p)
         mode = when {
+            p.style != 0 && h == 2 -> FRAME_W
+            p.style != 0 && h == 3 -> FRAME_H
+            p.style != 0 -> FRAME
             h == 2 -> WIDE
             h == 3 -> TALL
-            p.fixed -> FRAME
             else -> SCALE
+        }
+        // Reshaping a pill gives it an exact size, starting from the one it has now.
+        if (p.style != 0 && !p.fixed) {
+            p.bw = lv.box.width() / d
+            p.bh = lv.box.height() / d
+            pieces.measure(p)
         }
         startB.set(lv.box)
         startC.set(lv.content)
@@ -991,7 +1074,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     /** Where the moving side edge is at scale [s] (the pill's edge when it has one). */
     private fun edgeXAt(p: Piece, s: Float): Float {
-        val pad = if (p.style != 0) 14f * d * s.coerceIn(0.7f, 1.6f) else 0f
+        val pad = if (p.style != 0) pieces.padHAt(p, s) else 0f
         return when (p.align) {
             2 -> startC.right - nw0 * s - pad
             1 -> startC.centerX() + nw0 * s / 2f + pad
@@ -1000,7 +1083,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     }
 
     private fun edgeYAt(p: Piece, s: Float): Float {
-        val pad = if (p.style != 0) 9f * d * s.coerceIn(0.7f, 1.6f) else 0f
+        val pad = if (p.style != 0) pieces.padVAt(p, s) else 0f
         return startC.top + nh0 * s + pad
     }
 
@@ -1055,33 +1138,43 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 p.scale = s
                 resizeLabel = "${(s * 100).roundToInt()}%"
             }
-            FRAME -> {
-                // An exact pill: its corner sets the pill's width and height (it stays centred up and down).
-                val rawW = when (p.align) {
-                    2 -> startB.right - fx
-                    1 -> 2f * (fx - startB.centerX())
-                    else -> fx - startB.left
+            FRAME, FRAME_W, FRAME_H -> {
+                // A pill reshapes freely: its top stays put, and its side grows the way the piece does.
+                var w = startB.width()
+                var h = startB.height()
+                if (mode != FRAME_H) {
+                    val rawW = when (p.align) {
+                        2 -> startB.right - fx
+                        1 -> 2f * (fx - startB.centerX())
+                        else -> fx - startB.left
+                    }
+                    val cw = ArrayList<Cand>()
+                    for (v in xLines()) {
+                        val ww = when (p.align) { 2 -> startB.right - v; 1 -> 2f * (v - startB.centerX()); else -> v - startB.left }
+                        if (ww > 20f * d) cw.add(Cand(ww, 0, EDGE, line = v, vert = true))
+                    }
+                    for (o in others) cw.add(Cand(o.width(), 0, SIZE, a = o))
+                    w = max(20f * d, solve(sa, rawW, 0f, cw, thr))
                 }
-                val rawH = 2f * (fy - startB.centerY())
-                val cw = ArrayList<Cand>()
-                for (v in xLines()) {
-                    val w = when (p.align) { 2 -> startB.right - v; 1 -> 2f * (v - startB.centerX()); else -> v - startB.left }
-                    if (w > 20f * d) cw.add(Cand(w, 0, EDGE, line = v, vert = true))
+                if (mode != FRAME_W) {
+                    val rawH = fy - startB.top
+                    val ch = ArrayList<Cand>()
+                    for (v in yLines()) {
+                        val hh = v - startB.top
+                        if (hh > 16f * d) ch.add(Cand(hh, 0, EDGE, line = v, vert = false))
+                    }
+                    for (o in others) ch.add(Cand(o.height(), 0, SIZE, a = o, vert = false))
+                    h = max(16f * d, solve(sb, rawH, 0f, ch, thr))
                 }
-                val ch = ArrayList<Cand>()
-                for (v in yLines()) {
-                    val h = 2f * (v - startB.centerY())
-                    if (h > 16f * d) ch.add(Cand(h, 0, EDGE, line = v, vert = false))
-                }
-                for (o in others) {
-                    cw.add(Cand(o.width(), 0, SIZE, a = o))
-                    ch.add(Cand(o.height(), 0, SIZE, a = o, vert = false))
-                }
-                val w = max(20f * d, solve(sa, rawW, 0f, cw, thr))
-                val h = max(16f * d, solve(sb, rawH, 0f, ch, thr))
                 p.bw = w / d
                 p.bh = h / d
-                resizeLabel = "${(w / d).roundToInt()} × ${(h / d).roundToInt()}"
+                keepTop(p, startB.top)
+                syncStretch(p)
+                resizeLabel = when (mode) {
+                    FRAME_W -> "${(w / d).roundToInt()} wide"
+                    FRAME_H -> "${(h / d).roundToInt()} tall"
+                    else -> "${(w / d).roundToInt()} × ${(h / d).roundToInt()}"
+                }
             }
             WIDE -> {
                 val pad = if (p.style != 0) pieces.padH(p) else 0f
@@ -1123,9 +1216,31 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         view.invalidate()
     }
 
+    /** An exact pill sits centred on what's inside; move what's inside so the pill's top stays at [top]. */
+    private fun keepTop(p: Piece, top: Float) {
+        val lv = pieces.measure(p)
+        val ch = lv.content.height()
+        val want = top + p.bh * d / 2f - ch / 2f
+        p.y = want / view.height.toFloat().coerceAtLeast(1f)
+        pieces.place(p, lv)
+    }
+
+    /** Things that stretch (the verse, a widget, a graph…) fill their exact pill. */
+    private fun syncStretch(p: Piece) {
+        if (!p.fixed) return
+        val k = HomeWidgets.kind(p.type)
+        val grow = HomeWidgets.growOf(p)
+        val s = p.scale.coerceAtLeast(0.1f)
+        if (grow == HomeWidgets.GROW_WIDE || grow == HomeWidgets.GROW_BOTH)
+            p.w = max(k.minW, (p.bw * d - 2f * pieces.padH(p)) / s / d)
+        if (grow == HomeWidgets.GROW_TALL || grow == HomeWidgets.GROW_BOTH)
+            p.h = max(k.minH, (p.bh * d - 2f * pieces.padV(p)) / s / d)
+        pieces.measure(p)
+    }
+
     /** Its pill's width and height at scale [s], fitting what's inside. */
-    private fun footW(p: Piece, s: Float) = nw0 * s + (if (p.style != 0) 28f * d * s.coerceIn(0.7f, 1.6f) else 0f)
-    private fun footH(p: Piece, s: Float) = nh0 * s + (if (p.style != 0) 18f * d * s.coerceIn(0.7f, 1.6f) else 0f)
+    private fun footW(p: Piece, s: Float) = nw0 * s + (if (p.style != 0) 2f * pieces.padHAt(p, s) else 0f)
+    private fun footH(p: Piece, s: Float) = nh0 * s + (if (p.style != 0) 2f * pieces.padVAt(p, s) else 0f)
 
     // ================================================================== placing new pieces
 
@@ -1166,7 +1281,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         moving = fineA.step(dt, now) or moving
         moving = joinA.step(dt, now) or moving
         moving = gridA.step(dt, now) or moving
-        val active = mode == MOVE || mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME
+        val active = mode == MOVE || resizing()
         val reading = active || now < readoutUntil
         readA.to(if (reading) 1f else 0f)
         moving = readA.step(dt, now) or moving
@@ -1244,7 +1359,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         if (sel != null && slv != null && !slv.box.isEmpty) {
             val me = RectF(selBox() ?: slv.box)
             if (ga > 0.01f) {
-                if (mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME || (shownS != null || shownS2 != null) && mode == NONE) {
+                if (resizing() || (shownS != null || shownS2 != null) && mode == NONE) {
                     shownS?.let { drawResizeGuide(c, it, slv.box, ga) }
                     shownS2?.let { drawResizeGuide(c, it, slv.box, ga) }
                 } else {
@@ -1253,7 +1368,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 }
             }
             val ra = readA.value.coerceIn(0f, 1f)
-            if (ra > 0.01f && mode != SCALE && mode != WIDE && mode != TALL && mode != FRAME && ja < 0.5f) drawDistances(c, me, ra)
+            if (ra > 0.01f && !resizing() && ja < 0.5f) drawDistances(c, me, ra)
 
             // The chosen one: a solid outline that pops in (round its joined pill, with its own part dashed).
             val selV = selA.value
@@ -1281,13 +1396,15 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             if (ha > 0.01f && mode != MOVE) {
                 for (h in 1..3) {
                     val pt = handlePoint(sel, slv, h) ?: continue
-                    val hot = (mode == SCALE || mode == FRAME) && h == 1 || mode == WIDE && h == 2 || mode == TALL && h == 3
+                    val hot = (mode == SCALE || mode == FRAME) && h == 1 || (mode == WIDE || mode == FRAME_W) && h == 2 ||
+                        (mode == TALL || mode == FRAME_H) && h == 3
                     drawHandle(c, pt[0], pt[1], h, ha, hot)
                 }
             }
-            if (resizeLabel.isNotEmpty() && (mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME)) {
-                val pt = handlePoint(sel, slv, when (mode) { WIDE -> 2; TALL -> 3; else -> 1 })
-                if (pt != null) bubble(c, resizeLabel, pt[0], pt[1] + 26f * d, 1f, Retro.INK, Retro.BG)
+            if (resizeLabel.isNotEmpty() && resizing()) {
+                // Above the piece, where your thumb isn't (below it when it's right at the top).
+                val by = if (me.top - 34f * d > env.safeTop()) me.top - 30f * d else me.bottom + 30f * d
+                bubble(c, resizeLabel, me.centerX().coerceIn(60f * d, view.width - 60f * d), by, 1f, Retro.INK, Retro.BG)
             }
             val fa = fineA.value.coerceIn(0f, 1f)
             if (fa > 0.01f) bubble(c, "Fine · ¼ speed", me.centerX(), me.top - 22f * d - 6f * d * (1f - fa), fa, pink, Color.WHITE)
@@ -1492,6 +1609,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         private const val TALL = 5
         private const val EMPTY = 6
         private const val FRAME = 7
+        private const val FRAME_W = 8
+        private const val FRAME_H = 9
         private const val SLOP = 5f
 
         private const val MARGIN = 0

@@ -2243,6 +2243,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun matchPiecePill(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = editor.matchPill(p, o)
     fun matchPieceText(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = editor.matchText(p, o)
     fun pieceSizeDone() = editor.sizeDone()
+    fun setPiecePadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?) = editor.setPadding(p, xDp, yDp)
+    fun piecePadding(p: HomeWidgets.Piece): Pair<Float, Float> = editor.padding(p)
 
     private fun drawPiecesTop(c: Canvas, layout: MutableList<HomeWidgets.Piece>, a: Float) {
         pieces.editing = editingWidgets
