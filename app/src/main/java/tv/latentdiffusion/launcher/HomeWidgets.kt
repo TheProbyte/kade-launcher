@@ -115,6 +115,10 @@ object HomeWidgets {
     val FONTS = arrayOf("Default", "Soft serif", "Retro", "Grotesk", "Mono", "Thin", "Sans", "Italic")
     val COLORS = arrayOf("Default", "Cream", "Soft", "Orange", "Mustard", "Teal", "Brick", "Avocado")
     val CASES = arrayOf("As is", "UPPER", "lower")
+    val TURNS = arrayOf("Auto", "Upright", "Turned up", "Turned down")
+
+    /** Can be turned on its side (real Android widgets and spacers can't). */
+    fun turnable(type: Int) = type != APPWIDGET && type != SPACER
 
     /**
      * [x]: the anchor across the screen (0–1): its left edge, middle or right edge, per [align];
@@ -148,14 +152,21 @@ object HomeWidgets {
         /** Room inside its pill, sides and top/bottom (dp); below 0 = the usual amount for its size. */
         var padX = -1f
         var padY = -1f
+        /** Which way it reads: 0 auto (turns to fit a tall pill), 1 upright, 2 turned up, 3 turned down. */
+        var turn = 0
+        /** How strong its soft shadow is on a bright photo when it has no pill (1 = the usual). */
+        var shade = 1f
 
         fun copy(): Piece = Piece(uid, type, x, y, align, style, scale, w, h, font, color, opacity, case, JSONObject(opt.toString()))
-            .also { it.after = after; it.afterGap = afterGap; it.bw = bw; it.bh = bh; it.group = group; it.padX = padX; it.padY = padY }
+            .also {
+                it.after = after; it.afterGap = afterGap; it.bw = bw; it.bh = bh; it.group = group; it.padX = padX; it.padY = padY
+                it.turn = turn; it.shade = shade
+            }
 
         fun sameAs(o: Piece) = uid == o.uid && type == o.type && x == o.x && y == o.y && align == o.align &&
             style == o.style && scale == o.scale && w == o.w && h == o.h && font == o.font && color == o.color &&
             opacity == o.opacity && case == o.case && opt.toString() == o.opt.toString() && bw == o.bw && bh == o.bh &&
-            group == o.group && padX == o.padX && padY == o.padY
+            group == o.group && padX == o.padX && padY == o.padY && turn == o.turn && shade == o.shade
 
         /** Has an exact pill size. */
         val fixed get() = style != 0 && bw > 0f && bh > 0f
@@ -170,6 +181,8 @@ object HomeWidgets {
                 if (group != 0) it.put("g", group)
                 if (padX >= 0f) it.put("px", padX.toDouble())
                 if (padY >= 0f) it.put("py", padY.toDouble())
+                if (turn != 0) it.put("tn", turn)
+                if (shade != 1f) it.put("sh", shade.toDouble())
             }
 
         companion object {
@@ -186,6 +199,8 @@ object HomeWidgets {
                 it.group = o.optInt("g", 0)
                 it.padX = o.optDouble("px", -1.0).toFloat()
                 it.padY = o.optDouble("py", -1.0).toFloat()
+                it.turn = o.optInt("tn", 0)
+                it.shade = o.optDouble("sh", 1.0).toFloat()
             }
         }
     }
@@ -212,6 +227,9 @@ object HomeWidgets {
     /** The editing grid: 0 off, else its spacing in dp. */
     val GRIDS = intArrayOf(0, 8, 16, 24)
     val GRID_NAMES = arrayOf("Off", "Fine", "Medium", "Wide")
+    /** How keenly things snap while arranging: how far each line reaches, against the usual. */
+    val SNAP_NAMES = arrayOf("Off", "Light", "Normal", "Strong")
+    val SNAP_REACH = floatArrayOf(0f, 0.6f, 1f, 1.6f)
 
     /** Pieces sharing [p]'s group (just [p] when it's on its own). */
     fun members(list: List<Piece>, p: Piece): List<Piece> =

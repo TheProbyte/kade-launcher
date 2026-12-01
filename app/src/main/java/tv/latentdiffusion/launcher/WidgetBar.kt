@@ -74,6 +74,7 @@ class WidgetBar(
         fun gridChanged()
         fun setPadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?)
         fun padding(p: HomeWidgets.Piece): Pair<Float, Float>
+        fun setTurn(p: HomeWidgets.Piece, v: Int)
     }
 
     private val d = resources.displayMetrics.density
@@ -479,9 +480,17 @@ class WidgetBar(
         body.addView(reset)
     }
 
-    private fun gridRow(): View = Controls.pillsRow(context, "Grid", HomeWidgets.GRID_NAMES.toList(), store.homeGrid.coerceIn(0, HomeWidgets.GRIDS.size - 1), ::tick) { v ->
-        store.homeGrid = v
-        listener.gridChanged()
+    private fun gridRow(): View {
+        val box = LinearLayout(context)
+        box.orientation = VERTICAL
+        box.addView(Controls.pillsRow(context, "Grid", HomeWidgets.GRID_NAMES.toList(), store.homeGrid.coerceIn(0, HomeWidgets.GRIDS.size - 1), ::tick) { v ->
+            store.homeGrid = v
+            listener.gridChanged()
+        })
+        box.addView(Controls.pillsRow(context, "Snapping", HomeWidgets.SNAP_NAMES.toList(), store.homeSnap.coerceIn(0, HomeWidgets.SNAP_NAMES.size - 1), ::tick) { v ->
+            store.homeSnap = v
+        })
+        return box
     }
 
     // ---------------------------------------------------------------- a piece
@@ -520,6 +529,13 @@ class WidgetBar(
                 body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, _ ->
                     p.opacity = v / 100f; listener.changed()
                 })
+                if (p.style == 0) {
+                    // Just the soft shadow behind it on a bright photo, not the piece itself.
+                    body.addView(Controls.sliderRow(context, "Shadow", 0, 200, (p.shade * 100).roundToInt(),
+                        { if (it == 0) "None" else "$it%" }, ::tick) { v, _ ->
+                        p.shade = v / 100f; listener.changed()
+                    })
+                }
                 if (k.text || p.type in TINTED) {
                     val cols = intArrayOf(0, Retro.INK, Retro.DIM, Retro.RING[0], Retro.RING[1], Retro.RING[2], Retro.RING[3], Retro.RING[4])
                     val box = LinearLayout(context)
@@ -882,6 +898,10 @@ class WidgetBar(
         box.addView(row)
         body.addView(box)
         body.addView(Controls.pillsRow(context, "Grows from", HomeWidgets.ALIGNS.toList(), p.align, ::tick) { v -> listener.align(v) })
+        if (HomeWidgets.turnable(p.type)) {
+            body.addView(Controls.pillsRow(context, "Turn", HomeWidgets.TURNS.toList(), p.turn, ::tick) { v -> listener.setTurn(p, v) })
+            if (p.turn == 0) body.addView(note("Auto turns it on its side when you make its pill tall and narrow."))
+        }
         val moveBox = LinearLayout(context)
         moveBox.orientation = VERTICAL
         moveBox.setPadding(0, dp(12f), 0, 0)

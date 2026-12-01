@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -37,6 +38,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * First launch: name your rings. After that, Settings: a hub of glass tiles with a search bar on
@@ -84,6 +86,10 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun openLookEditor()
         /** Arrange the home screen's widgets, live (Settings steps aside). */
         fun openWidgetEditor()
+        /** Rough shapes of ready-made layout [i], for its picture. */
+        fun layoutShapes(i: Int): List<HomePieces.Shape>
+        /** Put ready-made layout [i] on the home screen. */
+        fun useLayout(i: Int)
         fun photoIsTall(): Boolean?
     }
 
@@ -467,6 +473,169 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         return p
     }
 
+    /** Ready-made home layouts: a little picture of each to tap. */
+    private fun layoutRow() {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(14))
+        }
+        box.addView(subView().apply { text = "Tap one to use it. Change anything after, or Undo to get yours back." })
+        val hs = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+        }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val dm = resources.displayMetrics
+        val aspect = (dm.heightPixels.toFloat() / dm.widthPixels.coerceAtLeast(1)).coerceIn(1.6f, 2.4f)
+        val cw = 92
+        HomePieces.PRESETS.forEachIndexed { i, (name, blurb) ->
+            val pic = LayoutCard(i)
+            val cell = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            cell.addView(pic, LinearLayout.LayoutParams(dp(cw), (cw * aspect * d).toInt()))
+            cell.addView(TextView(context).apply {
+                text = name
+                typeface = Fonts.bodyMedium
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(Retro.INK)
+                setPadding(dp(2), dp(8), 0, 0)
+            })
+            cell.addView(TextView(context).apply {
+                text = blurb
+                typeface = Fonts.body
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(Retro.DIM)
+                maxLines = 3
+                setPadding(dp(2), dp(1), 0, 0)
+            }, LinearLayout.LayoutParams(dp(cw), ViewGroup.LayoutParams.WRAP_CONTENT))
+            cell.setOnClickListener {
+                tick()
+                pic.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).withEndAction {
+                    pic.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(2.5f)).start()
+                }.start()
+                pic.postDelayed({ actions.useLayout(i) }, 160L)
+            }
+            row.addView(cell, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(14)
+            })
+            refreshers.add { pic.reset() }
+        }
+        hs.addView(row)
+        box.addView(hs)
+        addRow(box, "Ready-made layouts", "layout preset template design arrangement morning centered glass stack sideways quiet")
+    }
+
+    /** A small picture of a ready-made layout: the screen, its pieces as shapes, and the dot. */
+    private inner class LayoutCard(private val which: Int) : View(context) {
+        private var shapes: List<HomePieces.Shape>? = null
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val r = RectF()
+        private val u = RectF()
+        private val m = RectF()
+
+        fun reset() { shapes = null; invalidate() }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val rad = 14f * d
+            edge.strokeWidth = 1f * d
+            r.set(0.5f * d, 0.5f * d, w - 0.5f * d, h - 0.5f * d)
+            fill.color = Retro.withAlpha(Retro.INK, 0.07f)
+            c.drawRoundRect(r, rad, rad, fill)
+            edge.color = Retro.withAlpha(Retro.INK, 0.16f)
+            c.drawRoundRect(r, rad, rad, edge)
+            val list = shapes ?: actions.layoutShapes(which).also { shapes = it }
+            c.save()
+            c.clipRect(r)
+            val done = HashSet<Int>()
+            for (s in list) {
+                if (s.type == -1) {
+                    // The dot.
+                    fill.color = Retro.withAlpha(Retro.INK, 0.55f)
+                    c.drawCircle(s.l * w, s.t * h, 3.5f * d, fill)
+                    continue
+                }
+                if (s.style != 0) {
+                    // A pill or glass (joined ones as one).
+                    if (s.group != 0) {
+                        if (!done.add(s.group)) continue
+                        var any = false
+                        for (o in list) if (o.group == s.group && o.style != 0) {
+                            m.set(o.l * w, o.t * h, o.r * w, o.b * h)
+                            if (!any) u.set(m) else u.union(m)
+                            any = true
+                        }
+                    } else {
+                        u.set(s.l * w, s.t * h, s.r * w, s.b * h)
+                    }
+                    val rr = min(u.height() / 2f, 5f * d)
+                    fill.color = Retro.withAlpha(Retro.INK, 0.15f)
+                    c.drawRoundRect(u, rr, rr, fill)
+                    edge.color = Retro.withAlpha(Retro.INK, 0.3f)
+                    c.drawRoundRect(u, rr, rr, edge)
+                    for (o in list) if (o === s || (s.group != 0 && o.group == s.group)) {
+                        m.set(o.l * w, o.t * h, o.r * w, o.b * h)
+                        val iy = m.height() * (if (o.type == HomeWidgets.CLOCK) 0.24f else 0.36f)
+                        val ix = min(m.height() * 0.45f, m.width() * 0.2f)
+                        m.inset(ix, iy)
+                        fill.color = Retro.withAlpha(Retro.INK, if (o.type == HomeWidgets.CLOCK) 0.8f else 0.5f)
+                        c.drawRoundRect(m, m.height() / 2f, m.height() / 2f, fill)
+                    }
+                    continue
+                }
+                u.set(s.l * w, s.t * h, s.r * w, s.b * h)
+                when (s.type) {
+                    HomeWidgets.CLOCK -> {
+                        u.inset(0f, u.height() * 0.12f)
+                        fill.color = Retro.withAlpha(Retro.INK, 0.85f)
+                        c.drawRoundRect(u, 3f * d, 3f * d, fill)
+                    }
+                    HomeWidgets.VERSE -> {
+                        // A few lines of words.
+                        val lh = max(2f * d, u.height() / 9f)
+                        fill.color = Retro.withAlpha(Retro.INK, 0.45f)
+                        val widths = floatArrayOf(1f, 0.92f, 0.97f, 0.55f)
+                        for (k in widths.indices) {
+                            val y = u.top + k * lh * 2f
+                            if (y + lh > u.bottom) break
+                            m.set(u.left, y, u.left + u.width() * widths[k], y + lh)
+                            c.drawRoundRect(m, lh / 2f, lh / 2f, fill)
+                        }
+                    }
+                    HomeWidgets.STRIPE -> {
+                        val n = Retro.STRIPE.size
+                        val sw = u.width() / n
+                        val sy = u.centerY()
+                        for (k in 0 until n) {
+                            fill.color = Retro.STRIPE[k]
+                            c.drawRect(u.left + k * sw, sy - 1.2f * d, u.left + (k + 1) * sw, sy + 1.2f * d, fill)
+                        }
+                    }
+                    HomeWidgets.DIVIDER -> {
+                        fill.color = Retro.withAlpha(Retro.INK, 0.4f)
+                        c.drawRect(u.left, u.centerY() - 0.5f * d, u.right, u.centerY() + 0.5f * d, fill)
+                    }
+                    else -> {
+                        val bh = max(2f * d, min(u.height(), u.width()) * 0.5f)
+                        if (u.height() >= u.width()) {
+                            m.set(u.centerX() - bh / 2f, u.top, u.centerX() + bh / 2f, u.bottom)
+                        } else {
+                            m.set(u.left, u.centerY() - bh / 2f, u.right, u.centerY() + bh / 2f)
+                        }
+                        fill.color = Retro.withAlpha(Retro.INK, 0.5f)
+                        c.drawRoundRect(m, bh / 2f, bh / 2f, fill)
+                    }
+                }
+            }
+            c.restore()
+        }
+    }
+
     /** A rounded group of rows, under an optional small heading. */
     private fun group(heading: String? = null) {
         val p = building ?: return
@@ -642,6 +811,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         pillRow("Built-in layout", listOf("Tidy", "Classic"), "tidy classic",
             sub = { if (HomeWidgets.load(store) != null) "You've arranged your own, so this is used only if you go back" else null },
             get = { store.homeLayout.coerceIn(0, 1) }, set = { store.homeLayout = it })
+        group("READY-MADE LAYOUTS")
+        layoutRow()
         group("ON THE HOME SCREEN")
         switchRow("Status bar", { "Time, battery and signal along the top" }, "status bar notifications icons top",
             get = { !store.hideStatusBar }, set = { store.hideStatusBar = !it })

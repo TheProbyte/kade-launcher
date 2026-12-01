@@ -235,6 +235,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             override fun gridChanged() = arc.invalidate()
             override fun setPadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?) = arc.setPiecePadding(p, xDp, yDp)
             override fun padding(p: HomeWidgets.Piece): Pair<Float, Float> = arc.piecePadding(p)
+            override fun setTurn(p: HomeWidgets.Piece, v: Int) = arc.setPieceTurn(p, v)
         })
         root.addView(widgetBar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
         undoPill.above = { widgetBar.coverBottom() }
@@ -677,6 +678,19 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openCountdown(day: java.time.LocalDate) = calendar.openTo(day)
 
     override fun clockBehindChanged() = updateSubject(true)
+
+    override fun layoutShapes(i: Int): List<HomePieces.Shape> = arc.presetShapes(i)
+
+    override fun useLayout(i: Int) {
+        val before = store.homeWidgetsJson
+        if (!arc.applyPreset(i)) return
+        setup.hide()
+        widgetBar.piecesChanged()
+        undoPill.show("${HomePieces.PRESETS[i].first} layout", Retro.RING[1]) {
+            store.homeWidgetsJson = before
+            arc.invalidate()
+        }
+    }
 
     override fun openWidgetEditor() {
         setup.hide()

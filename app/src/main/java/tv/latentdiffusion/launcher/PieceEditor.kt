@@ -150,6 +150,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     private fun resizing() = mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME || mode == FRAME_W || mode == FRAME_H
 
+    private fun snapReach() = HomeWidgets.SNAP_REACH.getOrElse(env.store.homeSnap) { 1f }
+
     private fun grid(): Float {
         val g = HomeWidgets.GRIDS.getOrElse(env.store.homeGrid) { 0 }
         return g * d
@@ -374,12 +376,17 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             val grow = HomeWidgets.growOf(p)
             val lv = pieces.measure(p)
             if (xDp != null && grow != HomeWidgets.GROW_WIDE && grow != HomeWidgets.GROW_BOTH)
-                p.bw = max(20f, (lv.nw * p.scale + 2f * pieces.padH(p)) / d)
+                p.bw = max(20f, (pieces.ownW(p, lv) + 2f * pieces.padH(p)) / d)
             if (yDp != null && grow != HomeWidgets.GROW_TALL && grow != HomeWidgets.GROW_BOTH)
-                p.bh = max(16f, (lv.nh * p.scale + 2f * pieces.padV(p)) / d)
+                p.bh = max(16f, (pieces.ownH(p, lv) + 2f * pieces.padV(p)) / d)
             syncStretch(p)
         }
-        // The pill keeps its top, and the edge it grows from.
+        keepBox(p, b0)
+        sized(p)
+    }
+
+    /** After a change of size or shape: the pill keeps its top, and the edge it grows from. */
+    private fun keepBox(p: Piece, b0: RectF) {
         val lv = pieces.measure(p)
         val w = lv.box.width()
         val left = when (p.align) {
@@ -388,7 +395,17 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             else -> b0.left
         }
         pieces.moveBoxTo(p, lv, left, b0.top)
+    }
+
+    /** Which way it reads (see [HomeWidgets.TURNS]); it stays where it is. */
+    fun setTurn(p: Piece, v: Int) {
+        val b0 = RectF(pieces.measure(p).box)
+        p.turn = v
+        syncStretch(p)
+        keepBox(p, b0)
+        buzz(TICK)
         sized(p)
+        sizeDone()
     }
 
     fun padding(p: Piece): Pair<Float, Float> = pieces.padH(p) / d to pieces.padV(p) / d
@@ -740,13 +757,16 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private fun moveBy(dx: Float, dy: Float) {
         rawL += dx
         rawT += dy
-        // Going fast slides past lines; slowing down catches them.
+        // Going fast slides past lines; slowing down catches them. Matching a spacing that's already
+        // there reaches further and holds on even when you're moving, since that's the hard one to hit.
         val slow = (1.25f - 0.6f * speed).coerceIn(0.35f, 1f)
-        val thr = (if (fine) 2.5f else 5f) * d * slow
+        val reach = snapReach()
+        val thr = (if (fine) 2.5f else 5f) * d * slow * reach
+        val eqThr = (if (fine) 3.5f else 8f) * d * max(slow, 0.75f) * reach
         val lockX = ax.lock
         val lockY = ay.lock
-        var left = solve(ax, rawL, moveW, candsX(rawL, rawT, moveW, moveH), thr)
-        var top = solve(ay, rawT, moveH, candsY(left, rawT, moveW, moveH), thr)
+        var left = if (reach > 0f) solve(ax, rawL, moveW, candsX(rawL, rawT, moveW, moveH), thr, eqThr) else { ax.reset(); rawL }
+        var top = if (reach > 0f) solve(ay, rawT, moveH, candsY(left, rawT, moveW, moveH), thr, eqThr) else { ay.reset(); rawT }
         left = left.coerceIn(min(0f, view.width - moveW), max(0f, view.width - moveW))
         top = top.coerceIn(min(0f, view.height - moveH), max(0f, view.height - moveH))
         // Hopping onto (or off) a line eases over instead of jumping; otherwise it's exactly with your finger.
@@ -910,6 +930,10 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             if (o.centerY() < mid && (tN == null || o.bottom > tN.bottom)) tN = o
             if (o.centerY() > mid && (bN == null || o.top < bN.top)) bN = o
         }
+        // Nothing straight above or below: the nearest one still sets a spacing to match (stacks often
+        // don't line up side to side).
+        if (tN == null) for (o in others) if (o.bottom <= top + 0.5f && (tN == null || o.bottom > tN.bottom)) tN = o
+        if (bN == null) for (o in others) if (o.top >= top + h - 0.5f && (bN == null || o.top < bN.top)) bN = o
         if (tN != null && bN != null && bN.top - tN.bottom > h + 2f) out.add(Cand((tN.bottom + bN.top) / 2f, 1, EQUAL, tN, bN))
         for (gp in colGaps) {
             if (tN != null && gp.a !== tN) out.add(Cand(tN.bottom + gp.g, 0, EQUAL, gp.a, gp.b, tN))
@@ -944,13 +968,26 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
      * snaps; it lets go a little further out, and that line then stays quiet until you're well
      * away from it (so you can still leave a hair's gap). Grid lines give way to real alignments.
      */
-    private fun solve(axis: Axis, raw: Float, size: Float, cands: List<Cand>, thr: Float): Float {
+    private fun solve(axis: Axis, raw: Float, size: Float, cands: List<Cand>, thr: Float, eqThr: Float = thr): Float {
         val lk = axis.lock
         if (lk != null) {
             val cur = cands.firstOrNull { same(it, lk) }
             if (cur != null) {
                 val want = cur.v - edgeAt(0f, size, cur.edge)
-                if (abs(raw - want) <= thr * 1.3f + 0.5f * d) {
+                val hold = (if (cur.kind == EQUAL) eqThr else thr) * 1.3f + 0.5f * d
+                if (abs(raw - want) <= hold) {
+                    // An even spacing close by takes over from an edge line it was sitting on.
+                    if (cur.kind != EQUAL) {
+                        val eq = cands.firstOrNull { cd ->
+                            cd.kind == EQUAL && !same(cd, cur) && abs(edgeAt(raw, size, cd.edge) - cd.v) <= eqThr * 0.8f &&
+                                axis.muted.none { abs(it[0] - cd.v) < 1f && it[1].toInt() == cd.edge }
+                        }
+                        if (eq != null) {
+                            axis.lock = eq
+                            buzz(SOFT)
+                            return eq.v - edgeAt(0f, size, eq.edge)
+                        }
+                    }
                     axis.lock = cur
                     return want
                 }
@@ -961,12 +998,14 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val quiet = 12f * d
         axis.muted.removeAll { abs(edgeAt(raw, size, it[1].toInt()) - it[0]) > quiet }
         var best: Cand? = null
-        var bestD = thr
+        var bestD = Float.MAX_VALUE
         for (cd in cands) {
             if (axis.muted.any { abs(it[0] - cd.v) < 1f && it[1].toInt() == cd.edge }) continue
-            var dd = abs(edgeAt(raw, size, cd.edge) - cd.v)
-            if (cd.kind == GRID) dd += 1.5f * d else if (cd.kind == EQUAL) dd -= 0.3f * d
-            if (dd < bestD) { bestD = dd; best = cd }
+            val dd = abs(edgeAt(raw, size, cd.edge) - cd.v)
+            if (dd > (if (cd.kind == EQUAL) eqThr else thr)) continue
+            // Even spacing first, then real lines, the grid last.
+            val rank = dd + when (cd.kind) { EQUAL -> -3f * d; GRID -> 1.5f * d; else -> 0f }
+            if (rank < bestD) { bestD = rank; best = cd }
         }
         if (best != null) {
             axis.lock = best
@@ -1000,8 +1039,13 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private fun handlePoint(p: Piece, lv: HomePieces.Live, h: Int): FloatArray? {
         outline(lv, r1)
         r1.offset(lv.offX, lv.offY)
-        // A pill reshapes from all three: corner (freely), side (wider) and bottom (taller).
-        val grow = if (p.style != 0) HomeWidgets.GROW_BOTH else HomeWidgets.growOf(p)
+        // A pill reshapes from all three: corner (freely), side (wider) and bottom (taller). Turned on
+        // its side without one, it just sizes from the corner.
+        val grow = when {
+            p.style != 0 -> HomeWidgets.GROW_BOTH
+            lv.rot != 0 -> HomeWidgets.GROW_SCALE
+            else -> HomeWidgets.growOf(p)
+        }
         val sideX = if (p.align == 2) r1.left else r1.right
         return when (h) {
             1 -> floatArrayOf(sideX, max(r1.bottom, r1.centerY() + 22f * d))
@@ -1032,8 +1076,9 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         startB.set(lv.box)
         startC.set(lv.content)
         s0 = p.scale
-        nw0 = lv.nw
-        nh0 = lv.nh
+        // Its own size as it sits (turned on its side, that's the other way round).
+        nw0 = if (lv.rot != 0) lv.nh else lv.nw
+        nh0 = if (lv.rot != 0) lv.nw else lv.nh
         vfx = x
         vfy = y
         // Where on the handle you took hold of it (against the pill's own edge), so it doesn't jump.
@@ -1105,7 +1150,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val k = HomeWidgets.kind(p.type)
         vfx += dx
         vfy += dy
-        val thr = (if (fine) 2.5f else 5f) * d
+        val thr = (if (fine) 2.5f else 5f) * d * snapReach()
         val fx = vfx - grabX
         val fy = vfy - grabY
         when (mode) {
@@ -1220,7 +1265,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     /** An exact pill sits centred on what's inside; move what's inside so the pill's top stays at [top]. */
     private fun keepTop(p: Piece, top: Float) {
         val lv = pieces.measure(p)
-        val ch = lv.nh * p.scale // its own height, not shrunk to fit
+        val ch = pieces.ownH(p, lv) // its own height, not shrunk to fit
         val want = top + p.bh * d / 2f - ch / 2f
         p.y = want / view.height.toFloat().coerceAtLeast(1f)
         pieces.place(p, lv)
@@ -1232,10 +1277,12 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val k = HomeWidgets.kind(p.type)
         val grow = HomeWidgets.growOf(p)
         val s = p.scale.coerceAtLeast(0.1f)
-        if (grow == HomeWidgets.GROW_WIDE || grow == HomeWidgets.GROW_BOTH)
-            p.w = max(k.minW, (p.bw * d - 2f * pieces.padH(p)) / s / d)
-        if (grow == HomeWidgets.GROW_TALL || grow == HomeWidgets.GROW_BOTH)
-            p.h = max(k.minH, (p.bh * d - 2f * pieces.padV(p)) / s / d)
+        // On its side, its own width runs up the pill.
+        val turned = pieces.measure(p).rot != 0
+        val roomW = if (turned) p.bh * d - 2f * pieces.padV(p) else p.bw * d - 2f * pieces.padH(p)
+        val roomH = if (turned) p.bw * d - 2f * pieces.padH(p) else p.bh * d - 2f * pieces.padV(p)
+        if (grow == HomeWidgets.GROW_WIDE || grow == HomeWidgets.GROW_BOTH) p.w = max(k.minW, roomW / s / d)
+        if (grow == HomeWidgets.GROW_TALL || grow == HomeWidgets.GROW_BOTH) p.h = max(k.minH, roomH / s / d)
         pieces.measure(p)
     }
 

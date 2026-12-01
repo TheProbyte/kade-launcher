@@ -449,6 +449,10 @@ class Store(ctx: Context) {
     var homeGrid: Int
         get() = int("home_grid", 0)
         set(v) = setInt("home_grid", v)
+    /** How keenly pieces snap while arranging (index into HomeWidgets.SNAP_NAMES; 2 = normal). */
+    var homeSnap: Int
+        get() = int("home_snap", 2)
+        set(v) = setInt("home_snap", v)
     /** Pieces dragged up against each other join into one pill. */
     var joinPills: Boolean
         get() = prefs.getBoolean("join_pills", true)

@@ -2245,6 +2245,33 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun pieceSizeDone() = editor.sizeDone()
     fun setPiecePadding(p: HomeWidgets.Piece, xDp: Float?, yDp: Float?) = editor.setPadding(p, xDp, yDp)
     fun piecePadding(p: HomeWidgets.Piece): Pair<Float, Float> = editor.padding(p)
+    fun setPieceTurn(p: HomeWidgets.Piece, v: Int) = editor.setTurn(p, v)
+
+    /** Where the dot's quick apps sit, for ready-made layouts to keep clear of. */
+    private fun quickZone(): RectF {
+        val rq = quickRadius + quickR0 + 8f * d
+        return RectF(ax - rq, ay - rq, ax + rq, ay + rq)
+    }
+
+    /** Rough shapes of ready-made layout [which], for its picture in Settings. */
+    fun presetShapes(which: Int): List<HomePieces.Shape> {
+        if (width == 0 || height == 0) return emptyList()
+        val out = ArrayList(pieces.presetShapes(which, quickZone()))
+        // And the dot, so you can see where it sits against them.
+        out.add(HomePieces.Shape(ax / width, ay / height, ax / width, ay / height, 0, -1, 0))
+        return out
+    }
+
+    /** Puts ready-made layout [which] on the home screen (it's yours to change from there). */
+    fun applyPreset(which: Int): Boolean {
+        if (width == 0) return false
+        val list = pieces.presetLayout(which, quickZone())
+        if (list.isEmpty()) return false
+        HomeWidgets.save(host.prefs, list)
+        pieces.arriving(list)
+        invalidate()
+        return true
+    }
 
     private fun drawPiecesTop(c: Canvas, layout: MutableList<HomeWidgets.Piece>, a: Float) {
         pieces.editing = editingWidgets

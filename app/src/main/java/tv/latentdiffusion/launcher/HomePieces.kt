@@ -71,6 +71,8 @@ class HomePieces(private val view: View, private val env: Env) {
         var nh = 0f
         /** Below 1 when an exact pill is smaller than what's inside: it's drawn this much smaller to fit. */
         var fit = 1f
+        /** Turned on its side: -90 reads upward, 90 downward, 0 upright. */
+        var rot = 0
         /** Nothing to show right now (it's just a placeholder while editing). */
         var empty = false
         val appear = Spring(1f, 260f, 0.62f)
@@ -255,6 +257,10 @@ class HomePieces(private val view: View, private val env: Env) {
                 val sh = if (g != 0) groupShade(p, lv, alpha) else backing(c, p, lv, alpha)
                 if (sh > 0.01f) setShadows(sh)
                 c.translate(inner.left, inner.top)
+                when (lv.rot) {
+                    -90 -> { c.translate(0f, inner.height()); c.rotate(-90f) }
+                    90 -> { c.translate(inner.width(), 0f); c.rotate(90f) }
+                }
                 val es = p.scale * lv.fit
                 c.scale(es, es)
                 if (render(c, p, alpha, lv)) moving = true
@@ -378,7 +384,7 @@ class HomePieces(private val view: View, private val env: Env) {
         val list = pieces ?: return 0f
         val lead = leader(list, backGroup(p, lv)) ?: return 0f
         if (lead.style != 0 || lv.empty) return 0f
-        return env.shadeFor(p.uid, lv.content) * a
+        return (env.shadeFor(p.uid, lv.content) * a * p.shade.coerceIn(0f, 2f)).coerceAtMost(1f)
     }
 
     /** How much room a pill leaves around what's inside it (yours, or the usual amount for its size). */
@@ -410,9 +416,40 @@ class HomePieces(private val view: View, private val env: Env) {
     }
 
     /** Works out where [p] is on screen from its anchor, alignment and size. */
+    /** How [p] is turned right now (-90, 90 or 0). */
+    fun rotationOf(p: Piece, lv: Live): Int {
+        if (!HomeWidgets.turnable(p.type)) return 0
+        return when (p.turn) {
+            1 -> 0
+            2 -> -90
+            3 -> 90
+            else -> {
+                // Auto: a tall exact pill holding something wide turns it to read up the pill. Things that
+                // stretch fill their pill instead, so they stay upright.
+                if (!p.fixed || lv.nw <= 0f || lv.nh <= 0f || HomeWidgets.growOf(p) != HomeWidgets.GROW_SCALE) return 0
+                val aw = p.bw * d - 2f * padH(p)
+                val ah = p.bh * d - 2f * padV(p)
+                val w = lv.nw * p.scale
+                val h = lv.nh * p.scale
+                val upright = min(aw / w, ah / h)
+                val side = min(aw / h, ah / w)
+                // A little give either way, so it doesn't flip back and forth right at the line.
+                val was = lv.rot == -90
+                val tall = if (was) p.bh > p.bw else p.bh > p.bw * 1.15f
+                val better = if (was) side >= upright else side > upright * 1.2f
+                if (tall && better) -90 else 0
+            }
+        }
+    }
+
+    /** Its own width and height on screen (turned if it's on its side), before any shrinking to fit. */
+    fun ownW(p: Piece, lv: Live) = (if (lv.rot != 0) lv.nh else lv.nw) * p.scale
+    fun ownH(p: Piece, lv: Live) = (if (lv.rot != 0) lv.nw else lv.nh) * p.scale
+
     fun place(p: Piece, lv: Live) {
-        val cw = lv.nw * p.scale
-        val ch = lv.nh * p.scale
+        lv.rot = rotationOf(p, lv)
+        val cw = ownW(p, lv)
+        val ch = ownH(p, lv)
         val ax = p.x * view.width
         val left = when (p.align) {
             1 -> ax - cw / 2f
@@ -479,7 +516,8 @@ class HomePieces(private val view: View, private val env: Env) {
             2 -> env.glassPanel(c, back, rad, a)
             else -> {
                 if (lv.empty) return 0f
-                val s = env.shadeFor(p.uid, b) * a
+                // Your own amount (Look → Shadow) on top of what the photo behind it calls for.
+                val s = (env.shadeFor(p.uid, b) * a * p.shade.coerceIn(0f, 2f)).coerceAtMost(1f)
                 if (s > 0.01f) {
                     tmp.set(b.left, b.top - 4f * d, b.right, b.bottom + 4f * d)
                     env.drawShade(c, s, tmp)
@@ -1745,8 +1783,10 @@ class HomePieces(private val view: View, private val env: Env) {
     fun tapAction(p: Piece, x: Float, y: Float): String? {
         val lv = live[p.uid] ?: return null
         val es = (p.scale * lv.fit).coerceAtLeast(0.01f)
-        val lx = (x - lv.content.left) / es
-        val ly = (y - lv.content.top) / es
+        val r = lv.content
+        // Back into its own (upright) coordinates.
+        val lx = when (lv.rot) { -90 -> r.bottom - y; 90 -> y - r.top; else -> x - r.left } / es
+        val ly = when (lv.rot) { -90 -> x - r.left; 90 -> r.right - x; else -> y - r.top } / es
         for (i in lv.hits.indices) {
             if (lv.hits[i].contains(lx, ly)) {
                 val k = lv.keys.getOrElse(i) { "" }
@@ -1960,9 +2000,253 @@ class HomePieces(private val view: View, private val env: Env) {
         return out
     }
 
+    // ================================================================ ready-made layouts
+
+    /** One piece of a layout preview: its spot (0–1 of the screen) and what it is. */
+    class Shape(val l: Float, val t: Float, val r: Float, val b: Float, val style: Int, val type: Int, val group: Int)
+
+    /** A ready-made layout's pieces as rough shapes, for its picture in Settings. */
+    fun presetShapes(which: Int, keep: RectF): List<Shape> {
+        val wd = view.width.toFloat().coerceAtLeast(1f)
+        val ht = view.height.toFloat().coerceAtLeast(1f)
+        val list = presetLayout(which, keep, forPicture = true)
+        val out = ArrayList<Shape>()
+        for (p in list) {
+            val lv = measure(p)
+            val b = lv.box
+            if (b.isEmpty) continue
+            out.add(Shape(b.left / wd, b.top / ht, b.right / wd, b.bottom / ht, p.style, p.type, p.group))
+        }
+        for (p in list) live.remove(p.uid)
+        return out
+    }
+
+    /**
+     * Ready-made layout [which] (see [PRESETS]), built from the real sizes of everything in it so the
+     * lines and spacings come out exact, and kept clear of the dot's quick apps ([keep]). It's laid
+     * out for the dot on the right and mirrored when yours is on the left.
+     */
+    fun presetLayout(which: Int, keep: RectF, forPicture: Boolean = false): MutableList<Piece> {
+        val wd = view.width.toFloat()
+        val ht = view.height.toFloat()
+        val out = ArrayList<Piece>()
+        if (wd <= 0f || ht <= 0f) return out
+        val wasEditing = editing
+        // Measured as while arranging, so things that are empty right now (no music) still take their room.
+        editing = true
+        refreshTime()
+        var uid = PRESET_UID
+        fun add(type: Int, setup: Piece.() -> Unit = {}): Piece {
+            val p = Piece(uid++, type, 0f, 0f)
+            p.setup()
+            out.add(p)
+            return p
+        }
+        fun box(p: Piece): RectF = RectF(measure(p).box)
+        fun content(p: Piece): RectF = RectF(measure(p).content)
+        fun put(p: Piece, left: Float, top: Float) { val lv = measure(p); moveBoxTo(p, lv, left, top) }
+        fun shift(p: Piece, dx: Float, dy: Float) { val lv = measure(p); moveBoxTo(p, lv, lv.box.left + dx, lv.box.top + dy) }
+        /** Exact pill sizes: its own width, and the taller of their heights (so joined ones are one clean pill). */
+        fun sameHeight(vararg ps: Piece) {
+            val h = ps.maxOf { box(it).height() }
+            for (q in ps) { val b = box(q); q.bw = b.width() / d; q.bh = h / d }
+        }
+        /** [a] at (left, top) and [b] just after it on the same line, as one joined pill (group [g]). */
+        fun pair(a: Piece, b: Piece, left: Float, top: Float, gap: Float, g: Int) {
+            a.group = g; b.group = g
+            sameHeight(a, b)
+            put(a, left, top)
+            val ac = content(a)
+            val bc = content(b)
+            shift(b, ac.right + gap - bc.left, ac.centerY() - bc.centerY())
+        }
+        /** A card: an exact glass pill [w] wide, fitting what's inside up and down plus [padV] dp. */
+        fun card(p: Piece, w: Float, padV: Float = 14f) {
+            p.style = 2
+            p.padY = padV
+            p.padX = 18f
+            val c = measure(p)
+            p.bw = w / d
+            p.bh = (ownH(p, c) + 2f * padV * d) / d
+        }
+
+        // Laid out for the dot on the right: what's beside its quick apps, and above them.
+        val right = keep.centerX() >= wd / 2f
+        val k = if (right) RectF(keep) else RectF(wd - keep.right, keep.top, wd - keep.left, keep.bottom)
+        val L = padX
+        val T = topY
+        val fullW = wd - 2f * L
+        val beside = (k.left - 18f * d - L).coerceAtMost(fullW)
+        val low = ht - 96f * d
+
+        /** The verse, low on the left beside the quick apps (or above them when there's no room beside). */
+        fun verseLow(setup: Piece.() -> Unit = {}): Piece {
+            val v = add(HomeWidgets.VERSE) { scale = 0.95f; setup() }
+            if (beside >= 170f * d) {
+                v.w = beside / v.scale / d
+                val b = box(v)
+                put(v, L, low - b.height())
+            } else {
+                v.w = fullW / v.scale / d
+                val b = box(v)
+                put(v, L, k.top - 20f * d - b.height())
+            }
+            return v
+        }
+
+        when (which) {
+            // Morning: a big clock, the date, battery and glucose in one glass pill, the verse low.
+            0 -> {
+                val clock = add(HomeWidgets.CLOCK) { scale = 1.12f }
+                put(clock, L - 4f * d, T - 4f * d)
+                val date = add(HomeWidgets.DATE) { color = 2 }
+                put(date, L, box(clock).bottom + 2f * d)
+                val bat = add(HomeWidgets.BATTERY) { style = 2 }
+                val glu = add(HomeWidgets.GLUCOSE) { style = 2 }
+                pair(bat, glu, L, box(date).bottom + 18f * d, 22f * d, 1)
+                val v = verseLow()
+                val bar = add(HomeWidgets.STRIPE) { w = 56f }
+                put(bar, L, box(v).top - 22f * d)
+            }
+            // Centered: everything down the middle, with a fading line under the date.
+            1 -> {
+                val cx = wd / 2f
+                fun center(p: Piece, top: Float) { p.align = 1; p.x = 0.5f; val b = box(p); put(p, cx - b.width() / 2f, top) }
+                val clock = add(HomeWidgets.CLOCK) { scale = 1.3f }
+                center(clock, T + 6f * d)
+                val date = add(HomeWidgets.DATE) { case = 1; color = 2; scale = 0.9f }
+                center(date, box(clock).bottom + 2f * d)
+                val line = add(HomeWidgets.DIVIDER) { w = 44f; opt.put("line", 3).put("weight", 0) }
+                center(line, box(date).bottom + 14f * d)
+                val wx = add(HomeWidgets.WEATHER) { style = 2 }
+                val glu = add(HomeWidgets.GLUCOSE) { style = 2 }
+                pair(wx, glu, 0f, box(line).bottom + 14f * d, 22f * d, 1)
+                val span = box(glu).right - box(wx).left
+                val dx = cx - span / 2f - box(wx).left
+                shift(wx, dx, 0f); shift(glu, dx, 0f)
+                val now = add(HomeWidgets.NOW) { color = 1 }
+                center(now, box(glu).bottom + 16f * d)
+                val v = add(HomeWidgets.VERSE) { scale = 0.92f; w = min(fullW, 300f * d) / 0.92f / d }
+                center(v, box(now).bottom + 34f * d)
+                // Only where it clears the quick apps; otherwise it sits low on the left instead.
+                if (box(v).bottom > k.top - 12f * d && box(v).right > k.left) {
+                    out.remove(v)
+                    live.remove(v.uid)
+                    verseLow()
+                }
+            }
+            // Glass stack: matching cards, one width, even gaps.
+            2 -> {
+                val gap = 12f * d
+                val clock = add(HomeWidgets.CLOCK) { scale = 0.86f; align = 1 }
+                val detail = add(HomeWidgets.WEATHER_DETAIL)
+                val graph = add(HomeWidgets.GLUCOSE_GRAPH)
+                val now = add(HomeWidgets.NOW)
+                fun build(w: Float): Float {
+                    card(clock, w, 16f)
+                    card(detail, w)
+                    graph.style = 2; graph.padX = 18f; graph.padY = 14f
+                    graph.bw = w / d; graph.bh = 92f
+                    graph.w = (w - 36f * d) / d; graph.h = (92f - 28f)
+                    card(now, w, 13f)
+                    var y = T
+                    for (q in listOf(clock, detail, graph, now)) { put(q, L, y); y = box(q).bottom + gap }
+                    return y - gap
+                }
+                val bottom = build(fullW)
+                // Too long to pass the quick apps at full width: narrower, beside them.
+                if (bottom > k.top - 14f * d && beside >= 200f * d) build(beside)
+            }
+            // Sideways: a tall clock up the side, everything else in a column beside it.
+            3 -> {
+                val clock = add(HomeWidgets.CLOCK) { scale = 1.25f; turn = 2 }
+                put(clock, L - 6f * d, T)
+                val cb = box(clock)
+                val x = cb.right + 18f * d
+                val items = listOf(
+                    add(HomeWidgets.DATE) { case = 1; scale = 0.82f; color = 2 },
+                    add(HomeWidgets.WEATHER),
+                    add(HomeWidgets.BATTERY),
+                    add(HomeWidgets.GLUCOSE),
+                    add(HomeWidgets.NOW),
+                )
+                val total = items.sumOf { box(it).height().toDouble() }.toFloat()
+                val gap = ((cb.height() - 8f * d - total) / (items.size - 1)).coerceIn(8f * d, 30f * d)
+                var y = cb.top + 4f * d
+                for (q in items) { put(q, x, y); y = box(q).bottom + gap }
+                verseLow { color = 1 }
+            }
+            // Quiet: the time in words, a short line, the date and weather, the moon; the verse soft and low.
+            else -> {
+                val clock = add(HomeWidgets.CLOCK) {
+                    opt.put("face", HomeWidgets.FACE_WORDS)
+                    font = 1
+                    w = (fullW - 70f * d) / d
+                }
+                put(clock, L, T + 18f * d)
+                val moon = add(HomeWidgets.MOON) { opt.put("label", false); scale = 0.9f }
+                val mb = box(moon)
+                put(moon, wd - L - mb.width(), box(clock).top + 6f * d)
+                val line = add(HomeWidgets.DIVIDER) { w = 36f; color = 4; opt.put("line", 0).put("weight", 1) }
+                put(line, L, box(clock).bottom + 18f * d)
+                val date = add(HomeWidgets.DATE) { case = 2; color = 2 }
+                put(date, L, box(line).bottom + 14f * d)
+                val wx = add(HomeWidgets.WEATHER) { case = 2; color = 2 }
+                val dc = content(date)
+                val wc = content(wx)
+                shift(wx, dc.right + 16f * d - wc.left, dc.centerY() - wc.centerY())
+                val now = add(HomeWidgets.NOW) { case = 2; color = 2 }
+                put(now, L, box(date).bottom + 10f * d)
+                verseLow { color = 2; case = 2; scale = 0.9f }
+            }
+        }
+
+        // Mirrored for the dot on the left: each piece swaps sides and grows the other way.
+        if (!right) {
+            for (p in out) {
+                val lv = measure(p)
+                val b = RectF(lv.box)
+                p.align = 2 - p.align
+                p.x = when (p.align) { 1 -> lv.content.centerX(); 2 -> lv.content.right; else -> lv.content.left } / wd
+                place(p, lv)
+                moveBoxTo(p, lv, wd - b.right, b.top)
+            }
+        }
+        editing = wasEditing
+        if (forPicture) return out
+        // Numbered from 1, the way a saved layout is.
+        for (p in out) live.remove(p.uid)
+        out.forEachIndexed { i, p -> p.uid = i + 1 }
+        return out
+    }
+
+    /** A new layout just went in: forget the old pieces' state, and let the new ones arrive one after another. */
+    fun arriving(list: List<Piece>) {
+        live.clear()
+        val now = android.os.SystemClock.uptimeMillis()
+        list.forEachIndexed { i, p ->
+            val lv = live(p.uid)
+            lv.started = true
+            lv.joinA.snap(if (p.group != 0) 1f else 0f)
+            lv.appear.snap(0f)
+            lv.appear.to(1f, 140L + 70L * i, now)
+        }
+        view.invalidate()
+    }
+
     companion object {
         private const val ROLL_MS = 900L
         /** The smallest what's inside gets to fit an exact pill. */
         const val MIN_FIT = 0.3f
+        /** Pieces of a layout being worked out (kept clear of real ones). */
+        private const val PRESET_UID = 90001
+        /** The ready-made layouts: name and a line about each. */
+        val PRESETS = arrayOf(
+            "Morning" to "Clock, battery, glucose and the verse",
+            "Centered" to "Everything down the middle",
+            "Glass stack" to "Matching glass cards, evenly spaced",
+            "Sideways" to "A tall clock up the side",
+            "Quiet" to "The time in words, and not much else",
+        )
     }
 }
