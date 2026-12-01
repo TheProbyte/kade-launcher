@@ -56,6 +56,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun backdropBitmap(): Bitmap?
         fun backdropBlurred(): Bitmap?
         val glance: Glance
+        val glucose: Glucose
+        fun openGlucoseApp()
         fun slotFolder(ring: Int, slot: Int): FolderInfo?
         fun editFolder(ring: Int, slot: Int)
         fun expandShade()
@@ -122,6 +124,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val menuRowH get() = 50f * d
     private val menuHeadH get() = 36f * d
     private val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val lensFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
         setSaturation(0.8f)
@@ -179,6 +182,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val dateRect = RectF()
     private val weatherRect = RectF()
     private val musicRect = RectF()
+    private val glucoseRect = RectF()
+    private val tetherDrop = android.graphics.Path()
     private var lastTapTime = 0L
     private var lastTapX = 0f
     private var lastTapY = 0f
@@ -563,6 +568,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 clockRect.contains(x, y) -> { buzz(TICK); host.openClock(); return }
                 weatherRect.contains(x, y) -> { buzz(TICK); host.openWeather(); return }
                 musicRect.contains(x, y) -> { buzz(TICK); host.openPlayer(); return }
+                glucoseRect.contains(x, y) -> { buzz(TICK); host.openGlucoseApp(); return }
                 dateRect.contains(x, y) -> { buzz(TICK); host.openCalendar(); return }
             }
         }
@@ -1020,7 +1026,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private fun drawRestTop(c: Canvas) {
         val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f))
         if (a <= 0.01f) {
-            clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty()
+            clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty()
             return
         }
         c.save()
@@ -1079,6 +1085,46 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.drawRoundRect(RectF(bx + 2f * d, by + 2f * d, bx + 2f * d + max(1.5f * d, inner), by + bh - 2f * d), 1.5f * d, 1.5f * d, fill)
             hintPaint.color = Retro.withAlpha(Retro.DIM, a)
             c.drawText("${g.batteryPct}%", bx + bw + 9f * d, by + bh - 0.5f * d, hintPaint)
+        }
+
+        // Glucose (Dexcom): a small drop, the number and its trend arrow. Tap: Dexcom.
+        val gl = host.glucose
+        val gv = gl.value
+        if (gl.enabled && gv != null) {
+            val afterBattery = if (p.showBattery && g.batteryPct >= 0) {
+                padX + Retro.STRIPE.size * 30f * d + 14f * d + 22f * d + 9f * d + hintPaint.measureText("${g.batteryPct}%") + 18f * d
+            } else {
+                padX + Retro.STRIPE.size * 30f * d + 14f * d
+            }
+            val ageMin = ((System.currentTimeMillis() - gl.takenAt) / 60000L).toInt()
+            val stale = ageMin >= 15
+            val col = when {
+                gv < 70 -> Retro.RING[3]
+                gv > 180 -> Retro.RING[1]
+                else -> Retro.INK
+            }
+            val ga = a * (if (stale) 0.45f else 1f)
+            val cy = sy + 3f * d
+            // drop
+            val dr = 4.2f * d
+            val dropX = afterBattery + dr
+            tetherDrop.reset()
+            tetherDrop.addCircle(dropX, cy + 1.2f * d, dr, android.graphics.Path.Direction.CW)
+            tetherDrop.moveTo(dropX - dr * 0.86f, cy - 0.6f * d)
+            tetherDrop.lineTo(dropX, cy - dr * 2.1f)
+            tetherDrop.lineTo(dropX + dr * 0.86f, cy - 0.6f * d)
+            tetherDrop.close()
+            fill.color = Retro.withAlpha(col, ga)
+            c.drawPath(tetherDrop, fill)
+            datePaint.textSize = 15f * d
+            datePaint.color = Retro.withAlpha(col, ga)
+            val txt = "$gv ${Glucose.arrow(gl.trend)}".trim() + if (stale) "  ${ageMin}m" else ""
+            val tx = dropX + dr + 7f * d
+            c.drawText(txt, tx, cy + 5.5f * d, datePaint)
+            glucoseRect.set(afterBattery - 8f * d, cy - 18f * d, tx + datePaint.measureText(txt) + 8f * d, cy + 16f * d)
+            datePaint.textSize = 16f * d
+        } else {
+            glucoseRect.setEmpty()
         }
 
         // Now playing (only while something plays; tap: the player)
@@ -1438,25 +1484,37 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         for (r in 0 until rings) for (j in 0 until slots) {
             val p = slotP[r][j].value
             if (p <= 0.01f) continue
-            // Melt: each app swells up out of the glass where it sits, and sinks back into it.
-            // While low it's squashed flat and spread along the band; as it rises it rounds into a dome.
+            // Bubble: each app pushes forward out of the glass where it sits, like a blown-glass bubble
+            // rising toward you, and sinks back into the surface when you switch rings.
             val at = slotPt(j)
             val sel = slotSel[r][j].value
             val radius = slotR0 * (1f + 0.22f * sel)
             val rise = p.coerceAtLeast(0f)
-            val flat = (1f - rise).coerceIn(0f, 1f)
-            val alongBand = (rise.coerceAtMost(1f) * 0.75f + 0.25f + flat * 0.9f) * (if (rise > 1f) 1f + (rise - 1f) * 0.4f else 1f)
-            val outOfBand = rise
-            val tangent = Math.toDegrees(atan2((at.y - ay).toDouble(), (at.x - ax).toDouble())).toFloat() + 90f
-            val a = (rise * 2.2f).coerceIn(0f, 1f)
+            val r01 = rise.coerceAtMost(1f)
+            val a = (rise * 1.8f).coerceIn(0f, 1f)
+            // A soft shadow that drops away as the bubble lifts off the glass.
+            if (r01 > 0.05f) {
+                val sx = at.x + 2f * d * r01
+                val sy = at.y + 5f * d * r01
+                shadowPaint.shader = android.graphics.RadialGradient(
+                    sx, sy, radius * 1.25f,
+                    intArrayOf(Retro.withAlpha(Color.BLACK, 0.32f * r01), Color.TRANSPARENT),
+                    floatArrayOf(0.55f, 1f), Shader.TileMode.CLAMP,
+                )
+                c.drawCircle(sx, sy, radius * 1.25f, shadowPaint)
+            }
+            // The glass around its base bulges: a faint ring spreading out as it surfaces.
+            if (rise < 1f) {
+                stroke.color = Retro.withAlpha(Retro.INK, 0.22f * (1f - r01) * a)
+                stroke.strokeWidth = 1.2f * d
+                c.drawCircle(at.x, at.y, radius * (0.55f + 0.75f * r01), stroke)
+            }
+            val scale = 0.35f + 0.65f * rise
             c.save()
-            c.translate(at.x, at.y)
-            c.rotate(tangent)
-            c.scale(alongBand, outOfBand)
-            c.rotate(-tangent)
+            c.scale(scale, scale, at.x, at.y)
             val fold = host.slotFolder(r, j)
-            if (fold != null) drawFolderCircle(c, fold, 0f, 0f, radius, a, sel, Retro.RING[r])
-            else drawAppCircle(c, host.slotApp(r, j), 0f, 0f, radius, a, sel, Retro.RING[r])
+            if (fold != null) drawFolderCircle(c, fold, at.x, at.y, radius, a, sel, Retro.RING[r])
+            else drawAppCircle(c, host.slotApp(r, j), at.x, at.y, radius, a, sel, Retro.RING[r])
             c.restore()
         }
     }

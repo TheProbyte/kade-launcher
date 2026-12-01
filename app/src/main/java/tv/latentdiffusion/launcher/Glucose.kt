@@ -1,0 +1,210 @@
+package tv.latentdiffusion.launcher
+
+import android.os.Handler
+import android.os.Looper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Encrypts small secrets with a key that lives in the phone's hardware keystore. */
+object Secret {
+    private const val ALIAS = "kade_dexcom"
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        kg.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build(),
+        )
+        return kg.generateKey()
+    }
+
+    fun encrypt(plain: String): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key())
+        return Base64.encodeToString(c.iv + c.doFinal(plain.toByteArray()), Base64.NO_WRAP)
+    }
+
+    fun decrypt(blob: String?): String? = try {
+        val b = Base64.decode(blob ?: return null, Base64.NO_WRAP)
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12))
+        String(c.doFinal(b, 12, b.size - 12))
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * Live glucose from Dexcom Share (the service Dexcom Follow uses), signed in with the sharer's
+ * own Dexcom account. US servers, mg/dL. Polls every 5 minutes while the home screen is showing.
+ * Unofficial: Dexcom can change it. For glancing only, not for treatment decisions.
+ */
+class Glucose(private val store: Store, private val onChange: () -> Unit) {
+
+    var value: Int? = null
+        private set
+    var trend: String = ""
+        private set
+    /** When the reading was taken (ms since epoch). */
+    var takenAt: Long = 0L
+        private set
+    var lastError: String? = null
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+    private var session: String? = null
+    private var running = false
+    @Volatile private var busy = false
+    private val loop = object : Runnable {
+        override fun run() {
+            refresh()
+            if (running) main.postDelayed(this, 5L * 60 * 1000)
+        }
+    }
+
+    val enabled get() = store.dexcomUser != null && store.dexcomPass != null
+
+    fun start() {
+        if (running) return
+        running = true
+        main.removeCallbacks(loop)
+        main.post(loop)
+    }
+
+    fun stop() {
+        running = false
+        main.removeCallbacks(loop)
+    }
+
+    fun signOut() {
+        store.dexcomUser = null
+        store.dexcomPass = null
+        session = null
+        value = null
+        lastError = null
+        onChange()
+    }
+
+    /** Fetches now (in the background). [report] hears a short status when given. */
+    fun refresh(report: ((String) -> Unit)? = null) {
+        if (!enabled || busy) return
+        busy = true
+        Thread {
+            val msg = try {
+                fetch()
+                lastError = null
+                val v = value
+                if (v == null) "Signed in, but no reading in the last half hour." else "Connected: $v mg/dL ${arrow(trend)}"
+            } catch (e: Exception) {
+                lastError = e.message ?: "couldn't reach Dexcom"
+                "Dexcom: ${lastError}"
+            } finally {
+                busy = false
+            }
+            main.post {
+                onChange()
+                report?.invoke(msg)
+            }
+        }.start()
+    }
+
+    private fun fetch() {
+        if (session == null) login()
+        try {
+            readLatest()
+        } catch (e: SessionExpired) {
+            login()
+            readLatest()
+        }
+    }
+
+    private class SessionExpired : Exception()
+
+    private fun login() {
+        val user = store.dexcomUser ?: throw IllegalStateException("not signed in")
+        val pass = Secret.decrypt(store.dexcomPass) ?: throw IllegalStateException("password unreadable, sign in again")
+        val accountId = unquote(post("General/AuthenticatePublisherAccount", JSONObject()
+            .put("accountName", user).put("password", pass).put("applicationId", APP_ID).toString()))
+        val s = unquote(post("General/LoginPublisherAccountById", JSONObject()
+            .put("accountId", accountId).put("password", pass).put("applicationId", APP_ID).toString()))
+        if (s.isBlank() || s == NULL_ID) throw IllegalStateException("sign-in failed")
+        session = s
+    }
+
+    private fun readLatest() {
+        val q = "?sessionId=" + URLEncoder.encode(session, "UTF-8") + "&minutes=30&maxCount=1"
+        val body = try {
+            post("Publisher/ReadPublisherLatestGlucoseValues$q", "{}")
+        } catch (e: IllegalStateException) {
+            if ((e.message ?: "").contains("Session", ignoreCase = true)) throw SessionExpired() else throw e
+        }
+        val arr = JSONArray(body)
+        if (arr.length() == 0) { value = null; return }
+        val r = arr.getJSONObject(0)
+        value = r.getInt("Value")
+        trend = r.opt("Trend")?.toString() ?: ""
+        takenAt = Regex("\\d+").find(r.optString("WT"))?.value?.toLongOrNull() ?: System.currentTimeMillis()
+    }
+
+    private fun post(path: String, json: String): String {
+        val c = URL("$BASE/$path").openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.connectTimeout = 15000
+            c.readTimeout = 15000
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("User-Agent", "KadeLauncher")
+            c.outputStream.use { it.write(json.toByteArray()) }
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                val codeName = try { JSONObject(text).optString("Code") } catch (e: Exception) { "" }
+                throw IllegalStateException(when {
+                    codeName.contains("Session") -> "Session expired"
+                    codeName.contains("Password") || codeName.contains("Account") -> "wrong username or password"
+                    codeName.isNotEmpty() -> codeName
+                    else -> "HTTP $code"
+                })
+            }
+            return text
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun unquote(s: String) = s.trim().trim('"')
+
+    companion object {
+        private const val BASE = "https://share2.dexcom.com/ShareWebServices/Services"
+        private const val APP_ID = "d89443d2-327c-4a6f-89e5-496bbb0317db"
+        private const val NULL_ID = "00000000-0000-0000-0000-000000000000"
+
+        fun arrow(trend: String): String = when (trend) {
+            "DoubleUp", "1" -> "⇈"
+            "SingleUp", "2" -> "↑"
+            "FortyFiveUp", "3" -> "↗"
+            "Flat", "4" -> "→"
+            "FortyFiveDown", "5" -> "↘"
+            "SingleDown", "6" -> "↓"
+            "DoubleDown", "7" -> "⇊"
+            else -> ""
+        }
+    }
+}

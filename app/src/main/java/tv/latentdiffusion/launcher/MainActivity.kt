@@ -43,12 +43,14 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var sheet: PickerSheet
     private lateinit var setup: SetupView
     private lateinit var glanceImpl: Glance
+    private lateinit var glucoseImpl: Glucose
     private var backdrop: Bitmap? = null
     @Volatile private var backdropBlur: Bitmap? = null
     private val backdropFile by lazy { File(filesDir, "backdrop.jpg") }
 
     override val prefs: Store get() = store
     override val glance: Glance get() = glanceImpl
+    override val glucose: Glucose get() = glucoseImpl
 
     private val timeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) = arc.invalidate()
@@ -73,6 +75,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         repo.reload()
         loadBackdrop()
         glanceImpl = Glance(this, store) { if (::arc.isInitialized) arc.invalidate() }
+        glucoseImpl = Glucose(store) { if (::arc.isInitialized) arc.invalidate() }
 
         val root = FrameLayout(this)
         arc = ArcView(this, this)
@@ -111,6 +114,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }, Context.RECEIVER_NOT_EXPORTED)
         glanceImpl.start()
+        if (glucoseImpl.enabled) glucoseImpl.start()
         arc.invalidate()
     }
 
@@ -118,6 +122,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         super.onStop()
         arc.clearReveal()
         glanceImpl.stop()
+        glucoseImpl.stop()
         try { unregisterReceiver(timeReceiver) } catch (e: Exception) { }
     }
 
@@ -376,6 +381,72 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openWeather() {
         val app = repo.get(store.weatherApp)
         if (app != null) openApp(app, Rect()) else pickWeatherApp()
+    }
+
+    override fun openGlucoseApp() {
+        val dex = repo.apps.filter { it.component.packageName.startsWith("com.dexcom") }
+        val app = dex.firstOrNull { it.component.packageName.contains("follow") } ?: dex.firstOrNull()
+        if (app != null) openApp(app, Rect()) else toast("Install Dexcom Follow to open it from here.")
+    }
+
+    override fun glucoseOn(): Boolean = glucoseImpl.enabled
+
+    override fun setupGlucose(report: (String) -> Unit) {
+        val theme = android.R.style.Theme_DeviceDefault_Dialog_Alert
+        if (glucoseImpl.enabled) {
+            android.app.AlertDialog.Builder(this, theme)
+                .setTitle("Dexcom glucose")
+                .setMessage("Signed in as ${store.dexcomUser}.")
+                .setPositiveButton("Refresh now") { _, _ -> glucoseImpl.refresh(report) }
+                .setNegativeButton("Sign out") { _, _ ->
+                    glucoseImpl.stop()
+                    glucoseImpl.signOut()
+                    report("Glucose is off and the login was removed.")
+                }
+                .setNeutralButton("Close", null)
+                .show()
+            return
+        }
+        val dd = resources.displayMetrics.density
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding((24 * dd).toInt(), (8 * dd).toInt(), (24 * dd).toInt(), 0)
+        }
+        val user = android.widget.EditText(this).apply {
+            hint = "Her Dexcom username, email or phone"
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        }
+        val pass = android.widget.EditText(this).apply {
+            hint = "Her Dexcom password"
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        box.addView(user)
+        box.addView(pass)
+        android.app.AlertDialog.Builder(this, theme)
+            .setTitle("Show glucose on home")
+            .setMessage("Uses Dexcom Share with the account of the person wearing the sensor (Share must be on in her Dexcom app). " +
+                "The password is encrypted on this phone. Unofficial and for glancing only; use her Dexcom app or meter for decisions.")
+            .setView(box)
+            .setPositiveButton("Connect") { _, _ ->
+                val u = user.text.toString().trim()
+                val pw = pass.text.toString()
+                if (u.isEmpty() || pw.isEmpty()) { report("Enter both the username and password."); return@setPositiveButton }
+                store.dexcomUser = u
+                store.dexcomPass = Secret.encrypt(pw)
+                report("Connecting to Dexcom…")
+                glucoseImpl.refresh { msg ->
+                    report(msg)
+                    if (glucoseImpl.lastError != null && msg.contains("wrong")) {
+                        glucoseImpl.signOut()
+                    } else {
+                        glucoseImpl.start()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun openPlayer() {

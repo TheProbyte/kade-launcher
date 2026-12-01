@@ -127,6 +127,14 @@ class Store(ctx: Context) {
         get() = prefs.getString("weather_app", null)
         set(v) = put("weather_app", v)
 
+    // Dexcom Share (the sharer's own account); the password is stored encrypted (see Secret).
+    var dexcomUser: String?
+        get() = prefs.getString("dexcom_user", null)
+        set(v) = put("dexcom_user", v)
+    var dexcomPass: String?
+        get() = prefs.getString("dexcom_pass", null)
+        set(v) = put("dexcom_pass", v)
+
     // Gestures and layout
     var swipeDownShade: Boolean
         get() = bool("swipe_down_shade", true)
