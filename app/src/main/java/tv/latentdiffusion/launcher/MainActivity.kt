@@ -160,15 +160,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         isResumedNow = true
         if (wasStopped) {
             wasStopped = false
+            settled = false
             returnedAt = android.os.SystemClock.uptimeMillis()
             // If home came back *with* its intent (delivered just before this), there's no late one to wait for.
             homeIntentSinceReturn = homeIntentWhileAway
             homeIntentWhileAway = false
-            if (!sheet.isOpen && !setup.isShowing) {
-                // An app you tapped got cut off on the way (Android flashed the previous app, then home):
-                // open it now instead of leaving you on the home screen.
-                if (!arc.resumeCutOpen()) arc.arrive()
-            }
+            if (!sheet.isOpen && !setup.isShowing) arc.arrive()
         }
         night.update()
         checkWallpaper()
@@ -195,13 +192,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         // finishes. That one isn't you pressing home, so it mustn't cancel or bury an app you just opened.
         val late = !homeIntentSinceReturn && now - returnedAt < SETTLE_MS
         homeIntentSinceReturn = true
-        pendingOpen?.let {
-            // An app was waiting for exactly this: open it now.
-            pendingOpen = null
-            mainHandler.removeCallbacks(it)
-            it.run()
-            return
-        }
+        // An app is waiting for Android to finish settling: this "go home" is part of that settling.
+        if (pendingOpen != null) return
         // Mid-opening, before the app has been handed over: this "go home" is Android settling
         // (it can flash the previous app first), not you. Let the opening finish.
         if (arc.isOpening && !arc.openHandedOver) return
@@ -221,7 +213,19 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     private var returnedAt = 0L
+    /** Android has finished animating the home screen in (safe to hand it an app to open). */
+    private var settled = true
     private var homeIntentSinceReturn = true
+
+    override fun onEnterAnimationComplete() {
+        super.onEnterAnimationComplete()
+        settled = true
+        pendingOpen?.let {
+            pendingOpen = null
+            mainHandler.removeCallbacks(it)
+            it.run()
+        }
+    }
     private var homeIntentWhileAway = false
     private var isResumedNow = false
 
@@ -474,14 +478,14 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun openApp(app: AppEntry, bounds: Rect) {
         val now = android.os.SystemClock.uptimeMillis()
-        // Just came home and Android's late "go home" hasn't arrived yet: wait for it (or a short
-        // deadline) so it can't land on top of this app.
-        val wait = if (homeIntentSinceReturn) 0L else returnedAt + SETTLE_MS - now
+        // Just came home and Android is still finishing its home animation: wait until it says it's
+        // done (or a short deadline). Opening an app before then can get undone by Android.
+        val wait = if (settled) 0L else returnedAt + SETTLE_MS - now
         if (wait > 0L) {
             pendingOpen?.let { mainHandler.removeCallbacks(it) }
             val r = Runnable {
                 pendingOpen = null
-                homeIntentSinceReturn = true
+                settled = true
                 openApp(app, bounds)
             }
             pendingOpen = r
@@ -934,8 +938,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         private const val REQ_LOCATION = 43
         /** A wallpaper is being set (kept across a restart caused by new system colors). */
         @Volatile private var wallpaperBusy = false
-        /** How long after coming home Android may still send its own late "go home". */
-        private const val SETTLE_MS = 900L
+        /** Longest we'll wait after coming home for Android to finish its home animation. */
+        private const val SETTLE_MS = 1200L
         private const val REQ_EXPORT = 44
         private const val REQ_IMPORT = 45
     }

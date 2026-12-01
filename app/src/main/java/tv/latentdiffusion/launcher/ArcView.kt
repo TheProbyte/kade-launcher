@@ -1205,15 +1205,6 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** Drops the color flood instantly (the app it opened now covers us). */
     fun clearReveal() {
-        if (revealing && !revealLaunched) {
-            revealApp?.let {
-                cutApp = it
-                cutColor = revealColor
-                cutX = revealX
-                cutY = revealY
-                cutAt = SystemClock.uptimeMillis()
-            }
-        }
         revealing = false
         revealApp = null
         revealFade.snap(0f)
