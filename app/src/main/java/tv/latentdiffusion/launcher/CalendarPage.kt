@@ -88,8 +88,10 @@ class CalendarPage(
 
     /** The pane's width (the screen), its clear bevelled edge, and the soft shadow it casts past that. */
     private val paneW get() = resources.displayMetrics.widthPixels
-    private val bevel = (14f * d).toInt()
+    private val bevel = 0
     private val shadowW = (26f * d).toInt()
+    /** How far in from the pane's edge the frost thins out into clear glass. */
+    private val clearW = 34f * d
     private val fullW get() = (paneW + bevel + shadowW).toFloat()
 
     init {
@@ -273,6 +275,18 @@ class CalendarPage(
             }
         }
 
+        /** Keeps going from wherever it is now (same speed), just toward a new target. */
+        fun chase(to: Float, cur: Float) {
+            target = to
+            if (!running) {
+                x = cur
+                v = 0f
+                running = true
+                last = 0L
+                android.view.Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+
         fun stop() {
             if (!running) return
             running = false
@@ -312,8 +326,8 @@ class CalendarPage(
     private val loc = IntArray(2)
     private val veil = Paint()
     private val frost = Paint().apply { shader = GlassDrawable.noise(); alpha = 22 }
-    private val bevelLight = Paint()
-    private val seam = Paint()
+    private val clearMask = Paint()
+    private val sheen = Paint()
     private val spec = Paint()
     private val specM = android.graphics.Matrix()
     private val shade = Paint()
@@ -348,19 +362,22 @@ class CalendarPage(
     private fun edgeShaders(h: Int) {
         if (shadersFor == h) return
         shadersFor = h
-        val x0 = paneW.toFloat()
-        val x1 = x0 + bevel
-        // A bevelled edge catches light on both faces and is a little darker in the middle.
-        bevelLight.shader = android.graphics.LinearGradient(x0, 0f, x1, 0f,
-            intArrayOf(Retro.withAlpha(Color.WHITE, 0.16f), Retro.withAlpha(Color.WHITE, 0.03f), Retro.withAlpha(Color.WHITE, 0.2f)),
-            floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
-        seam.color = Retro.withAlpha(Retro.BG, 0.3f)
-        // A highlight that slides along the edge as the pane moves, like light catching it.
+        val x1 = paneW.toFloat()
+        val x0 = x1 - clearW
+        // The frost thins out smoothly toward the edge (no line where it changes).
+        clearMask.shader = android.graphics.LinearGradient(x0, 0f, x1, 0f,
+            intArrayOf(Color.TRANSPARENT, Retro.withAlpha(Color.BLACK, 0.14f), Retro.withAlpha(Color.BLACK, 0.5f), Retro.withAlpha(Color.BLACK, 0.78f)),
+            floatArrayOf(0f, 0.4f, 0.78f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        clearMask.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        // A soft sheen gathering at the edge, where the glass catches the light.
+        sheen.shader = android.graphics.LinearGradient(x0 + clearW * 0.5f, 0f, x1, 0f,
+            Color.TRANSPARENT, Retro.withAlpha(Color.WHITE, 0.09f), android.graphics.Shader.TileMode.CLAMP)
+        // A fine highlight that slides along the edge as the pane moves.
         spec.shader = android.graphics.LinearGradient(0f, -h * 0.5f, 0f, h * 0.5f,
-            intArrayOf(Retro.withAlpha(Color.WHITE, 0.18f), Retro.withAlpha(Color.WHITE, 0.85f), Retro.withAlpha(Color.WHITE, 0.18f)),
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.1f), Retro.withAlpha(Color.WHITE, 0.5f), Retro.withAlpha(Color.WHITE, 0.1f)),
             floatArrayOf(0f, 0.5f, 1f), android.graphics.Shader.TileMode.CLAMP)
         shade.shader = android.graphics.LinearGradient(x1, 0f, x1 + shadowW, 0f,
-            intArrayOf(Retro.withAlpha(Retro.BG, 0.3f), Retro.withAlpha(Retro.BG, 0.1f), Color.TRANSPARENT),
+            intArrayOf(Retro.withAlpha(Retro.BG, 0.24f), Retro.withAlpha(Retro.BG, 0.08f), Color.TRANSPARENT),
             floatArrayOf(0f, 0.35f, 1f), android.graphics.Shader.TileMode.CLAMP)
     }
 
@@ -382,30 +399,33 @@ class CalendarPage(
         }
         c.drawRect(0f, 0f, w, h, veil)
         c.drawRect(0f, 0f, w, h, frost)
-        super.dispatchDraw(c)
 
-        // The edge: clear polished glass, so the home screen shows through it sharp but bent a little.
-        val p = progress
-        if (p < 0.999f) {
+        // The leading edge, while it's on screen: the frost thins into clear glass (the home screen shows
+        // through sharper there, bent a touch), with a soft sheen and a fine highlight right at the edge.
+        val edgeA = ((1f - progress) / 0.1f).coerceIn(0f, 1f)
+        if (edgeA > 0.01f) {
             edgeShaders(height)
-            val x1 = w + bevel
             if (glass) {
+                val x0 = w - clearW
+                val sc = c.saveLayer(x0, 0f, w, h, null)
                 c.save()
-                c.clipRect(w, 0f, x1, h)
                 c.translate(-loc[0].toFloat(), -loc[1].toFloat())
-                val sx = loc[0] + w + bevel / 2f
-                c.scale(1.18f, 1f, sx, 0f)
-                c.translate(-5f * d, 0f)
+                c.scale(1.05f, 1f, loc[0] + w, 0f)
                 c.drawRenderNode(content)
                 c.restore()
+                clearMask.alpha = (255 * edgeA).toInt()
+                c.drawRect(x0, 0f, w, h, clearMask)
+                c.restoreToCount(sc)
             }
-            c.drawRect(w, 0f, x1, h, bevelLight)
-            c.drawRect(w, 0f, w + 1f * d, h, seam)
-            specM.setTranslate(0f, h * (0.25f + 0.5f * p))
+            sheen.alpha = (255 * edgeA).toInt()
+            c.drawRect(w - clearW, 0f, w, h, sheen)
+            specM.setTranslate(0f, h * (0.25f + 0.5f * progress))
             spec.shader?.setLocalMatrix(specM)
-            c.drawRect(x1 - 1.3f * d, 0f, x1, h, spec)
-            c.drawRect(x1, 0f, x1 + shadowW, h, shade)
+            spec.alpha = (255 * edgeA).toInt()
+            c.drawRect(w - 1f * d, 0f, w, h, spec)
+            c.drawRect(w, 0f, w + shadowW, h, shade)
         }
+        super.dispatchDraw(c)
     }
 
     // ---------------------------------------------------------------- touch: swipe left to close, pinch to expand
@@ -485,20 +505,23 @@ class CalendarPage(
     private var pinching = false
     private var pinchFrom = 0f
     private var pinchAcc = 1f
-    private val grow = Spring(260f, 0.95f) { e -> setExpand(e) }.apply { maxX = 1f; minX = 0f }
+    /** Where the pinch says the month should be (the spring glides there). */
+    private var pinchGoal = 0f
+    private val grow = Spring(150f, 0.92f) { e -> setExpand(e) }.apply { maxX = 1f; minX = 0f }
 
     private val scaler = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(det: android.view.ScaleGestureDetector): Boolean {
             pinching = true
-            pinchFrom = expand
+            pinchFrom = pinchGoal
             pinchAcc = 1f
-            grow.stop()
             return true
         }
 
         override fun onScale(det: android.view.ScaleGestureDetector): Boolean {
             pinchAcc *= det.scaleFactor
-            setExpand((pinchFrom + ln(pinchAcc) * 1.5f).coerceIn(0f, 1f))
+            // The month follows the pinch through a spring: slow pinches track closely, quick ones still glide.
+            pinchGoal = (pinchFrom + ln(pinchAcc) * 1.5f).coerceIn(0f, 1f)
+            grow.chase(pinchGoal, expand)
             return true
         }
 
@@ -510,7 +533,8 @@ class CalendarPage(
                 else -> if (expand > 0.5f) 1f else 0f
             }
             if (store.haptics != 0 && target != pinchFrom) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            grow.start(expand, 0f, target) {}
+            pinchGoal = target
+            grow.chase(target, expand) // carries on smoothly from where it is, whether or not you're still holding
         }
     }).apply { isQuickScaleEnabled = false }
 
@@ -524,7 +548,8 @@ class CalendarPage(
 
     /** From the full-page month, tapping a day brings back the compact month with that day's plans. */
     private fun collapse() {
-        if (expand > 0f) grow.start(expand, 0f, 0f) {}
+        pinchGoal = 0f
+        if (expand > 0f) grow.chase(0f, expand)
     }
 
     // ---------------------------------------------------------------- months
