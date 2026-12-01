@@ -237,15 +237,6 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
     // ================================================================ hub
 
-    private val tileInfo = arrayOf(
-        Triple("Home screen", "Widgets, layout, the verse, night mode", 0),
-        Triple("Wallpaper & look", "Your photo, its look, rain on the glass, fonts", 1),
-        Triple("Rings & dot", "Names, colors, slots and the quick apps", 2),
-        Triple("Apps & icons", "Icon style, hidden apps and web apps", 3),
-        Triple("Info", "Weather, battery, glucose and music", 4),
-        Triple("Gestures & feel", "Swipes, taps, vibration and speed", 5),
-        Triple("Backup & updates", "Save, restore and update Bloom", 6),
-    )
 
     private fun buildHub() {
         hub.isVerticalScrollBarEnabled = false
@@ -1121,4 +1112,16 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
     }
 
+
+    companion object {
+        private val tileInfo = arrayOf(
+            Triple("Home screen", "Widgets, layout, the verse, night mode", 0),
+            Triple("Wallpaper & look", "Your photo, its look, rain on the glass, fonts", 1),
+            Triple("Rings & dot", "Names, colors, slots and the quick apps", 2),
+            Triple("Apps & icons", "Icon style, hidden apps and web apps", 3),
+            Triple("Info", "Weather, battery, glucose and music", 4),
+            Triple("Gestures & feel", "Swipes, taps, vibration and speed", 5),
+            Triple("Backup & updates", "Save, restore and update Bloom", 6),
+        )
+    }
 }
