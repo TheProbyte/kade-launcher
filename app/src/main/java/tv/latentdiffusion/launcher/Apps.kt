@@ -350,7 +350,9 @@ object Glyph {
                 val h = (maxY - minY + 1).toFloat()
                 val big = maxOf(w, h) / n
                 val fill = solid / (w * h)
-                app.monoBad = fill > 0.8f && big > 0.5f
+                // Only a block that fills nearly the whole icon (Authenticator's) is a placeholder; big solid
+                // logos (Flow's flag, a gift box) are real and stay.
+                app.monoBad = fill > 0.8f && big > 0.78f
                 val size = kotlin.math.sqrt(w * h) / n
                 var k = minOf(MONO_TARGET / size, MONO_WIDEST / big).coerceIn(1f, 3.2f)
                 if (k < 1.12f) k = 1f // close enough: leave well-made icons exactly as designed
@@ -459,7 +461,7 @@ object Glyph {
         if (w < 6 || h < 6) return null
         var solid = 0
         for (y in minY..maxY) for (x in minX..maxX) if (alpha[y * n + x] > 128) solid++
-        if (solid > 0.8f * w * h && maxOf(w, h) > n / 2) return null // a filled block, not a logo
+        if (solid > 0.85f * w * h && maxOf(w, h) > n * 0.9f) return null // a filled block, not a logo
         val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val op = IntArray(w * h)
         for (y in 0 until h) for (x in 0 until w) op[y * w + x] = (alpha[(y + minY) * n + (x + minX)] shl 24) or 0xFFFFFF
