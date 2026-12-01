@@ -55,6 +55,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         /** Swipe right from the home screen: the calendar page follows your finger ([start] on the first move). */
         fun calendarDrag(dx: Float, start: Boolean, fromX: Float)
         fun calendarRelease(vx: Float)
+        /** The countdown you've pinned (soonest first), or null. */
+        fun countdown(): Countdowns.Line?
+        /** Tapping the countdown: the calendar, on that day. */
+        fun openCountdown(day: java.time.LocalDate)
         fun openSettings()
         fun backdropBitmap(): Bitmap?
         fun backdropBlurred(): Bitmap?
@@ -369,6 +373,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val musicRect = RectF()
     private val glucoseRect = RectF()
     private val verseRect = RectF()
+    private val countdownRect = RectF()
+    private var countdownDay: java.time.LocalDate? = null
+    private val cdArc = RectF()
     // Today's verse, laid out once (rebuilt only when the text, width or font changes).
     private val versePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private var verseLayout: android.text.StaticLayout? = null
@@ -848,6 +855,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 glucoseRect.contains(x, y) -> { buzz(TICK); host.openGlucoseApp(); return }
                 dateRect.contains(x, y) -> { buzz(TICK); host.openCalendar(); return }
                 verseRect.contains(x, y) -> { buzz(TICK); host.openVerse(); return }
+                countdownRect.contains(x, y) -> { buzz(TICK); countdownDay?.let { host.openCountdown(it) }; return }
             }
         }
         if (sDoubleTapLock && now - lastTapTime < 320L && hypot(x - lastTapX, y - lastTapY) < 60f * d) {
@@ -1807,6 +1815,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             (1f - 0.6f * wCardP.value.coerceIn(0f, 1f)) * arr
         if (a <= 0.01f) {
             clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty(); verseRect.setEmpty()
+            countdownRect.setEmpty()
             return
         }
         refreshTime()
@@ -1944,6 +1953,31 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             y += 34f * d
         } else {
             musicRect.setEmpty()
+        }
+
+        // A countdown you've pinned: a small ring that fills as the day nears, and a quiet line.
+        val cd = host.countdown()
+        if (cd != null) {
+            val rx = padX + 6f * d
+            val ry = y - 5.5f * d
+            val rr = 5.5f * d
+            stroke.strokeWidth = 1.6f * d
+            stroke.color = Retro.withAlpha(Retro.INK, a * 0.22f)
+            c.drawCircle(rx, ry, rr, stroke)
+            stroke.color = Retro.withAlpha(Retro.RING[1], a)
+            cdArc.set(rx - rr, ry - rr, rx + rr, ry + rr)
+            c.drawArc(cdArc, -90f, 360f * max(0.04f, cd.progress), false, stroke)
+            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.84f)
+            datePaint.textSize = 14f * d
+            val shown = ell(cd.text, datePaint, width - 2 * padX - 22f * d)
+            c.drawText(shown, padX + 20f * d, y, datePaint)
+            countdownRect.set(padX - 8f * d, y - 22f * d, padX + 22f * d + datePaint.measureText(shown) + 8f * d, y + 10f * d)
+            countdownDay = cd.day
+            datePaint.textSize = 16f * d
+            y += 34f * d
+        } else {
+            countdownRect.setEmpty()
+            countdownDay = null
         }
 
         // Today's verse: one quiet line or two in italics, its reference small underneath. Tap: read it.

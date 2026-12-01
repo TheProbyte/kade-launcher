@@ -437,6 +437,14 @@ class Store(ctx: Context) {
     var calHidden: Set<String>
         get() = prefs.getStringSet("cal_hidden", emptySet())?.toSet() ?: emptySet()
         set(v) = prefs.edit().putStringSet("cal_hidden", HashSet(v)).apply()
+    /** Events counted down to on the home screen (JSON). */
+    var countdownsJson: String
+        get() = prefs.getString("countdowns", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("countdowns", v).apply()
+    /** Shade busier days darker in the calendar. */
+    var calShade: Boolean
+        get() = bool("cal_shade", false)
+        set(v) = setBool("cal_shade", v)
     var calShown: Set<String>
         get() = prefs.getStringSet("cal_shown", emptySet())?.toSet() ?: emptySet()
         set(v) = prefs.edit().putStringSet("cal_shown", HashSet(v)).apply()

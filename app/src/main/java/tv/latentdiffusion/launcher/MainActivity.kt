@@ -137,6 +137,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         calendar = CalendarPage(this, store, { c -> drawHomeForGlass(c) }) {
             requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), REQ_CALENDAR)
         }
+        calendar.onPinsChanged = { arc.invalidate() }
         root.addView(calendar, FrameLayout.LayoutParams(match, match))
         root.addView(setup, FrameLayout.LayoutParams(match, match))
         root.addView(sheet, FrameLayout.LayoutParams(match, match))
@@ -559,6 +560,10 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun calendarRelease(vx: Float) = calendar.release(vx)
+
+    override fun countdown(): Countdowns.Line? = Countdowns.homeLine(store, android.text.format.DateFormat.is24HourFormat(this))
+
+    override fun openCountdown(day: java.time.LocalDate) = calendar.openTo(day)
 
     override fun clockBehindChanged() = updateSubject(true)
 

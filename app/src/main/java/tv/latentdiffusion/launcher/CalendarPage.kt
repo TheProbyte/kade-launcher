@@ -87,12 +87,17 @@ class CalendarPage(
     private var shown: YearMonth = YearMonth.now()
     private var selected: LocalDate = LocalDate.now()
     private var byDay: Map<LocalDate, List<Ev>> = emptyMap()
+    /** How full each day is (timed plans by length; all-day ones count a little). */
+    private var busy: Map<LocalDate, Float> = emptyMap()
+    private var shadeBusy = false
     private var loadedFor: YearMonth? = null
     private var loadGen = 0
     private val weekStart = WeekFields.of(Locale.getDefault()).firstDayOfWeek
 
     var isOpen = false
         private set
+    /** A countdown was pinned or unpinned (the home screen redraws its line). */
+    var onPinsChanged: (() -> Unit)? = null
 
     /** The pane's width (the screen), its clear bevelled edge, and the soft shadow it casts past that. */
     private val paneW get() = resources.displayMetrics.widthPixels
@@ -203,6 +208,7 @@ class CalendarPage(
             insets
         }
         buildCard()
+        shadeBusy = store.calShade
         showMonth()
     }
 
@@ -641,6 +647,7 @@ class CalendarPage(
         val cr = context.contentResolver
         WORKER.execute {
             val map = HashMap<LocalDate, ArrayList<Ev>>()
+            val load = HashMap<LocalDate, Float>()
             try {
                 val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
                     .appendPath(begin.toString()).appendPath(end.toString()).build()
@@ -658,8 +665,10 @@ class CalendarPage(
                         var day = Instant.ofEpochMilli(ev.begin).atZone(z).toLocalDate()
                         val last = Instant.ofEpochMilli(max(ev.begin, ev.end - 1)).atZone(z).toLocalDate()
                         var n = 0
+                        val weight = if (allDay) 0.3f else 1f + ((ev.end - ev.begin) / 3_600_000f / 4f).coerceAtMost(2f)
                         while (!day.isAfter(last) && n++ < 42) {
                             map.getOrPut(day) { ArrayList() }.add(ev)
+                            load[day] = (load[day] ?: 0f) + weight
                             day = day.plusDays(1)
                         }
                     }
@@ -668,7 +677,9 @@ class CalendarPage(
             main.post {
                 if (gen != loadGen) return@post
                 byDay = map
+                busy = load
                 loadedFor = m
+                Countdowns.refresh(store, map.values.flatten())
                 month.invalidate()
                 showDay()
             }
@@ -717,7 +728,16 @@ class CalendarPage(
                 "$from – $to"
             }
             val sub = listOfNotNull(whenText, ev.where).joinToString("  ·  ")
-            into.addView(row(ev.title, sub, Retro.blend(ev.color, Retro.INK, 0.35f)) { openEvent(ev) })
+            val pinned = Countdowns.isPinned(store, ev.id, ev.begin)
+            val r = row(ev.title, sub, Retro.blend(ev.color, Retro.INK, 0.35f), pinned) { openEvent(ev) }
+            if (ev.end > System.currentTimeMillis()) r.setOnLongClickListener {
+                if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                Countdowns.toggle(store, ev)
+                showDay()
+                onPinsChanged?.invoke()
+                true
+            }
+            into.addView(r)
         }
         val add = TextView(context)
         add.text = "+  Add something"
@@ -727,6 +747,16 @@ class CalendarPage(
         add.setPadding(0, dp(14), 0, dp(14))
         add.setOnClickListener { addEvent(day) }
         into.addView(add)
+        // A quiet hint until you've used it once.
+        if (Countdowns.list(store).isEmpty() && evs.any { it.end > System.currentTimeMillis() }) {
+            val hint = TextView(context)
+            hint.text = "Hold a plan to count down to it on your home screen."
+            hint.typeface = Fonts.body
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            hint.setTextColor(Retro.FAINT)
+            hint.setPadding(0, 0, 0, dp(8))
+            into.addView(hint)
+        }
     }
 
     // ---------------------------------------------------------------- cards: a day's plans (full month), which calendars
@@ -852,6 +882,15 @@ class CalendarPage(
             main.post {
                 if (!cardOpen || cardFor != null) return@post
                 cardBody.removeAllViews()
+                cardBody.addView(shadeRow())
+                cardBody.addView(TextView(context).apply {
+                    text = "SHOW PLANS FROM"
+                    typeface = Fonts.bodyMedium
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    letterSpacing = 0.16f
+                    setTextColor(Retro.DIM)
+                    setPadding(0, dp(16), 0, dp(2))
+                })
                 if (cals.isEmpty()) {
                     val t = TextView(context)
                     t.text = "No calendars on this phone."
@@ -979,6 +1018,65 @@ class CalendarPage(
         override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
     }
 
+    private fun shadeRow(): View {
+        val r = LinearLayout(context)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(0, dp(10), 0, dp(6))
+        val col = LinearLayout(context)
+        col.orientation = LinearLayout.VERTICAL
+        col.addView(TextView(context).apply {
+            text = "Shade busy days"
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Retro.INK)
+        })
+        col.addView(TextView(context).apply {
+            text = "Fuller days look darker, so busy weeks stand out"
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Retro.DIM)
+        })
+        r.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val state = TextView(context)
+        state.typeface = Fonts.bodyMedium
+        state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        state.setPadding(dp(12), dp(5), dp(12), dp(5))
+        r.addView(state)
+        fun paint() {
+            val on = store.calShade
+            state.text = if (on) "On" else "Off"
+            state.setTextColor(if (on) Retro.BG else Retro.DIM)
+            state.background = GradientDrawable().apply {
+                cornerRadius = 40f * d
+                if (on) setColor(Retro.INK) else setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.25f))
+            }
+        }
+        paint()
+        r.setOnClickListener {
+            if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            store.calShade = !store.calShade
+            shadeBusy = store.calShade
+            paint()
+            month.invalidate()
+        }
+        return r
+    }
+
+    /** Opens straight to [day] (tapping the countdown on the home screen). */
+    fun openTo(day: LocalDate) {
+        slide.stop()
+        refreshGlass()
+        loadedFor = null
+        val m = YearMonth.from(day)
+        if (shown != m || selected != day) { shown = m; selected = day; showMonth() }
+        if (!isOpen) setPane(-fullW)
+        visibility = VISIBLE
+        load(shown)
+        open()
+        if (expand > 0.5f) showDayCard(day)
+    }
+
     /** The "which calendars" button: three small colored dots in a ring. */
     private inner class CalDots(ctx: Context) : View(ctx) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -998,7 +1096,7 @@ class CalendarPage(
         }
     }
 
-    private fun row(titleText: String, sub: String, color: Int, onTap: () -> Unit): View {
+    private fun row(titleText: String, sub: String, color: Int, pinned: Boolean = false, onTap: () -> Unit): View {
         val r = LinearLayout(context)
         r.orientation = LinearLayout.HORIZONTAL
         r.setPadding(0, dp(10), 0, dp(10))
@@ -1016,7 +1114,11 @@ class CalendarPage(
         t.ellipsize = TextUtils.TruncateAt.END
         col.addView(t)
         val s = TextView(context)
-        s.text = sub
+        s.text = if (!pinned) sub else android.text.SpannableStringBuilder(sub).apply {
+            val at = length
+            append("  ·  counting down")
+            setSpan(android.text.style.ForegroundColorSpan(Retro.RING[1]), at, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         s.typeface = Fonts.body
         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         s.setTextColor(Retro.DIM)
@@ -1069,6 +1171,8 @@ class CalendarPage(
         private val chip = Paint(Paint.ANTI_ALIAS_FLAG)
         private val chipRect = android.graphics.RectF()
         private val fitted = HashMap<String, String>()
+        private val shadeP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val shadeR = android.graphics.RectF()
         private var compactH = 0f
 
         private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
@@ -1157,6 +1261,19 @@ class CalendarPage(
                 val day = start.plusDays(i.toLong())
                 val rowTop = (i / 7) * ch
                 val cx = (i % 7 + 0.5f) * cw
+                if (shadeBusy) {
+                    val b = busy[day] ?: 0f
+                    if (b > 0.05f) {
+                        // Busier days sit a little warmer and darker, like ink filling in.
+                        val k = (b / 4f).coerceAtMost(1f)
+                        shadeP.color = Retro.withAlpha(Retro.blend(Retro.INK, Retro.RING[1], 0.35f), (0.035f + 0.11f * k) * (if (YearMonth.from(day) == shown) 1f else 0.5f))
+                        val inset = lerp(cw * 0.1f, 1.5f * d, e)
+                        val top = lerp(rowTop + compactCh * 0.06f, rowTop + 1.5f * d, e)
+                        val bot = lerp(rowTop + compactCh * 0.96f, rowTop + ch - 1.5f * d, e)
+                        shadeR.set((i % 7) * cw + inset, top, (i % 7 + 1) * cw - inset, bot)
+                        c.drawRoundRect(shadeR, lerp(12f * d, 5f * d, e), lerp(12f * d, 5f * d, e), shadeP)
+                    }
+                }
                 val cy = lerp(rowTop + ch * 0.42f, rowTop + 14f * d, e)
                 val inMonth = YearMonth.from(day) == shown
                 val isToday = day == today
