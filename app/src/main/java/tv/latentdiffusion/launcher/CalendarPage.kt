@@ -122,19 +122,26 @@ class CalendarPage(
         panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         // Month and year, and a way back to today.
+        // Month and year share a baseline; the buttons sit centred on that line. (The row itself isn't
+        // baseline-aligned: lining "Today" up by baseline pushed it up out of the row and clipped it.)
         val head = LinearLayout(ctx)
         head.orientation = LinearLayout.HORIZONTAL
-        head.gravity = Gravity.BOTTOM
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.isBaselineAligned = false
+        val name = LinearLayout(ctx)
+        name.orientation = LinearLayout.HORIZONTAL
+        name.isBaselineAligned = true
         title.typeface = Fonts.display
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
         title.setTextColor(Retro.INK)
         title.isSingleLine = true
-        head.addView(title)
+        name.addView(title)
         year.typeface = Fonts.body
         year.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
         year.setTextColor(Retro.DIM)
-        year.setPadding(dp(10), 0, 0, dp(6))
-        head.addView(year, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        year.setPadding(dp(10), 0, 0, 0)
+        name.addView(year)
+        head.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         todayBtn.text = "Today"
         todayBtn.typeface = Fonts.bodyMedium
         todayBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -143,15 +150,15 @@ class CalendarPage(
             cornerRadius = 40f * d
             setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.3f))
         }
-        todayBtn.setPadding(dp(14), dp(6), dp(14), dp(6))
+        todayBtn.setPadding(dp(14), 0, dp(14), 0)
+        todayBtn.gravity = Gravity.CENTER
+        todayBtn.includeFontPadding = false
         todayBtn.setOnClickListener { goTo(YearMonth.now(), LocalDate.now(), 0) }
-        head.addView(todayBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
+        head.addView(todayBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
         // Which calendars show here (separate from the Calendar app's own choices).
         val cals = CalDots(ctx)
         cals.setOnClickListener { showCalendars() }
-        head.addView(cals, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(10); bottomMargin = dp(4) })
+        head.addView(cals, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(10) })
         title.setOnLongClickListener {
             if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             showCalendars()
@@ -731,12 +738,9 @@ class CalendarPage(
         cardLayer.setOnClickListener { hideCard() }
         card.orientation = LinearLayout.VERTICAL
         card.isClickable = true
-        val r = 26f * d
-        card.background = GradientDrawable().apply {
-            setColor(Retro.withAlpha(Retro.SHEET, 0.95f))
-            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.12f))
-        }
+        card.background = CardGlass(card)
+        // A light dim over the month while a card is up, so the card reads as the layer in front.
+        cardLayer.setBackgroundColor(Retro.withAlpha(Retro.BG, 0.16f))
         val head = LinearLayout(context)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
@@ -770,20 +774,26 @@ class CalendarPage(
 
     private fun openCard() {
         card.animate().cancel()
+        cardLayer.animate().cancel()
         if (!cardShowing) {
             cardShowing = true
             cardLayer.visibility = VISIBLE
+            cardLayer.alpha = 0f
             card.alpha = 0f
             card.translationY = 50f * d
         }
-        card.animate().alpha(1f).translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2.2f)).start()
+        cardLayer.animate().alpha(1f).setDuration(200L).start()
+        card.animate().alpha(1f).translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2.2f))
+            .setUpdateListener { card.invalidate() }.start()
     }
 
     private fun hideCard() {
         if (!cardShowing) return
         cardShowing = false
         card.animate().cancel()
-        card.animate().alpha(0f).translationY(40f * d).setDuration(180L).withEndAction {
+        cardLayer.animate().cancel()
+        cardLayer.animate().alpha(0f).setDuration(180L).start()
+        card.animate().alpha(0f).translationY(40f * d).setDuration(180L).setUpdateListener { card.invalidate() }.withEndAction {
             if (!cardShowing) {
                 cardLayer.visibility = GONE
                 cardFor = null
@@ -918,6 +928,55 @@ class CalendarPage(
             reload()
         }
         return r
+    }
+
+    /**
+     * The card's frosted glass: the same blurred home screen as the pane (held still on screen), a
+     * deeper veil so it reads as a layer in front, fine frost, and light catching its top edge.
+     */
+    private inner class CardGlass(private val v: View) : android.graphics.drawable.Drawable() {
+        private val path = android.graphics.Path()
+        private val rect = android.graphics.RectF()
+        private val veilP = Paint()
+        private val frostP = Paint().apply { shader = GlassDrawable.noise(); alpha = 28 }
+        private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val at = IntArray(2)
+        private var rimFor = -1
+
+        override fun draw(c: Canvas) {
+            val b = bounds
+            val r = 26f * d
+            rect.set(b)
+            path.reset()
+            path.addRoundRect(rect, floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), android.graphics.Path.Direction.CW)
+            c.save()
+            c.clipPath(path)
+            if (behindOk && c.isHardwareAccelerated) {
+                v.getLocationOnScreen(at)
+                c.save()
+                c.translate(-at[0].toFloat(), -at[1].toFloat())
+                c.drawRenderNode(behind)
+                c.restore()
+                veilP.color = Retro.withAlpha(Retro.BG, 0.46f)
+            } else {
+                veilP.color = Retro.withAlpha(Retro.SHEET, 0.96f)
+            }
+            c.drawRect(rect, veilP)
+            c.drawRect(rect, frostP)
+            c.restore()
+            if (rimFor != b.top) {
+                rimFor = b.top
+                rim.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.top + 80f * d,
+                    intArrayOf(Retro.withAlpha(Color.WHITE, 0.4f), Color.TRANSPARENT), null, android.graphics.Shader.TileMode.CLAMP)
+            }
+            rim.strokeWidth = 1.2f * d
+            c.drawPath(path, rim)
+        }
+
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
     }
 
     /** The "which calendars" button: three small colored dots in a ring. */
