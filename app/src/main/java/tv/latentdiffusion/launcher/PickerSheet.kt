@@ -273,6 +273,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         onIconChanged: (() -> Unit)? = null,
     ) {
         this.mode = mode
+        applyLook()
         this.currentKey = currentKey
         this.onIconChanged = onIconChanged
         iconRow.visibility = if (currentKey != null && mode == Mode.EDIT) VISIBLE else GONE
@@ -350,53 +351,97 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     private var draggingSheet = false
     private var dragStartTime = 0L
 
-    override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (!isOpen) return false
+    private var velocity: android.view.VelocityTracker? = null
+
+    /**
+     * Watches every touch before the list gets it (the list can't steal it from here):
+     * drag down when the list is at the top (or outside the list) to pull the sheet away,
+     * or flick down fast from anywhere, even mid-list, to close it straight away.
+     */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (!isOpen) return super.dispatchTouchEvent(ev)
+        val dy = ev.rawY - dragStartY
+        val dx = ev.rawX - dragStartX
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 dragStartY = ev.rawY
                 dragStartX = ev.rawX
                 dragStartTime = ev.eventTime
                 draggingSheet = false
+                velocity?.recycle()
+                velocity = android.view.VelocityTracker.obtain()
+                velocity?.addMovement(ev)
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                val dy = ev.rawY - dragStartY
-                val dx = ev.rawX - dragStartX
-                if (dy > 18f * d && dy > kotlin.math.abs(dx) * 1.3f) {
+                velocity?.addMovement(ev)
+                if (!draggingSheet && dy > 10f * d && dy > kotlin.math.abs(dx) * 1.3f) {
                     val loc = IntArray(2)
                     grid.getLocationOnScreen(loc)
-                    val inGrid = ev.rawY >= loc[1] && ev.rawY <= loc[1] + grid.height
+                    val inGrid = dragStartY >= loc[1] && dragStartY <= loc[1] + grid.height
                     if (!inGrid || !grid.canScrollVertically(-1)) {
                         draggingSheet = true
-                        return true
+                        val cancel = android.view.MotionEvent.obtain(ev)
+                        cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
                     }
                 }
-            }
-        }
-        return false
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (!draggingSheet) return super.onTouchEvent(ev)
-        val dy = (ev.rawY - dragStartY).coerceAtLeast(0f)
-        when (ev.actionMasked) {
-            android.view.MotionEvent.ACTION_MOVE -> {
-                panel.translationY = dy
-                scrim.alpha = (1f - dy / (panel.height.coerceAtLeast(1))).coerceIn(0f, 1f)
+                if (draggingSheet) {
+                    val pull = (dy - 10f * d).coerceAtLeast(0f)
+                    panel.translationY = pull
+                    scrim.alpha = (1f - pull / panel.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    return true
+                }
             }
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                draggingSheet = false
-                val fast = dy / kotlin.math.max(1L, ev.eventTime - dragStartTime) > 0.9f
-                if (dy > 110f * d || fast) {
+                velocity?.addMovement(ev)
+                velocity?.computeCurrentVelocity(1000)
+                val vy = velocity?.yVelocity ?: 0f
+                velocity?.recycle()
+                velocity = null
+                if (draggingSheet) {
+                    draggingSheet = false
+                    if (dy > 100f * d || vy > 900f * d) {
+                        hide()
+                    } else {
+                        panel.animate().translationY(0f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
+                        scrim.animate().alpha(1f).setDuration(220L).start()
+                    }
+                    return true
+                }
+                if (ev.actionMasked == android.view.MotionEvent.ACTION_UP && dy > 60f * d && dy > kotlin.math.abs(dx) && vy > 1400f * d) {
+                    val cancel = android.view.MotionEvent.obtain(ev)
+                    cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
                     hide()
-                } else {
-                    panel.animate().translationY(0f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
-                    scrim.animate().alpha(1f).setDuration(220L).start()
+                    return true
                 }
             }
         }
-        return true
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** Where the frosted look comes from: (photo, blurred photo), or null for the plain dark sheet. */
+    var glassSource: (() -> Pair<android.graphics.Bitmap, android.graphics.Bitmap>?)? = null
+
+    private fun applyLook() {
+        val src = glassSource?.invoke()
+        val r = 28f * d
+        if (src != null) {
+            panel.background = GlassDrawable(panel, src.first, src.second, r, d)
+            scrim.setBackgroundColor(Color.argb(70, 13, 11, 9))
+            search.background = GradientDrawable().apply {
+                setColor(Retro.withAlpha(Retro.INK, 0.08f)); cornerRadius = 14f * d
+                setStroke((1f * d).toInt(), Retro.withAlpha(Retro.INK, 0.18f))
+            }
+        } else {
+            panel.background = GradientDrawable().apply {
+                setColor(Retro.SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            scrim.setBackgroundColor(Color.argb(160, 13, 11, 9))
+            search.background = GradientDrawable().apply { setColor(Retro.BG); cornerRadius = 14f * d }
+        }
     }
 
     /** Edit a folder: name it and tap the apps that go in it. */
@@ -667,7 +712,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     }
 
     private class GlyphView(ctx: Context) : View(ctx) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Retro.CHIP }
+        private val disc = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = Retro.RING[1]
@@ -680,10 +726,23 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
         override fun onDraw(canvas: Canvas) {
             val a = app ?: return
-            val inset = if (picked) 6f * resources.displayMetrics.density else 0f
+            val dd = resources.displayMetrics.density
+            val inset = if (picked) 6f * dd else 1f * dd
             val r = width / 2f - inset
-            Glyph.drawStyled(canvas, a, width / 2f, height / 2f, r, if (picked) 0.6f else 1f, Retro.RING[1], 0f)
-            if (picked) canvas.drawCircle(width / 2f, height / 2f, width / 2f - ring.strokeWidth / 2f, ring)
+            val cx = width / 2f
+            val cy = height / 2f
+            disc.color = Retro.withAlpha(Retro.INK, 0.09f)
+            canvas.drawCircle(cx, cy, r, disc)
+            edge.color = Retro.withAlpha(Retro.INK, 0.2f)
+            edge.strokeWidth = 1f * dd
+            canvas.drawCircle(cx, cy, r, edge)
+            edge.shader = android.graphics.LinearGradient(cx - r, cy - r, cx + r * 0.5f, cy + r * 0.5f,
+                intArrayOf(Retro.withAlpha(Color.WHITE, 0.6f), Color.TRANSPARENT), null, android.graphics.Shader.TileMode.CLAMP)
+            edge.strokeWidth = 1.3f * dd
+            canvas.drawCircle(cx, cy, r - 0.6f * dd, edge)
+            edge.shader = null
+            Glyph.drawInside(canvas, a, cx, cy, r, if (picked) 0.6f else 1f, Retro.RING[1], 0f)
+            if (picked) canvas.drawCircle(cx, cy, width / 2f - ring.strokeWidth / 2f, ring)
         }
     }
 }

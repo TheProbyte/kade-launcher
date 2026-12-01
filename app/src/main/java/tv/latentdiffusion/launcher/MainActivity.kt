@@ -77,6 +77,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val root = FrameLayout(this)
         arc = ArcView(this, this)
         sheet = PickerSheet(this, repo, store)
+        sheet.glassSource = {
+            val p = backdrop
+            val b = backdropBlur
+            if (store.backdrop == 2 && p != null && b != null) p to b else null
+        }
         setup = SetupView(this, store, this)
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))

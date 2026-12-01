@@ -1280,7 +1280,21 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val s = sel.coerceIn(0f, 1f)
         if (glass) {
             glassFill.alpha = (255 * a * (if (faint) 0.6f else 1f)).toInt()
+            // Keep the frosted photo lined up with the screen even when the canvas is moved or squashed
+            // (the melt animation): undo the canvas transform for the shader only.
+            val base = android.graphics.Matrix()
+            glassShader?.getLocalMatrix(base)
+            @Suppress("DEPRECATION")
+            val cm = c.matrix
+            if (!cm.isIdentity) {
+                val inv = android.graphics.Matrix()
+                cm.invert(inv)
+                val local = android.graphics.Matrix(base)
+                local.postConcat(inv)
+                glassShader?.setLocalMatrix(local)
+            }
             c.drawCircle(x, y, r, glassFill)
+            glassShader?.setLocalMatrix(base)
             frost({ p -> c.drawCircle(x, y, r, p) }, a * (if (faint) 0.5f else 1f))
             if (s > 0.01f) {
                 fill.color = Retro.withAlpha(accent, a * 0.38f * s)
@@ -1392,15 +1406,26 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         for (r in 0 until rings) for (j in 0 until slots) {
             val p = slotP[r][j].value
             if (p <= 0.01f) continue
-            val from = catPt(r)
-            val to = slotPt(j)
+            // Melt: each app swells up out of the glass where it sits, and sinks back into it.
+            // While low it's squashed flat and spread along the band; as it rises it rounds into a dome.
+            val at = slotPt(j)
             val sel = slotSel[r][j].value
-            val radius = slotR0 * (0.4f + 0.6f * p) * (1f + 0.22f * sel)
-            val x = lerp(from.x, to.x, p)
-            val y = lerp(from.y, to.y, p)
+            val radius = slotR0 * (1f + 0.22f * sel)
+            val rise = p.coerceAtLeast(0f)
+            val flat = (1f - rise).coerceIn(0f, 1f)
+            val alongBand = (rise.coerceAtMost(1f) * 0.75f + 0.25f + flat * 0.9f) * (if (rise > 1f) 1f + (rise - 1f) * 0.4f else 1f)
+            val outOfBand = rise
+            val tangent = Math.toDegrees(atan2((at.y - ay).toDouble(), (at.x - ax).toDouble())).toFloat() + 90f
+            val a = (rise * 2.2f).coerceIn(0f, 1f)
+            c.save()
+            c.translate(at.x, at.y)
+            c.rotate(tangent)
+            c.scale(alongBand, outOfBand)
+            c.rotate(-tangent)
             val fold = host.slotFolder(r, j)
-            if (fold != null) drawFolderCircle(c, fold, x, y, radius, p.coerceIn(0f, 1f), sel, Retro.RING[r])
-            else drawAppCircle(c, host.slotApp(r, j), x, y, radius, p.coerceIn(0f, 1f), sel, Retro.RING[r])
+            if (fold != null) drawFolderCircle(c, fold, 0f, 0f, radius, a, sel, Retro.RING[r])
+            else drawAppCircle(c, host.slotApp(r, j), 0f, 0f, radius, a, sel, Retro.RING[r])
+            c.restore()
         }
     }
 
@@ -1426,14 +1451,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 drawAppCircle(c, host.quickApp(p * 5 + i), x, y, radius, v.coerceIn(0f, 1f) * fade, pr * 0.5f, Retro.QUICK)
             }
         }
-        if (sets == 2 && v > 0.01f) {
-            // Two tiny dots under the arc show which set you're on.
-            for (k in 0..1) {
-                val q = pt(quickRadius, quickAngle(quickN - 1) - 22f - k * 7f)
-                fill.color = Retro.withAlpha(Retro.INK, v * (if (k == page) 0.85f else 0.25f))
-                c.drawCircle(q.x, q.y, 2.6f * d, fill)
-            }
-        }
+
     }
 
     /** Light catching the top-left rim of a glass circle. */

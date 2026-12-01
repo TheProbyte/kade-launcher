@@ -1,0 +1,101 @@
+package tv.latentdiffusion.launcher
+
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
+import android.view.View
+import kotlin.math.max
+import kotlin.random.Random
+
+/**
+ * A frosted-glass background for a view: the blurred backdrop photo lined up with the screen,
+ * a dark veil for readability, fine frost grain, and a light glint along the top edge.
+ * [topRadius] rounds only the top corners (for bottom sheets).
+ */
+class GlassDrawable(
+    private val view: View,
+    private val photo: Bitmap,
+    private val blur: Bitmap,
+    private val topRadius: Float,
+    private val density: Float,
+) : Drawable() {
+
+    private val glass = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply {
+            setSaturation(0.55f)
+            postConcat(ColorMatrix(floatArrayOf(
+                0.62f, 0f, 0f, 0f, 18f,
+                0f, 0.62f, 0f, 0f, 16f,
+                0f, 0f, 0.62f, 0f, 13f,
+                0f, 0f, 0f, 1f, 0f,
+            )))
+        })
+    }
+    private val veil = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grain = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = noise(); alpha = 34 }
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val path = Path()
+    private val m = Matrix()
+
+    override fun draw(c: Canvas) {
+        val b = bounds
+        val root = view.rootView
+        val vw = max(1, root.width).toFloat()
+        val vh = max(1, root.height).toFloat()
+        // Same crop as the home screen backdrop, shifted by where this view sits (ignoring its slide animation).
+        val s = max(vw / photo.width, vh / photo.height)
+        val sx = (photo.width - vw / s) / 2f
+        val sy = (photo.height - vh / s) / 2f
+        val f = blur.width.toFloat() / photo.width
+        m.setTranslate(-sx * f, -sy * f)
+        m.postScale(s / f, s / f)
+        m.postTranslate(-view.left.toFloat(), -view.top.toFloat())
+        val sh = BitmapShader(blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        sh.setLocalMatrix(m)
+        glass.shader = sh
+
+        val r = topRadius
+        path.reset()
+        path.addRoundRect(RectF(b), floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
+        c.drawPath(path, glass)
+        veil.color = Retro.withAlpha(Retro.BG, 0.38f)
+        c.drawPath(path, veil)
+        c.drawPath(path, grain)
+        veil.color = Retro.withAlpha(Retro.INK, 0.05f)
+        c.drawPath(path, veil)
+        rim.strokeWidth = 1.3f * density
+        rim.shader = LinearGradient(
+            0f, b.top.toFloat(), 0f, b.top + 90f * density,
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.45f), Color.TRANSPARENT), null, Shader.TileMode.CLAMP,
+        )
+        c.drawPath(path, rim)
+    }
+
+    override fun setAlpha(alpha: Int) { glass.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    companion object {
+        private var noiseShader: BitmapShader? = null
+        fun noise(): BitmapShader {
+            noiseShader?.let { return it }
+            val n = 160
+            val g = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+            g.setPixels(IntArray(n * n) { val v = Random.nextInt(256); Color.argb(255, v, v, v) }, 0, n, 0, 0, n, n)
+            return BitmapShader(g, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).also { noiseShader = it }
+        }
+    }
+}
