@@ -40,6 +40,7 @@ class GlassDrawable(
     private val m = Matrix()
     private val rect = RectF()
     private val loc = IntArray(2)
+    private val fitTmp = FloatArray(3)
     private val shader = BitmapShader(blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
     private var rimTop = Int.MIN_VALUE
 
@@ -50,9 +51,10 @@ class GlassDrawable(
         val (sw, shh) = HomeBackdrop.screenSize(view.context)
         val vw = max(1, sw).toFloat()
         val vh = max(1, shh).toFloat()
-        val s = max(vw / photo.width, vh / photo.height)
-        val sx = (photo.width - vw / s) / 2f
-        val sy = (photo.height - vh / s) / 2f
+        HomeBackdrop.fit(photo.width, photo.height, vw, vh, fitTmp)
+        val s = fitTmp[0]
+        val sx = fitTmp[1]
+        val sy = fitTmp[2]
         val f = blur.width.toFloat() / photo.width
         HomeBackdrop.screenOffset(view, loc)
         m.setTranslate(-sx * f, -sy * f)

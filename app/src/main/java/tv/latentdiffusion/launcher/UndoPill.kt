@@ -1,0 +1,79 @@
+package tv.latentdiffusion.launcher
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.WindowInsets
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.TextView
+
+/** A small pill near the bottom for a few seconds after a layout change: "Removed   UNDO". */
+@SuppressLint("ViewConstructor")
+class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx) {
+
+    private val d = resources.displayMetrics.density
+    private var onUndo: (() -> Unit)? = null
+    private val hideLater = Runnable { dismiss() }
+
+    init {
+        typeface = Fonts.bodyMedium
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextColor(Retro.INK)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        setPadding((22 * d).toInt(), (13 * d).toInt(), (22 * d).toInt(), (13 * d).toInt())
+        background = GradientDrawable().apply {
+            setColor(Retro.withAlpha(Retro.SHEET, 0.97f))
+            cornerRadius = 40f * d
+            setStroke((1 * d).toInt().coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.14f))
+        }
+        elevation = 10f * d
+        visibility = GONE
+        setOnClickListener {
+            val cb = onUndo ?: return@setOnClickListener
+            onUndo = null
+            if (haptics()) performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            cb()
+            dismiss()
+        }
+    }
+
+    fun show(message: String, color: Int, undo: () -> Unit) {
+        onUndo = undo
+        val s = SpannableStringBuilder(message).append("    ")
+        val start = s.length
+        s.append("UNDO")
+        s.setSpan(ForegroundColorSpan(color), start, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text = s
+        // Clear of the gesture bar.
+        val bottom = rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())?.bottom ?: (24 * d).toInt()
+        (layoutParams as? FrameLayout.LayoutParams)?.let {
+            val want = bottom + (28 * d).toInt()
+            if (it.bottomMargin != want) { it.bottomMargin = want; layoutParams = it }
+        }
+        removeCallbacks(hideLater)
+        animate().cancel()
+        if (visibility != VISIBLE) {
+            alpha = 0f
+            translationY = 18f * d
+            visibility = VISIBLE
+        }
+        animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+        postDelayed(hideLater, 5000L)
+    }
+
+    fun dismiss() {
+        removeCallbacks(hideLater)
+        onUndo = null
+        if (visibility != VISIBLE) return
+        animate().cancel()
+        animate().alpha(0f).translationY(14f * d).setDuration(180).withEndAction { visibility = GONE }.start()
+    }
+}

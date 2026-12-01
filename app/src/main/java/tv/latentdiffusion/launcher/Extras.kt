@@ -387,8 +387,6 @@ object SearchSmarts {
  * pixel for pixel: the photo (center-cropped), a dark veil, and film grain.
  */
 object HomeBackdrop {
-    const val GRAIN_ALPHA = 22
-    const val PHOTO_DIM = 0.55f
 
     private var grain: Bitmap? = null
 
@@ -453,14 +451,85 @@ object HomeBackdrop {
         out[1] += y
     }
 
+    /** Look settings that are drawn on top of the photo (the same everywhere the photo appears). */
+    class Look(val dim: Float, val grain: Int, val vignette: Boolean, val focus: Float)
+
+    private val GRAIN = intArrayOf(0, 22, 36, 54)
+    /** Which part of the photo shows where it's cropped: middle, top (or left), bottom (or right). */
+    private val FOCUS = floatArrayOf(0.5f, 0f, 1f)
+
+    @Volatile var look = Look(0.55f, 22, false, 0.5f)
+
+    fun lookFrom(store: Store) = Look(
+        store.bdDim.coerceIn(0, 90) / 100f, GRAIN[store.bdGrain.coerceIn(0, 3)], store.bdVignette, FOCUS[store.bdFocus.coerceIn(0, 2)],
+    )
+
+    /** How the photo is fitted to a [w]×[h] screen: (scale, left, top) in photo pixels. Honors the photo position setting. */
+    fun fit(pw: Int, ph: Int, w: Float, h: Float, out: FloatArray) {
+        val s = max(w / pw, h / ph)
+        out[0] = s
+        // Only one direction is ever cropped, so one setting covers tall and wide photos.
+        out[1] = (pw - w / s) * look.focus
+        out[2] = (ph - h / s) * look.focus
+    }
+
+    private val fitTmp = FloatArray(3)
+
+    /** Where the photo with its color and blur applied is saved. */
+    const val LOOK_FILE = "backdrop_look.jpg"
+
+    /** What the graded copy depends on: the photo itself, its color tone and blur. */
+    fun processSig(store: Store, raw: java.io.File) = "${store.bdTone}|${store.bdBlur}|${raw.lastModified()}"
+
+    /** Every look setting, for knowing when the wallpaper needs redrawing. */
+    fun lookKey(store: Store) =
+        "${store.bdDim}|${store.bdGrain}|${store.bdBlur}|${store.bdTone}|${store.bdVignette}|${store.bdFocus}"
+
     /** The photo's crop for a [w]×[h] screen, exactly as the home screen draws it. */
     fun crop(photo: Bitmap, w: Int, h: Int, out: android.graphics.Rect) {
-        val scale = max(w.toFloat() / photo.width, h.toFloat() / photo.height)
-        val sw = w / scale
-        val sh = h / scale
-        val sx = (photo.width - sw) / 2f
-        val sy = (photo.height - sh) / 2f
-        out.set(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt())
+        fit(photo.width, photo.height, w.toFloat(), h.toFloat(), fitTmp)
+        val s = fitTmp[0]
+        val sx = fitTmp[1]
+        val sy = fitTmp[2]
+        out.set(sx.toInt(), sy.toInt(), (sx + w / s).toInt(), (sy + h / s).toInt())
+    }
+
+    /** A soft darkening toward the corners, for a [w]×[h] area centered at (cx, cy). */
+    fun vignetteShader(cx: Float, cy: Float, w: Float, h: Float): android.graphics.RadialGradient =
+        android.graphics.RadialGradient(
+            cx, cy, kotlin.math.hypot(w, h) / 2f,
+            intArrayOf(0, 0, Retro.withAlpha(Retro.BG, 0.62f)), floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+
+    /**
+     * The photo with its color tone and blur applied (done once, saved, then reused):
+     * tone 0 natural, 1 warm, 2 cool, 3 mono, 4 faded film, 5 vivid; blur 0 off, 1 soft, 2 dreamy.
+     */
+    fun process(raw: Bitmap, tone: Int, blur: Int): Bitmap {
+        var out = raw
+        if (tone != 0) {
+            val cm = android.graphics.ColorMatrix()
+            when (tone) {
+                1 -> cm.setScale(1.08f, 1.0f, 0.86f, 1f)
+                2 -> cm.setScale(0.9f, 0.98f, 1.08f, 1f)
+                3 -> {
+                    cm.setSaturation(0f)
+                    cm.postConcat(android.graphics.ColorMatrix(floatArrayOf(1f, 0f, 0f, 0f, 8f, 0f, 1f, 0f, 0f, 2f, 0f, 0f, 1f, 0f, -6f, 0f, 0f, 0f, 1f, 0f)))
+                }
+                4 -> {
+                    cm.setSaturation(0.72f)
+                    cm.postConcat(android.graphics.ColorMatrix(floatArrayOf(0.86f, 0f, 0f, 0f, 28f, 0f, 0.86f, 0f, 0f, 22f, 0f, 0f, 0.86f, 0f, 14f, 0f, 0f, 0f, 1f, 0f)))
+                }
+                5 -> cm.setSaturation(1.3f)
+            }
+            val b = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
+            Canvas(b).drawBitmap(raw, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = android.graphics.ColorMatrixColorFilter(cm) })
+            out = b
+        }
+        if (blur == 1) out = Blur.make(out, 2, 1f / 140f)
+        if (blur == 2) out = Blur.make(out, 4, 1f / 60f)
+        return out
     }
 
     /** Renders the whole background for a [w]×[h] screen. [mode]: 0 plain, 1 grain, 2 photo + grain. */
@@ -478,17 +547,20 @@ object HomeBackdrop {
 
     /** Draws the whole background onto [c] (a [w]×[h] screen). */
     fun drawOn(c: Canvas, photo: Bitmap?, mode: Int, w: Int, h: Int) {
+        val lk = look
         c.drawColor(Retro.BG)
         if (mode == 2 && photo != null) {
             val src = android.graphics.Rect()
             crop(photo, w, h, src)
             c.drawBitmap(photo, src, android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat()), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-            c.drawColor(Retro.withAlpha(Retro.BG, PHOTO_DIM))
+            c.drawColor(Retro.withAlpha(Retro.BG, lk.dim))
+            if (lk.vignette) c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { shader = vignetteShader(w / 2f, h / 2f, w.toFloat(), h.toFloat()) })
         }
-        if (mode != 0) {
+        val grain = if (mode == 0) 0 else lk.grain
+        if (grain > 0) {
             val p = Paint().apply {
                 shader = android.graphics.BitmapShader(grainBitmap(), android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
-                alpha = GRAIN_ALPHA
+                alpha = grain
             }
             c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
         }

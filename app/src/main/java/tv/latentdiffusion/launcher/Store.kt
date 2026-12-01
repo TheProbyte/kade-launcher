@@ -271,7 +271,7 @@ class Store(ctx: Context) {
     fun exportJson(): org.json.JSONObject {
         val out = org.json.JSONObject()
         for ((k, v) in prefs.all) {
-            if (k.startsWith("dexcom_") || k in setOf("weather_cache", "weather_time", "weather_json", "verse_text", "verse_day")) continue
+            if (k.startsWith("dexcom_") || k in setOf("weather_cache", "weather_time", "weather_json", "verse_text", "verse_day", "look_sig")) continue
             val o = org.json.JSONObject()
             when (v) {
                 is Boolean -> o.put("t", "b").put("v", v)
@@ -337,6 +337,53 @@ class Store(ctx: Context) {
     var verseUsfm: String?
         get() = prefs.getString("verse_usfm", null)
         set(v) = put("verse_usfm", v)
+
+    // Backdrop look: dim %, grain level (0–3), blur (0 off, 1 soft, 2 dreamy), color tone,
+    // vignette, and which part of the photo to show (0 center, 1 higher, 2 lower).
+    var bdDim: Int
+        get() = int("bd_dim", 55)
+        set(v) = setInt("bd_dim", v)
+    var bdGrain: Int
+        get() = int("bd_grain", 1)
+        set(v) = setInt("bd_grain", v)
+    var bdBlur: Int
+        get() = int("bd_blur", 0)
+        set(v) = setInt("bd_blur", v)
+    var bdTone: Int
+        get() = int("bd_tone", 0)
+        set(v) = setInt("bd_tone", v)
+    var bdVignette: Boolean
+        get() = bool("bd_vignette", false)
+        set(v) = setBool("bd_vignette", v)
+    var bdFocus: Int
+        get() = int("bd_focus", 0)
+        set(v) = setInt("bd_focus", v)
+    /** What the saved, already-graded copy of the photo was made with. */
+    var lookSig: String
+        get() = prefs.getString("look_sig", "") ?: ""
+        set(v) = prefs.edit().putString("look_sig", v).apply()
+
+    // ---- Undo: a copy of the layout (what's in each slot and quick spot, folders, hidden apps, icon picks).
+    private val layoutKey = Regex("^(slot_\\d+_\\d+|quick_\\d+|folder_(name|apps)_\\d+|iconov_.*|hidden_apps)$")
+    private fun isLayoutKey(k: String) = layoutKey.matches(k)
+
+    fun layoutSnapshot(): Map<String, Any?> = prefs.all.filterKeys { isLayoutKey(it) }.mapValues { (_, v) ->
+        if (v is Set<*>) HashSet(v) else v
+    }
+
+    fun restoreLayout(snap: Map<String, Any?>) {
+        val e = prefs.edit()
+        for (k in prefs.all.keys) if (isLayoutKey(k)) e.remove(k)
+        for ((k, v) in snap) when (v) {
+            is String -> e.putString(k, v)
+            is Int -> e.putInt(k, v)
+            is Boolean -> e.putBoolean(k, v)
+            is Float -> e.putFloat(k, v)
+            is Long -> e.putLong(k, v)
+            is Set<*> -> e.putStringSet(k, v.map { it.toString() }.toHashSet())
+        }
+        e.apply()
+    }
 
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden_apps", emptySet())?.toSet() ?: emptySet()

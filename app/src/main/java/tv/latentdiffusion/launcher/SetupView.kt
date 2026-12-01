@@ -52,6 +52,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun photoColorsReady(): Boolean
         fun exportBackup(report: (String) -> Unit)
         fun importBackup(report: (String) -> Unit)
+        /** A wallpaper look setting changed; [regrade] when the photo itself needs reworking (color, blur). */
+        fun lookChanged(regrade: Boolean)
+        fun photoIsTall(): Boolean?
     }
 
     /** The backdrop photo and its blur, when there is one: Settings sits on the same frosted glass. */
@@ -60,6 +63,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     private val nameDots = ArrayList<GradientDrawable>()
     private val stripeViews = ArrayList<View>()
     private val swatchRows = ArrayList<View>()
+    private val lookRows = ArrayList<View>()
     private val dividers = ArrayList<View>()
     private val underlines = ArrayList<View>()
 
@@ -251,6 +255,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     }
 
     private lateinit var photoRow: View
+    private lateinit var grainRow: View
 
     private fun buildExtras() {
         extras.orientation = LinearLayout.VERTICAL
@@ -289,6 +294,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             styleValue = { it.typeface = Fonts.clock(store.clockFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
             store.clockFont = (store.clockFont + 1) % Fonts.clockNames.size
         }
+        choice("Status bar on home", { if (store.hideStatusBar) "Hidden" else "Shown" }) { store.hideStatusBar = !store.hideStatusBar }
+        choice("Night mode (warmer, dimmer)", { arrayOf("Off", "After sunset", "Always")[store.nightMode.coerceIn(0, 2)] }) {
+            store.nightMode = (store.nightMode + 1) % 3
+        }
+
+        section("WALLPAPER")
         choice("Backdrop", { arrayOf("None", "Film grain", "Photo")[store.backdrop.coerceIn(0, 2)] }) {
             when (store.backdrop) {
                 0 -> store.backdrop = 1
@@ -297,12 +308,35 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             }
         }
         photoRow = link({ "Change backdrop photo" }) { actions.pickPhoto() }
+        lookRows.add(choice("Dim", { if (store.bdDim <= 0) "Off" else "${store.bdDim}%" }) {
+            store.bdDim = DIMS.firstOrNull { it > store.bdDim } ?: 0
+            actions.lookChanged(false)
+        })
+        lookRows.add(choice("Blur", { arrayOf("Off", "Soft", "Dreamy")[store.bdBlur.coerceIn(0, 2)] }) {
+            store.bdBlur = (store.bdBlur + 1) % 3
+            actions.lookChanged(true)
+        })
+        lookRows.add(choice("Color", { TONES[store.bdTone.coerceIn(0, TONES.size - 1)] }) {
+            store.bdTone = (store.bdTone + 1) % TONES.size
+            actions.lookChanged(true)
+        })
+        lookRows.add(choice("Vignette (darker corners)", { if (store.bdVignette) "On" else "Off" }) {
+            store.bdVignette = !store.bdVignette
+            actions.lookChanged(false)
+        })
+        lookRows.add(choice("Photo position", {
+            val i = store.bdFocus.coerceIn(0, 2)
+            if (actions.photoIsTall() == false) arrayOf("Middle", "Left", "Right")[i] else arrayOf("Middle", "Top", "Bottom")[i]
+        }) {
+            store.bdFocus = (store.bdFocus + 1) % 3
+            actions.lookChanged(false)
+        })
+        grainRow = choice("Grain", { arrayOf("Off", "Light", "Medium", "Heavy")[store.bdGrain.coerceIn(0, 3)] }) {
+            store.bdGrain = (store.bdGrain + 1) % 4
+            actions.lookChanged(false)
+        }
         link({ if (actions.liveWallpaperOn()) "Smooth home wallpaper: on" else "Turn on smooth home wallpaper (no zoom going home)" }) {
             actions.setupLiveWallpaper { status.text = it }
-        }
-        choice("Status bar on home", { if (store.hideStatusBar) "Hidden" else "Shown" }) { store.hideStatusBar = !store.hideStatusBar }
-        choice("Night mode (warmer, dimmer)", { arrayOf("Off", "After sunset", "Always")[store.nightMode.coerceIn(0, 2)] }) {
-            store.nightMode = (store.nightMode + 1) % 3
         }
 
         section("HOME SCREEN INFO")
@@ -371,6 +405,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         for (k in stripeViews.indices) stripeViews[k].setBackgroundColor(Retro.STRIPE[k])
         photoRow.visibility = if (store.backdrop == 2) VISIBLE else GONE
+        for (v in lookRows) v.visibility = if (store.backdrop == 2) VISIBLE else GONE
+        grainRow.visibility = if (store.backdrop != 0) VISIBLE else GONE
         val g = actions.glucoseOn()
         lowRow.visibility = if (g) VISIBLE else GONE
         highRow.visibility = if (g) VISIBLE else GONE
@@ -406,6 +442,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         swatchRows.add(box)
         addRow(box)
+    }
+
+    /** The backdrop photo or its look changed: redo the frosted glass behind Settings. */
+    fun backdropChanged() {
+        applyLook()
+        invalidate()
     }
 
     /** Settings sits on the same frosted glass as the app list when there's a backdrop photo. */
@@ -475,6 +517,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         private val LOWS = intArrayOf(60, 65, 70, 75, 80, 85, 90)
         private val HIGHS = intArrayOf(140, 160, 180, 200, 220, 250)
         private val OPEN_NAMES = arrayOf("Color + name", "Color", "Fade", "Zoom from icon", "Instant", "Glass zoom")
+        private val DIMS = intArrayOf(0, 25, 40, 55, 70)
+        private val TONES = arrayOf("Natural", "Warm", "Cool", "Black & white", "Faded film", "Vivid")
     }
 
     private fun finish() {

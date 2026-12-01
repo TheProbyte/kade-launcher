@@ -57,9 +57,10 @@ class HomeWallpaperService : WallpaperService() {
             val store = Store(applicationContext)
             val mode = store.backdrop
             val file = File(filesDir, "backdrop.jpg")
-            val key = "$mode|${if (file.exists()) file.lastModified() else 0}|${w}x$h"
+            HomeBackdrop.look = HomeBackdrop.lookFrom(store)
+            val key = "$mode|${if (file.exists()) file.lastModified() else 0}|${w}x$h|${HomeBackdrop.lookKey(store)}"
             if (!force && key == drawnKey) return
-            val photo = if (mode == 2) photoFor(file, w, h) else null
+            val photo = if (mode == 2) photoFor(store, file, w, h) else null
             val c = try { holder.lockHardwareCanvas() } catch (e: Exception) { null } ?: holder.lockCanvas() ?: return
             try {
                 HomeBackdrop.drawOn(c, photo, mode, w, h)
@@ -70,10 +71,18 @@ class HomeWallpaperService : WallpaperService() {
         }
     }
 
-    /** The launcher's decoded photo if it's running; otherwise decode the saved one at screen size. */
-    private fun photoFor(file: File, w: Int, h: Int): Bitmap? {
+    /** The launcher's decoded photo if it's running; otherwise the saved one (with its color and blur). */
+    private fun photoFor(store: Store, file: File, w: Int, h: Int): Bitmap? {
         HomeBackdrop.photo?.let { return it }
         if (!file.exists()) return null
+        if (store.bdTone != 0 || store.bdBlur != 0) {
+            val graded = File(filesDir, HomeBackdrop.LOOK_FILE)
+            if (graded.exists() && store.lookSig == HomeBackdrop.processSig(store, file)) {
+                try { BitmapFactory.decodeFile(graded.absolutePath)?.let { return it } } catch (e: Exception) { }
+            }
+            val raw = try { BitmapFactory.decodeFile(file.absolutePath) } catch (e: Exception) { null } ?: return null
+            return HomeBackdrop.process(raw, store.bdTone, store.bdBlur)
+        }
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, opts)

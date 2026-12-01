@@ -20,10 +20,12 @@ A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL
   ("yts" finds YT Studio) with your most-used apps on top, plus "timer 10", unit conversions
   ("5 mi in km", "350 f to c"), math, settings, contacts and web. Hold an app in search to select it, tap more, then Hide.
 - **Hold anywhere else on the home screen** for Settings: ring and slot counts, quick apps, ring size,
-  move the dot anywhere, themed or full-color icons, clock font, backdrop (film grain or your photo),
+  move the dot anywhere, themed or full-color icons, clock font, backdrop (film grain or your photo,
+  with dim, blur, color tone, vignette, grain and photo position applied everywhere the photo shows),
   hide the status bar, ring colors (retro, from your photo, or picked per ring), night mode,
   vibration strength, how apps open (including Glass zoom), animation speed, hidden apps, updates,
   and saving/restoring your whole layout to a file.
+- **Undo:** removing, swapping, hiding or auto-filling apps shows an UNDO pill for a few seconds.
 - Updates itself from this repo's Releases every few hours.
 - Haptic ticks as your thumb crosses each ring and slot.
 

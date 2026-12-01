@@ -1549,13 +1549,21 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 c.scale(ws, ws, scrW / 2f - offX, scrH / 2f - offY)
                 c.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
                 c.restore()
-                fill.color = Retro.withAlpha(Retro.BG, HomeBackdrop.PHOTO_DIM)
+                val lk = HomeBackdrop.look
+                fill.color = Retro.withAlpha(Retro.BG, lk.dim)
                 c.drawRect(0f, 0f, vw, vh, fill)
+                if (lk.vignette) {
+                    ensureGrain()
+                    c.drawRect(0f, 0f, vw, vh, vignettePaint)
+                }
             }
         }
         ensureGrain()
-        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), grainPaint)
+        if (grainPaint.alpha > 0) c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), grainPaint)
     }
+
+    private val vignettePaint = Paint()
+    private val fitTmp = FloatArray(3)
 
     private fun ensureGrain() {
         if (!grainReady) {
@@ -1566,7 +1574,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             grainM.postTranslate(-offX, -offY)
             sh.setLocalMatrix(grainM)
             grainPaint.shader = sh
-            grainPaint.alpha = HomeBackdrop.GRAIN_ALPHA
+            grainPaint.alpha = HomeBackdrop.look.grain
+            // The vignette sits on the wallpaper the same way (centered on the display, same enlargement).
+            vignettePaint.shader = HomeBackdrop.vignetteShader(scrW / 2f - offX, scrH / 2f - offY, scrW * ws, scrH * ws)
             grainReady = true
         }
     }
@@ -2132,9 +2142,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         glassH = height
         val vw = scrW.toFloat()
         val vh = scrH.toFloat()
-        val s = max(vw / photo.width, vh / photo.height)
-        val sx = (photo.width - vw / s) / 2f
-        val sy = (photo.height - vh / s) / 2f
+        HomeBackdrop.fit(photo.width, photo.height, vw, vh, fitTmp)
+        val s = fitTmp[0]
+        val sx = fitTmp[1]
+        val sy = fitTmp[2]
         val f = g.width.toFloat() / photo.width
         glassBase0.setTranslate(-sx * f, -sy * f)
         glassBase0.postScale(s / f, s / f)
@@ -2538,8 +2549,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             // Refraction: the sharp photo, magnified and stretched along the pull, seen through the glass.
             val vw = scrW.toFloat()
             val vh = scrH.toFloat()
-            val s0 = max(vw / photo.width, vh / photo.height)
-            lensM.setTranslate(-(photo.width - vw / s0) / 2f, -(photo.height - vh / s0) / 2f)
+            HomeBackdrop.fit(photo.width, photo.height, vw, vh, fitTmp)
+            val s0 = fitTmp[0]
+            lensM.setTranslate(-fitTmp[1], -fitTmp[2])
             lensM.postScale(s0, s0)
             val ws = HomeBackdrop.wallpaperScale()
             lensM.postScale(ws, ws, vw / 2f, vh / 2f)

@@ -6,14 +6,15 @@ import kotlin.math.min
 
 /** A smooth frosted-glass blur of the backdrop photo (quarter size, three box-blur passes ≈ Gaussian). */
 object Blur {
-    fun make(src: Bitmap): Bitmap {
-        val w = max(1, src.width / 4)
-        val h = max(1, src.height / 4)
+    /** [shrink] how much smaller to work at; [radiusFrac] blur radius as a share of that width. */
+    fun make(src: Bitmap, shrink: Int = 4, radiusFrac: Float = 1f / 42f): Bitmap {
+        val w = max(1, src.width / shrink)
+        val h = max(1, src.height / shrink)
         val small = Bitmap.createScaledBitmap(src, w, h, true).copy(Bitmap.Config.ARGB_8888, true)
         val px = IntArray(w * h)
         small.getPixels(px, 0, w, 0, 0, w, h)
         val tmp = IntArray(w * h)
-        val radius = max(3, w / 42)
+        val radius = max(if (radiusFrac >= 1f / 42f) 3 else 1, (w * radiusFrac).toInt())
         repeat(3) {
             boxH(px, tmp, w, h, radius)
             boxV(tmp, px, w, h, radius)

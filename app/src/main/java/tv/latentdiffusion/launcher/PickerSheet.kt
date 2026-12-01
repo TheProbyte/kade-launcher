@@ -434,6 +434,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     /** Where the frosted look comes from: (photo, blurred photo), or null for the plain dark sheet. */
     var glassSource: (() -> Pair<android.graphics.Bitmap, android.graphics.Bitmap>?)? = null
+    /** Runs a layout change with a few seconds to undo it. */
+    var undoable: ((String, () -> Unit) -> Unit)? = null
 
     private fun applyLook() {
         val src = glassSource?.invoke()
@@ -696,7 +698,10 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         }
         val now = store.hidden.toMutableSet()
         if (mode == Mode.HIDDEN) now.removeAll(selected) else now.addAll(selected)
-        store.hidden = now
+        val n = selected.size
+        val message = (if (mode == Mode.HIDDEN) "Unhid " else "Hid ") + (if (n == 1) "1 app" else "$n apps")
+        val u = undoable
+        if (u != null) u(message) { store.hidden = now } else store.hidden = now
         selected.clear()
         selecting = false
         refresh()

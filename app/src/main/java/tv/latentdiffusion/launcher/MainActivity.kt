@@ -46,6 +46,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var glanceImpl: Glance
     private lateinit var glucoseImpl: Glucose
     private var backdrop: Bitmap? = null
+    /** What the photo in [backdrop] was made from (the file, its color tone and blur). */
+    private var backdropSig = ""
+    private var backdropGen = 0
+    private val lookFile by lazy { File(filesDir, HomeBackdrop.LOOK_FILE) }
+    private lateinit var undoPill: UndoPill
     @Volatile private var backdropBlur: Bitmap? = null
     private val backdropFile by lazy { File(filesDir, "backdrop.jpg") }
 
@@ -126,6 +131,10 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         root.addView(arc, FrameLayout.LayoutParams(match, match))
         root.addView(setup, FrameLayout.LayoutParams(match, match))
         root.addView(sheet, FrameLayout.LayoutParams(match, match))
+        undoPill = UndoPill(this) { store.haptics != 0 }
+        root.addView(undoPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL))
+        sheet.undoable = { message, change -> withUndo(message, change) }
         root.addView(night, FrameLayout.LayoutParams(match, match))
         setContentView(root)
 
@@ -161,6 +170,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         Updater.installPending(this)
         wasStopped = true
         coveredSinceLaunch = true
+        if (::undoPill.isInitialized) undoPill.dismiss()
         arc.clearReveal()
         glanceImpl.stop()
         glucoseImpl.stop()
@@ -338,7 +348,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private fun currentWallpaperSig(): String {
         val mode = store.backdrop
         val dm = resources.displayMetrics
-        return "v2|$mode|${if (mode == 2 && backdrop != null) backdropFile.lastModified() else 0}|${dm.widthPixels}x${dm.heightPixels}"
+        val lk = HomeBackdrop.look
+        return "v3|$mode|${if (mode == 2 && backdrop != null) backdropSig else 0}|${dm.widthPixels}x${dm.heightPixels}|" +
+            "${lk.dim}|${if (mode == 0) 0 else lk.grain}|${lk.vignette}|${lk.focus}"
     }
 
     private fun liveWallpaperActive(): Boolean = try {
@@ -417,30 +429,109 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     // ---------------------------------------------------------------- backdrop photo
 
+    /**
+     * Loads the backdrop photo with its color tone and blur applied. The graded copy is saved, so
+     * it's only worked out again when the photo or those two settings change.
+     */
     private fun loadBackdrop() {
-        backdrop = if (backdropFile.exists()) {
-            try { BitmapFactory.decodeFile(backdropFile.absolutePath) } catch (e: Exception) { null }
+        HomeBackdrop.look = HomeBackdrop.lookFrom(store)
+        val gen = ++backdropGen
+        val tone = store.bdTone
+        val blur = store.bdBlur
+        val sig = HomeBackdrop.processSig(store, backdropFile)
+        val graded = tone != 0 || blur != 0
+        val cached = graded && lookFile.exists() && store.lookSig == sig
+        val first = if (backdropFile.exists()) {
+            try { BitmapFactory.decodeFile((if (cached) lookFile else backdropFile).absolutePath) } catch (e: Exception) { null }
         } else {
             null
         }
-        HomeBackdrop.photo = backdrop
-        backdropBlur = null
-        val src = backdrop ?: run { photoColors = null; applyRingColors(); return }
+        if (first == null) {
+            backdrop = null
+            backdropSig = ""
+            HomeBackdrop.photo = null
+            backdropBlur = null
+            photoColors = null
+            applyRingColors()
+            if (::arc.isInitialized) arc.backdropGeometryChanged()
+            return
+        }
+        val needGrade = graded && !cached
+        // While a new grade is worked out, keep showing the current photo rather than flashing the plain one.
+        if (!needGrade || backdrop == null) {
+            backdrop = first
+            backdropSig = if (needGrade) "" else sig
+            HomeBackdrop.photo = first
+            backdropBlur = null
+        }
         Thread {
-            val b = Blur.make(src)
-            val colors = try { PhotoPalette.extract(src) } catch (e: Exception) { null }
+            val photo = if (needGrade) {
+                val p = HomeBackdrop.process(first, tone, blur)
+                synchronized(lookFile) {
+                    if (HomeBackdrop.processSig(store, backdropFile) == sig) {
+                        try {
+                            lookFile.outputStream().use { p.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                            store.lookSig = sig
+                        } catch (e: Exception) { }
+                    }
+                }
+                p
+            } else {
+                first
+            }
+            val b = Blur.make(photo)
+            val colors = try { PhotoPalette.extract(photo) } catch (e: Exception) { null }
             runOnUiThread {
-                if (backdrop === src) {
+                if (gen == backdropGen) {
+                    backdrop = photo
+                    backdropSig = sig
+                    HomeBackdrop.photo = photo
                     backdropBlur = b
                     photoColors = colors
                     applyRingColors()
                     matchWallpaperOnce()
                     checkWallpaper()
-                    if (::setup.isInitialized && setup.isShowing) setup.refreshAll()
-                    if (::arc.isInitialized) arc.invalidate()
+                    if (::setup.isInitialized && setup.isShowing) { setup.refreshAll(); setup.backdropChanged() }
+                    if (::arc.isInitialized) arc.backdropGeometryChanged()
                 }
             }
         }.start()
+    }
+
+    /** A wallpaper look setting changed (dim, grain, blur, color, vignette, position). */
+    override fun lookChanged(regrade: Boolean) {
+        HomeBackdrop.look = HomeBackdrop.lookFrom(store)
+        if (regrade) loadBackdrop()
+        arc.backdropGeometryChanged()
+        if (setup.isShowing) setup.backdropChanged()
+        // The wallpaper follows through settingsChanged (it compares the look too).
+    }
+
+    /** Is the photo taller than the screen's shape (cropped top/bottom) rather than wider? Null without one. */
+    override fun photoIsTall(): Boolean? {
+        val p = backdrop ?: return null
+        val (w, h) = HomeBackdrop.screenSize(this)
+        if (w <= 0 || h <= 0) return null
+        return p.height.toFloat() / p.width > h.toFloat() / w
+    }
+
+    // ---------------------------------------------------------------- undo
+
+    /** Makes a layout change and offers to put it back for a few seconds. */
+    private fun withUndo(message: String, change: () -> Unit) {
+        val snap = store.layoutSnapshot()
+        change()
+        offerUndo(message, snap)
+    }
+
+    private fun offerUndo(message: String, snap: Map<String, Any?>) {
+        if (snap == store.layoutSnapshot()) return
+        undoPill.show(message, Retro.RING[1]) {
+            store.restoreLayout(snap)
+            Glyph.overrides = store.iconOverrides()
+            arc.invalidate()
+            if (sheet.visibility == android.view.View.VISIBLE) sheet.refresh()
+        }
     }
 
     override fun backdropBitmap(): Bitmap? = backdrop
@@ -517,7 +608,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 store.setFolderApps(id, keys)
                 arc.invalidate()
             },
-            onRemove = { store.setSlot(ring, slot, null); arc.invalidate() },
+            onRemove = { withUndo("Folder removed") { store.setSlot(ring, slot, null) }; arc.invalidate() },
         )
     }
 
@@ -561,8 +652,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             kickerText = "${store.name(ring).uppercase()} · SLOT ${slot + 1}",
             color = Retro.RING[ring],
             titleText = if (editing) "Swap or clear" else "What goes here?",
-            onChoose = { app -> store.setSlot(ring, slot, app.key); arc.invalidate() },
-            onClear = { store.setSlot(ring, slot, null); arc.invalidate() },
+            onChoose = { app ->
+                if (store.slot(ring, slot) != null) withUndo("Swapped in ${app.label}") { store.setSlot(ring, slot, app.key) }
+                else store.setSlot(ring, slot, app.key)
+                arc.invalidate()
+            },
+            onClear = { withUndo(if (store.folderId(ring, slot) != null) "Folder removed" else "Removed") { store.setSlot(ring, slot, null) }; arc.invalidate() },
             currentKey = if (editing) store.slot(ring, slot) else null,
             onIconChanged = { Glyph.overrides = store.iconOverrides(); arc.invalidate() },
             onMakeFolder = {
@@ -579,8 +674,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             kickerText = "QUICK SET ${index / 5 + 1} · APP ${index % 5 + 1}",
             color = Retro.INK,
             titleText = if (editing) "Swap or clear" else "One tap opens…",
-            onChoose = { app -> store.setQuick(index, app.key); arc.invalidate() },
-            onClear = { store.setQuick(index, null); arc.invalidate() },
+            onChoose = { app ->
+                if (store.quick(index) != null) withUndo("Swapped in ${app.label}") { store.setQuick(index, app.key) }
+                else store.setQuick(index, app.key)
+                arc.invalidate()
+            },
+            onClear = { withUndo("Removed") { store.setQuick(index, null) }; arc.invalidate() },
             currentKey = if (editing) store.quick(index) else null,
             onIconChanged = { Glyph.overrides = store.iconOverrides(); arc.invalidate() },
         )
@@ -828,12 +927,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun clearQuick(index: Int) {
-        store.setQuick(index, null)
+        withUndo("Removed") { store.setQuick(index, null) }
         arc.invalidate()
     }
 
     override fun clearSlot(ring: Int, slot: Int) {
-        store.setSlot(ring, slot, null)
+        withUndo(if (store.folderId(ring, slot) != null) "Folder removed" else "Removed") { store.setSlot(ring, slot, null) }
         arc.invalidate()
     }
 
@@ -1042,6 +1141,20 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 return@Thread
             }
             val photo = root.optString("backdrop", "")
+            runOnUiThread {
+                android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Restore this backup?")
+                    .setMessage("Your rings, quick apps, folders and settings" + (if (photo.isNotEmpty()) ", and the backdrop photo," else "") +
+                        " will be replaced with the ones in the file.")
+                    .setPositiveButton("Restore") { _, _ -> applyBackup(prefs, photo) }
+                    .setNegativeButton("Cancel") { _, _ -> setup.setStatus("Nothing changed.") }
+                    .show()
+            }
+        }.start()
+    }
+
+    private fun applyBackup(prefs: org.json.JSONObject, photo: String) {
+        Thread {
             if (photo.isNotEmpty()) {
                 try { backdropFile.writeBytes(android.util.Base64.decode(photo, android.util.Base64.DEFAULT)) } catch (e: Exception) { }
             }
@@ -1076,6 +1189,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             .sortedByDescending { it.second }
             .map { it.first }
             .distinctBy { it.component.packageName }
+        val snap = store.layoutSnapshot()
         var next = 0
         var filled = 0
         for (q in 0 until store.quickCount) {
@@ -1085,6 +1199,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             if (store.slot(r, j) == null && next < ranked.size) { store.setSlot(r, j, ranked[next++].key); filled++ }
         }
         arc.invalidate()
+        if (filled > 0) offerUndo("Filled $filled slots", snap)
         report(if (filled == 0) "Nothing to fill: every slot is taken, or there's no usage history yet." else "Filled $filled empty slots with your most-used apps. Hold any to swap.")
     }
 
