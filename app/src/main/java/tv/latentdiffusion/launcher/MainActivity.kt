@@ -147,6 +147,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun onStop() {
         super.onStop()
         wasStopped = true
+        coveredSinceLaunch = true
         arc.clearReveal()
         glanceImpl.stop()
         glucoseImpl.stop()
@@ -201,10 +202,14 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             it.run()
             return
         }
+        // Mid-opening, before the app has been handed over: this "go home" is Android settling
+        // (it can flash the previous app first), not you. Let the opening finish.
+        if (arc.isOpening && !arc.openHandedOver) return
+        // Handed over, but the app never actually covered the home screen: Android buried it.
+        // (If it did cover us, you went home on purpose, even if fast, so leave it.)
         val just = lastLaunched
-        if (just != null && now - lastLaunchedAt < 700L && lastLaunchedWhileSettling) {
-            // Android's late "go home" landed right on top of the app we opened: put the app back.
-            lastLaunched = null
+        lastLaunched = null
+        if (just != null && !coveredSinceLaunch && now - lastLaunchedAt < 800L) {
             repo.launch(just, null, null, noSystemAnimation = true)
             return
         }
@@ -227,7 +232,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private var pendingOpen: Runnable? = null
     private var lastLaunched: AppEntry? = null
     private var lastLaunchedAt = 0L
-    private var lastLaunchedWhileSettling = false
+    private var coveredSinceLaunch = false
 
     override fun onDestroy() {
         getSystemService(LauncherApps::class.java)?.unregisterCallback(appsCallback)
@@ -485,7 +490,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         }
         lastLaunched = app
         lastLaunchedAt = now
-        lastLaunchedWhileSettling = now - returnedAt < SETTLE_MS + 600L
+        coveredSinceLaunch = false
         store.pushRecent(app.key)
         store.bumpLaunch(app.key)
         // Android replaces any opening animation a non-system launcher asks for with its own sideways
