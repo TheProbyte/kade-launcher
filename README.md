@@ -1,4 +1,4 @@
-# Kade Launcher
+# Bloom
 
 A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL.
 
@@ -33,7 +33,7 @@ A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL
 
 1. On your phone, open **Releases** in this repo and tap the newest `KadeLauncher-0.1.N.apk`.
 2. Open the download. The first time, Android asks you to allow installs from your browser: allow it.
-3. Press Home and pick **Kade Launcher**, or go to Settings → Apps → Default apps → Home app.
+3. Press Home and pick **Bloom**, or go to Settings → Apps → Default apps → Home app.
 
 New versions install over the old one and keep your rings and slots.
 To go back, set Pixel Launcher as the Home app again.

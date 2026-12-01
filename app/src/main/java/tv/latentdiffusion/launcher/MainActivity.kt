@@ -701,13 +701,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun expandShade() {
         if (!SystemUi.expandNotifications(this)) {
-            toast("To pull down notifications, turn on Kade Launcher in Settings → Accessibility.")
+            toast("To pull down notifications, turn on Bloom in Settings → Accessibility.")
         }
     }
 
     override fun lockScreen() {
         if (!LockService.lock()) {
-            toast("Double-tap to lock needs Kade Launcher turned on in Settings → Accessibility.")
+            toast("Double-tap to lock needs Bloom turned on in Settings → Accessibility.")
         }
     }
 
@@ -1017,7 +1017,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             return
         }
         startSafely(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        report("Turn on Kade Launcher under Notification access. If it's greyed out: Settings → Apps → Kade Launcher → ⋮ → Allow restricted settings, then try again.")
+        report("Turn on Bloom under Notification access. If it's greyed out: Settings → Apps → Bloom → ⋮ → Allow restricted settings, then try again.")
     }
 
     override fun requestLock(report: (String) -> Unit) {
@@ -1026,7 +1026,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             return
         }
         startSafely(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        report("Open Downloaded apps → Kade Launcher and turn it on. If it's greyed out: Settings → Apps → Kade Launcher → ⋮ → Allow restricted settings, then try again.")
+        report("Open Downloaded apps → Bloom and turn it on. If it's greyed out: Settings → Apps → Bloom → ⋮ → Allow restricted settings, then try again.")
     }
 
     override fun appFontChanged() {
@@ -1091,7 +1091,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/json")
-                .putExtra(Intent.EXTRA_TITLE, "kade-launcher-backup.json"), REQ_EXPORT)
+                .putExtra(Intent.EXTRA_TITLE, "bloom-backup.json"), REQ_EXPORT)
         } catch (e: Exception) {
             report("Couldn't open the file picker.")
         }
@@ -1137,7 +1137,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             } catch (e: Exception) { null }
             val prefs = root?.optJSONObject("prefs")
             if (root == null || prefs == null || root.optString("app") != "kade-launcher") {
-                runOnUiThread { setup.setStatus("That file isn't a Kade Launcher backup.") }
+                runOnUiThread { setup.setStatus("That file isn't a Bloom backup.") }
                 return@Thread
             }
             val photo = root.optString("backdrop", "")
@@ -1174,7 +1174,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val mode = ops?.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
         if (mode != AppOpsManager.MODE_ALLOWED) {
             startSafely(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-            report("Allow usage access for Kade Launcher, then come back and tap Fill again.")
+            report("Allow usage access for Bloom, then come back and tap Fill again.")
             return
         }
         val usm = getSystemService(UsageStatsManager::class.java)

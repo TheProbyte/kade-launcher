@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bloom: rings opening from the dot (the group is centered in the safe zone). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M60.18,64.24 A12.5,12.5 0 0,1 60.18,43.76" android:strokeColor="#E2702F" android:strokeWidth="4.8" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M55.30,71.20 A21.0,21.0 0 0,1 55.30,36.80" android:strokeColor="#E8B53A" android:strokeWidth="4.8" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M50.43,78.16 A29.5,29.5 0 0,1 50.43,29.84" android:strokeColor="#3E9E94" android:strokeWidth="4.8" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M62.15,54.00 a5.2,5.2 0 1,0 10.40,0 a5.2,5.2 0 1,0 -10.40,0" android:fillColor="#F3E7D3" />
+</vector>

@@ -124,7 +124,7 @@ object Updater {
 
     private fun install(ctx: Context, apk: File, report: ((String) -> Unit)?) {
         if (!ctx.packageManager.canRequestPackageInstalls()) {
-            report?.invoke("Allow Kade Launcher to install updates, then check again.")
+            report?.invoke("Allow Bloom to install updates, then check again.")
             val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try { ctx.startActivity(i) } catch (e: Exception) { }

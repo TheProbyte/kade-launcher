@@ -74,7 +74,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Kade Launcher 0.1.${{ github.run_number }}
+          name: Bloom 0.1.${{ github.run_number }}
           body: Tap the .apk below to download and install. It installs over the previous version and keeps your rings and slots.
           files: KadeLauncher-*.apk
           make_latest: "true"
