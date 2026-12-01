@@ -140,19 +140,31 @@ object HomeWidgets {
         /** Only while moving an old layout over: sit just after this piece (uid), [afterGap] dp along. */
         var after = 0
         var afterGap = 0f
+        /** An exact size for its pill or glass (dp, on screen); 0 = fit what's inside. */
+        var bw = 0f
+        var bh = 0f
+        /** Pieces with the same group share one pill and move together; 0 = on its own. */
+        var group = 0
 
         fun copy(): Piece = Piece(uid, type, x, y, align, style, scale, w, h, font, color, opacity, case, JSONObject(opt.toString()))
-            .also { it.after = after; it.afterGap = afterGap }
+            .also { it.after = after; it.afterGap = afterGap; it.bw = bw; it.bh = bh; it.group = group }
 
         fun sameAs(o: Piece) = uid == o.uid && type == o.type && x == o.x && y == o.y && align == o.align &&
             style == o.style && scale == o.scale && w == o.w && h == o.h && font == o.font && color == o.color &&
-            opacity == o.opacity && case == o.case && opt.toString() == o.opt.toString()
+            opacity == o.opacity && case == o.case && opt.toString() == o.opt.toString() && bw == o.bw && bh == o.bh && group == o.group
+
+        /** Has an exact pill size. */
+        val fixed get() = style != 0 && bw > 0f && bh > 0f
 
         fun toJson(): JSONObject = JSONObject()
             .put("u", uid).put("t", type).put("x", x.toDouble()).put("y", y.toDouble()).put("a", align)
             .put("s", style).put("k", scale.toDouble()).put("w", w.toDouble()).put("h", h.toDouble())
             .put("f", font).put("c", color).put("o", opacity.toDouble()).put("cs", case).put("opt", opt)
-            .also { if (after != 0) it.put("after", after).put("ag", afterGap.toDouble()) }
+            .also {
+                if (after != 0) it.put("after", after).put("ag", afterGap.toDouble())
+                if (bw > 0f && bh > 0f) it.put("bw", bw.toDouble()).put("bh", bh.toDouble())
+                if (group != 0) it.put("g", group)
+            }
 
         companion object {
             fun from(o: JSONObject) = Piece(
@@ -163,6 +175,9 @@ object HomeWidgets {
             ).also {
                 it.after = o.optInt("after", 0)
                 it.afterGap = o.optDouble("ag", 0.0).toFloat()
+                it.bw = o.optDouble("bw", 0.0).toFloat()
+                it.bh = o.optDouble("bh", 0.0).toFloat()
+                it.group = o.optInt("g", 0)
             }
         }
     }
@@ -185,6 +200,16 @@ object HomeWidgets {
         }
         return parsed
     }
+
+    /** The editing grid: 0 off, else its spacing in dp. */
+    val GRIDS = intArrayOf(0, 8, 16, 24)
+    val GRID_NAMES = arrayOf("Off", "Fine", "Medium", "Wide")
+
+    /** Pieces sharing [p]'s group (just [p] when it's on its own). */
+    fun members(list: List<Piece>, p: Piece): List<Piece> =
+        if (p.group == 0) listOf(p) else list.filter { it.group == p.group }
+
+    fun nextGroup(list: List<Piece>) = (list.maxOfOrNull { it.group } ?: 0) + 1
 
     fun save(store: Store, pieces: List<Piece>) {
         val a = JSONArray()

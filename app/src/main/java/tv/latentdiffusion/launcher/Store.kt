@@ -445,6 +445,14 @@ class Store(ctx: Context) {
     var homeLayout: Int
         get() = int("home_layout", 0)
         set(v) = setInt("home_layout", v)
+    /** The grid while arranging home widgets (index into HomeWidgets.GRIDS). */
+    var homeGrid: Int
+        get() = int("home_grid", 0)
+        set(v) = setInt("home_grid", v)
+    /** Pieces dragged up against each other join into one pill. */
+    var joinPills: Boolean
+        get() = prefs.getBoolean("join_pills", true)
+        set(v) = prefs.edit().putBoolean("join_pills", v).apply()
     /** Your home widget layout (JSON; empty = the built-in layout). */
     var homeWidgetsJson: String
         get() = prefs.getString("home_widgets", "") ?: ""

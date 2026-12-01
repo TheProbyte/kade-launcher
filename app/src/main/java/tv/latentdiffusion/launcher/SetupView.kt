@@ -85,6 +85,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     private fun dp(v: Int) = (v * d).toInt()
     private val refreshers = ArrayList<() -> Unit>()
     private val cards = ArrayList<View>()
+    private val tileViews = ArrayList<View>()
     private var topInset = dp(32)
     private var bottomInset = dp(24)
     private var onGlass = false
@@ -334,6 +335,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         t.setPadding(dp(16), dp(16), dp(14), dp(16))
         t.minimumHeight = dp(132)
         cards.add(t)
+        tileViews.add(t)
         t.addView(TileGlyph(context, icon), LinearLayout.LayoutParams(dp(30), dp(30)))
         t.addView(TextView(context).apply {
             text = name
@@ -351,9 +353,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         t.isClickable = true
         t.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(90L).start()
+                MotionEvent.ACTION_DOWN -> v.animate().setStartDelay(0L).scaleX(0.96f).scaleY(0.96f).setDuration(90L).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(OvershootInterpolator(2.5f)).start()
+                    v.animate().setStartDelay(0L).scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(OvershootInterpolator(2.5f)).start()
             }
             false
         }
@@ -407,6 +409,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
                 setTextColor(Retro.DIM)
             })
             results.addView(r, lp().apply { topMargin = dp(8) })
+            ease(r, 20L + results.childCount * 22L, 8f)
         }
     }
 
@@ -822,6 +825,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         p.scroll.animate().translationX(0f).alpha(1f).setDuration(300L).setInterpolator(DecelerateInterpolator(2.2f)).withEndAction {
             if (highlight != null) reveal(p, highlight)
         }.start()
+        // Its sections follow one after another.
+        for (k in 2 until p.col.childCount) ease(p.col.getChildAt(k), 60L + (k - 2) * 34L, 18f)
         hub.animate().translationX(-w * 0.25f).alpha(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
     }
 
@@ -933,6 +938,17 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         alpha = 0f
         translationY = 24f * d
         animate().alpha(1f).translationY(0f).setDuration(320L).setInterpolator(DecelerateInterpolator(2f)).start()
+        // The tiles arrive one after another.
+        if (!first) tileViews.forEachIndexed { i, t -> ease(t, 90L + i * 38L, 22f) }
+    }
+
+    /** Fades [v] in from a little below, after [delay]. */
+    private fun ease(v: View, delay: Long, rise: Float) {
+        v.animate().cancel()
+        v.alpha = 0f
+        v.translationY = rise * d
+        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(320L)
+            .setInterpolator(DecelerateInterpolator(2.2f)).withEndAction { v.animate().setStartDelay(0L) }.start()
     }
 
     fun hide() {

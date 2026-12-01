@@ -40,6 +40,8 @@ class HomePieces(private val view: View, private val env: Env) {
         fun glucoseOn(): Boolean
         fun glucoseColor(v: Int?): Int
         fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float)
+        /** Glass in any shape (two pills flowing into one). */
+        fun glassPath(c: Canvas, path: Path, bounds: RectF, a: Float)
         /** How much shade the photo needs behind [r] (screen coordinates); 0 for none. */
         fun shadeFor(uid: Int, r: RectF): Float
         fun drawShade(c: Canvas, s: Float, r: RectF)
@@ -51,8 +53,19 @@ class HomePieces(private val view: View, private val env: Env) {
 
     /** What we know about one piece while it's on screen. */
     class Live {
-        /** Where it is (screen), before any animation. */
+        /** Where it shows (screen): its pill when it has one, else just what's inside. Snapping goes by this. */
         val box = RectF()
+        /** Where what's inside sits (screen). */
+        val content = RectF()
+        /** A small visual offset that melts away, so hopping onto a snap line looks smooth (px). */
+        var offX = 0f
+        var offY = 0f
+        /** Joined into a pill with others (springs 0 → 1, a little past, for the liquid look). */
+        val joinA = Spring(0f, 240f, 0.62f)
+        /** The group it just left, while its glass pulls away from it. */
+        var oldGroup = 0
+        /** Seen once already (so joined pills don't replay their merge every time Bloom starts). */
+        var started = false
         /** Its own size at scale 1 (px). */
         var nw = 0f
         var nh = 0f
@@ -94,6 +107,9 @@ class HomePieces(private val view: View, private val env: Env) {
     var editing = false
     /** The piece being dragged (its subject cut-out is skipped while it moves). */
     var draggingUid = -1
+    /** Everything moving with it (a joined pill moves together). */
+    val dragSet = HashSet<Int>()
+    fun isDragging(uid: Int) = uid == draggingUid || uid in dragSet
     /** A glucose number is urgently low (the host keeps redrawing for the pulse). */
     var urgent = false
         private set
@@ -198,32 +214,51 @@ class HomePieces(private val view: View, private val env: Env) {
         refreshTime()
         resolveFlow(list)
         var moving = false
+        // Lay everything out first: joined pills need all their members' spots.
+        for (p in list) {
+            val lv = live(p.uid)
+            if (!lv.started) {
+                lv.started = true
+                lv.joinA.snap(if (p.group != 0) 1f else 0f)
+            }
+            moving = lv.appear.step(dt, now) or moving
+            moving = lv.lift.step(dt, now) or moving
+            lv.joinA.to(if (p.group != 0) 1f else 0f)
+            moving = lv.joinA.step(dt, now) or moving
+            if (p.group != 0) lv.oldGroup = p.group else if (lv.joinA.value < 0.02f) lv.oldGroup = 0
+            render(null, p, 1f, lv)
+            place(p, lv)
+        }
+        drawnGroups.clear()
         for (pass in 0..1) {
             for (p in list) {
                 if ((p.type == HomeWidgets.CLOCK) != (pass == 0)) continue
                 val lv = live(p.uid)
-                moving = lv.appear.step(dt, now) or moving
-                moving = lv.lift.step(dt, now) or moving
-                render(null, p, 1f, lv)
-                place(p, lv)
                 if (lv.nw <= 0f || lv.nh <= 0f) continue
                 if (p.type == HomeWidgets.SPACER && !editing) continue
                 val ap = lv.appear.value
                 val alpha = a * p.opacity.coerceIn(0.05f, 1f) * ap.coerceIn(0f, 1f)
                 if (alpha < 0.01f) continue
+                val g = backGroup(p, lv)
+                if (g != 0 && g !in drawnGroups) {
+                    drawnGroups.add(g)
+                    drawGroupBacking(c, list, g, a)
+                }
                 val b = lv.box
-                val k = (0.72f + 0.28f * ap) * (1f + 0.035f * lv.lift.value)
+                val inner = lv.content
+                val k = (0.72f + 0.28f * ap) * (1f + 0.025f * lv.lift.value)
                 c.save()
+                if (lv.offX != 0f || lv.offY != 0f) c.translate(lv.offX, lv.offY)
                 if (k != 1f) c.scale(k, k, b.centerX(), b.centerY())
-                val sh = backing(c, p, lv, alpha)
+                val sh = if (g != 0) groupShade(p, lv, alpha) else backing(c, p, lv, alpha)
                 if (sh > 0.01f) setShadows(sh)
-                c.translate(b.left, b.top)
+                c.translate(inner.left, inner.top)
                 c.scale(p.scale, p.scale)
                 if (render(c, p, alpha, lv)) moving = true
                 if (sh > 0.01f) clearShadows()
                 c.restore()
                 if (p.type == HomeWidgets.CLOCK && draggingUid != p.uid && ap > 0.98f)
-                    env.subjectOverClock(c, a, b.top - 22f * d, b.bottom + 18f * d)
+                    env.subjectOverClock(c, a, inner.top - 22f * d, inner.bottom + 18f * d)
             }
         }
         // Pieces that finished shrinking away leave the layout.
@@ -239,24 +274,167 @@ class HomePieces(private val view: View, private val env: Env) {
             }
         }
         if (gone) {
+            // A pill left with only one piece in it isn't joined any more.
+            for (p in list) if (p.group != 0 && list.count { it.group == p.group } < 2) p.group = 0
             HomeWidgets.save(env.store, list)
             env.layoutChanged()
         }
         return moving
     }
 
+    private val drawnGroups = HashSet<Int>()
+    private val groupPath = Path()
+    private val onePath = Path()
+    private val gr = RectF()
+    private val gu = RectF()
+
+    /** The pill [p] is drawn as part of: its group, or the one it's just pulling away from. */
+    private fun backGroup(p: Piece, lv: Live): Int {
+        if (p.group != 0) return p.group
+        if (lv.oldGroup != 0 && lv.joinA.value > 0.02f) return lv.oldGroup
+        return 0
+    }
+
+    /** One joined pill's outline (union of its members' pills) into [out]. */
+    fun groupBox(list: List<Piece>, g: Int, out: RectF): Boolean {
+        var any = false
+        for (q in list) {
+            if (q.group != g) continue
+            val lv = live[q.uid] ?: continue
+            if (lv.box.isEmpty || lv.removing) continue
+            if (!any) out.set(lv.box) else out.union(lv.box)
+            any = true
+        }
+        return any
+    }
+
+    private fun leader(list: List<Piece>, g: Int): Piece? =
+        list.firstOrNull { it.group == g && it.style != 0 } ?: list.firstOrNull { it.group == g }
+
+    /**
+     * A joined pill. Each member's own pill stretches toward the whole (with a little overshoot), so
+     * two pills flow into one like liquid glass; one pulling away shrinks back out of it.
+     */
+    private fun drawGroupBacking(c: Canvas, list: List<Piece>, g: Int, a: Float) {
+        val lead = leader(list, g) ?: return
+        if (lead.style == 0) return
+        val hasU = groupBox(list, g, gu)
+        groupPath.reset()
+        var all = true
+        var count = 0
+        var alpha = 0f
+        var ox = 0f
+        var oy = 0f
+        for (q in list) {
+            val lv = live[q.uid] ?: continue
+            if (backGroup(q, lv) != g || lv.box.isEmpty) continue
+            val t = lv.joinA.value.coerceIn(0f, 1.08f)
+            if (t < 0.995f || t > 1.005f || !hasU) all = false
+            val src = lv.box
+            if (hasU) {
+                gr.set(src.left + (gu.left - src.left) * t, src.top + (gu.top - src.top) * t,
+                    src.right + (gu.right - src.right) * t, src.bottom + (gu.bottom - src.bottom) * t)
+            } else gr.set(src)
+            val rad = min(gr.height() / 2f, 24f * d * lead.scale.coerceIn(0.7f, 1.6f))
+            onePath.reset()
+            onePath.addRoundRect(gr, rad, rad, Path.Direction.CW)
+            if (count == 0) groupPath.set(onePath) else groupPath.op(onePath, Path.Op.UNION)
+            count++
+            alpha = max(alpha, a * q.opacity.coerceIn(0.05f, 1f) * lv.appear.value.coerceIn(0f, 1f))
+            if (q.group == g) { ox = lv.offX; oy = lv.offY }
+        }
+        if (count == 0 || alpha < 0.01f) return
+        c.save()
+        if (ox != 0f || oy != 0f) c.translate(ox, oy)
+        if (all && hasU) {
+            val rad = min(gu.height() / 2f, 24f * d * lead.scale.coerceIn(0.7f, 1.6f))
+            if (lead.style == 2) env.glassPanel(c, gu, rad, alpha) else pillRect(c, gu, rad, alpha)
+        } else {
+            groupPath.computeBounds(gr, true)
+            if (lead.style == 2) env.glassPath(c, groupPath, gr, alpha) else {
+                fill.color = Retro.withAlpha(Retro.BG, 0.42f * alpha)
+                c.drawPath(groupPath, fill)
+                stroke.color = Retro.withAlpha(Retro.INK, 0.13f * alpha)
+                stroke.strokeWidth = 1f * d
+                c.drawPath(groupPath, stroke)
+            }
+        }
+        c.restore()
+    }
+
+    private fun pillRect(c: Canvas, r: RectF, rad: Float, a: Float) {
+        fill.color = Retro.withAlpha(Retro.BG, 0.42f * a)
+        c.drawRoundRect(r, rad, rad, fill)
+        stroke.color = Retro.withAlpha(Retro.INK, 0.13f * a)
+        stroke.strokeWidth = 1f * d
+        c.drawRoundRect(r, rad, rad, stroke)
+    }
+
+    /** Pieces in a plain group keep their own soft shade. */
+    private fun groupShade(p: Piece, lv: Live, a: Float): Float {
+        val list = pieces ?: return 0f
+        val lead = leader(list, backGroup(p, lv)) ?: return 0f
+        if (lead.style != 0 || lv.empty) return 0f
+        return env.shadeFor(p.uid, lv.content) * a
+    }
+
+    /** How much room a pill leaves around what's inside it. */
+    fun padH(p: Piece) = 14f * d * p.scale.coerceIn(0.7f, 1.6f)
+    fun padV(p: Piece) = 9f * d * p.scale.coerceIn(0.7f, 1.6f)
+
+    /** The width its pill would be at scale [s] (fitting what's inside), for resizing. */
+    fun footW(p: Piece, nw: Float, s: Float): Float {
+        if (p.fixed) return p.bw * d
+        val k = 14f * d * s.coerceIn(0.7f, 1.6f)
+        return nw * s + (if (p.style != 0) 2f * k else 0f)
+    }
+
+    fun footH(p: Piece, nh: Float, s: Float): Float {
+        if (p.fixed) return p.bh * d
+        val k = 9f * d * s.coerceIn(0.7f, 1.6f)
+        return nh * s + (if (p.style != 0) 2f * k else 0f)
+    }
+
+    /** Moves [p] so its pill (or itself, when plain) has its top-left at (left, top). */
+    fun moveBoxTo(p: Piece, lv: Live, left: Float, top: Float) {
+        val dx = left - lv.box.left
+        val dy = top - lv.box.top
+        val w = view.width.toFloat().coerceAtLeast(1f)
+        val h = view.height.toFloat().coerceAtLeast(1f)
+        p.x += dx / w
+        p.y += dy / h
+        place(p, lv)
+    }
+
     /** Works out where [p] is on screen from its anchor, alignment and size. */
     fun place(p: Piece, lv: Live) {
-        val bw = lv.nw * p.scale
-        val bh = lv.nh * p.scale
+        val cw = lv.nw * p.scale
+        val ch = lv.nh * p.scale
         val ax = p.x * view.width
         val left = when (p.align) {
-            1 -> ax - bw / 2f
-            2 -> ax - bw
+            1 -> ax - cw / 2f
+            2 -> ax - cw
             else -> ax
         }
         val top = p.y * view.height
-        lv.box.set(left, top, left + bw, top + bh)
+        lv.content.set(left, top, left + cw, top + ch)
+        val c = lv.content
+        when {
+            p.style == 0 || c.isEmpty -> lv.box.set(c)
+            p.fixed -> {
+                // An exact pill: what's inside sits in it the way it grows (left, middle or right), centred up and down.
+                val fw = p.bw * d
+                val fh = p.bh * d
+                val fl = when (p.align) {
+                    1 -> c.centerX() - fw / 2f
+                    2 -> c.right + padH(p) - fw
+                    else -> c.left - padH(p)
+                }
+                val ft = c.centerY() - fh / 2f
+                lv.box.set(fl, ft, fl + fw, ft + fh)
+            }
+            else -> lv.box.set(c.left - padH(p), c.top - padV(p), c.right + padH(p), c.bottom + padV(p))
+        }
     }
 
     /** Measures [p] (and places it) without drawing. */
@@ -270,18 +448,12 @@ class HomePieces(private val view: View, private val env: Env) {
 
     /** Its backing (pill or glass), or for Plain a soft shade if the photo is bright behind it. Returns the halo strength. */
     private fun backing(c: Canvas, p: Piece, lv: Live, a: Float): Float {
-        val b = lv.box
+        val b = lv.content
         val k = p.scale.coerceIn(0.7f, 1.6f)
-        back.set(b.left - 14f * d * k, b.top - 9f * d * k, b.right + 14f * d * k, b.bottom + 9f * d * k)
+        back.set(lv.box)
         val rad = min(back.height() / 2f, 24f * d * k)
         when (p.style) {
-            1 -> {
-                fill.color = Retro.withAlpha(Retro.BG, 0.42f * a)
-                c.drawRoundRect(back, rad, rad, fill)
-                stroke.color = Retro.withAlpha(Retro.INK, 0.13f * a)
-                stroke.strokeWidth = 1f * d
-                c.drawRoundRect(back, rad, rad, stroke)
-            }
+            1 -> pillRect(c, back, rad, a)
             2 -> env.glassPanel(c, back, rad, a)
             else -> {
                 if (lv.empty) return 0f
@@ -1550,8 +1722,8 @@ class HomePieces(private val view: View, private val env: Env) {
      */
     fun tapAction(p: Piece, x: Float, y: Float): String? {
         val lv = live[p.uid] ?: return null
-        val lx = (x - lv.box.left) / p.scale
-        val ly = (y - lv.box.top) / p.scale
+        val lx = (x - lv.content.left) / p.scale
+        val ly = (y - lv.content.top) / p.scale
         for (i in lv.hits.indices) {
             if (lv.hits[i].contains(lx, ly)) {
                 val k = lv.keys.getOrElse(i) { "" }
@@ -1591,9 +1763,9 @@ class HomePieces(private val view: View, private val env: Env) {
             val id = p.opt.optInt("id", -1)
             if (id < 0) continue
             val lv = live[p.uid] ?: continue
-            val b = lv.box
-            val k = (0.72f + 0.28f * lv.appear.value) * (1f + 0.035f * lv.lift.value)
-            out.add(WidgetLayer.Spot(id, b.left, b.top, lv.nw.toInt(), lv.nh.toInt(), p.scale, k,
+            val b = lv.content
+            val k = (0.72f + 0.28f * lv.appear.value) * (1f + 0.025f * lv.lift.value)
+            out.add(WidgetLayer.Spot(id, b.left + lv.offX, b.top + lv.offY, lv.nw.toInt(), lv.nh.toInt(), p.scale, k,
                 (a * p.opacity * lv.appear.value).coerceIn(0f, 1f), (lv.nw / d).toInt(), (lv.nh / d).toInt()))
         }
     }
@@ -1633,8 +1805,8 @@ class HomePieces(private val view: View, private val env: Env) {
             if (t == null) { p.after = 0; continue }
             val tl = measure(t)
             val lv = measure(p)
-            val left = tl.box.right + p.afterGap * d * p.scale
-            val top = tl.box.centerY() - lv.nh * p.scale / 2f
+            val left = tl.content.right + p.afterGap * d * p.scale
+            val top = tl.content.centerY() - lv.nh * p.scale / 2f
             p.align = 0
             p.x = left / view.width
             p.y = top / view.height

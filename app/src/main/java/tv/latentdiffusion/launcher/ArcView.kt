@@ -63,6 +63,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun widgetBox(r: RectF?)
         /** A piece was removed (offer to undo). */
         fun widgetRemoved(p: HomeWidgets.Piece, index: Int)
+        /** Offer to put the home widget layout back to [before] (after joining pills). */
+        fun widgetUndo(message: String, before: String)
         fun openBattery()
         /** A home piece's button: "torch", "dnd", "wifi", "volume", "steps". */
         fun pieceAction(action: String)
@@ -2108,6 +2110,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         override fun glucoseOn() = sGlucoseOn
         override fun glucoseColor(v: Int?): Int = this@ArcView.glucoseColor(v)
         override fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float) = drawGlassPanel(c, r, rad, a)
+        override fun glassPath(c: Canvas, path: android.graphics.Path, bounds: RectF, a: Float) = drawGlassPath(c, path, bounds, a)
         override fun shadeFor(uid: Int, r: RectF): Float = pieceShade(uid, r)
         override fun drawShade(c: Canvas, s: Float, r: RectF) = drawTextShadeRect(c, s, r.left, r.top, r.right, r.bottom)
         override fun subjectOverClock(c: Canvas, a: Float, top: Float, bottom: Float) =
@@ -2177,6 +2180,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             return height - (ins?.bottom ?: (24f * d).toInt()) - 12f * d
         }
         override fun removed(p: HomeWidgets.Piece, index: Int) = host.widgetRemoved(p, index)
+        override fun undoable(message: String, before: String) = host.widgetUndo(message, before)
     }
     private val editor = PieceEditor(this, pieces, editorEnv)
 
@@ -2229,6 +2233,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun alignPiece(v: Int) = editor.setAlign(v)
     fun movePiece(where: Int) = editor.moveTo(where)
     fun piecesStyled() { editor.save(); invalidate() }
+    fun piecePartners(p: HomeWidgets.Piece): List<HomeWidgets.Piece> = editor.partners(p)
+    fun joinPiece(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = editor.joinWith(p, o)
+    fun separatePiece(p: HomeWidgets.Piece) = editor.separate(p)
+    fun setPieceScale(p: HomeWidgets.Piece, s: Float) = editor.setScale(p, s)
+    fun setPieceStretch(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) = editor.setStretch(p, wDp, hDp)
+    fun setPiecePill(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) = editor.setPill(p, wDp, hDp)
+    fun piecePillSize(p: HomeWidgets.Piece): Pair<Float, Float> = editor.pillSize(p)
+    fun matchPiecePill(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = editor.matchPill(p, o)
+    fun matchPieceText(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = editor.matchText(p, o)
+    fun pieceSizeDone() = editor.sizeDone()
 
     private fun drawPiecesTop(c: Canvas, layout: MutableList<HomeWidgets.Piece>, a: Float) {
         pieces.editing = editingWidgets
@@ -2267,7 +2281,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 val q = 12f * d
                 val key = "${System.identityHashCode(bmp)}|${lk.dim}|${lk.focus}|$scrW|$scrH|$offX|$offY|" +
                     "${(r.left / q).toInt()}|${(r.top / q).toInt()}|${(r.right / q).toInt()}|${(r.bottom / q).toInt()}"
-                if (pieceShadeKeys[uid] != key) {
+                // While a piece is being dragged it keeps its shade; it's measured again once it's put down.
+                if (pieceShadeKeys[uid] != key && (!pieces.isDragging(uid) || pieceShadeVals[uid] == null)) {
                     pieceShadeKeys[uid] = key
                     pieceShadeVals[uid] = try { measureShadeRect(bmp, r.left, r.top, r.right, r.bottom, lk) } catch (e: Exception) { 0f }
                 }
@@ -3044,6 +3059,39 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         glintPaint.shader = glintShader
         glintPaint.alpha = (255 * a * 0.85f).toInt().coerceIn(0, 255)
         c.drawRoundRect(r, rad, rad, glintPaint)
+        glintPaint.shader = null
+        glintPaint.alpha = 255
+    }
+
+    /** The same frosted glass as [drawGlassPanel], in any shape (two pills flowing into one). */
+    private fun drawGlassPath(c: Canvas, path: android.graphics.Path, r: RectF, a: Float) {
+        val sh = glassShader
+        if (photoGlass && sh != null) {
+            panelPaint.shader = sh
+            panelPaint.alpha = (255 * a).toInt().coerceIn(0, 255)
+            aligned(c) { c.drawPath(path, panelPaint) }
+            fill.color = Retro.withAlpha(Retro.BG, GlassDrawable.VEIL * a)
+            c.drawPath(path, fill)
+            ensureGrain()
+            frostGrain.shader = grainPaint.shader
+            frostGrain.alpha = (34 * a).toInt().coerceIn(0, 255)
+            c.drawPath(path, frostGrain)
+            fill.color = Retro.withAlpha(Retro.INK, 0.05f * a)
+            c.drawPath(path, fill)
+        } else {
+            fill.color = Retro.withAlpha(Retro.SHEET, a)
+            c.drawPath(path, fill)
+        }
+        stroke.color = Retro.withAlpha(Retro.INK, 0.16f * a)
+        stroke.strokeWidth = 1f * d
+        c.drawPath(path, stroke)
+        glintPaint.strokeWidth = 1.3f * d
+        unitM.setScale(r.width() * 0.47f, r.height() * 0.33f)
+        unitM.postTranslate(r.left + r.width() * 0.47f, r.top + r.height() * 0.33f)
+        glintShader.setLocalMatrix(unitM)
+        glintPaint.shader = glintShader
+        glintPaint.alpha = (255 * a * 0.85f).toInt().coerceIn(0, 255)
+        c.drawPath(path, glintPaint)
         glintPaint.shader = null
         glintPaint.alpha = 255
     }

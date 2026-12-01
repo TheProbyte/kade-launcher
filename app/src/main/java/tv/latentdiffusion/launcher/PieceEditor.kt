@@ -11,21 +11,22 @@ import android.view.MotionEvent
 import android.view.View
 import tv.latentdiffusion.launcher.HomeWidgets.Piece
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sign
 
 /**
  * Arranging the home screen's pieces, like a design app:
- *  - drag a piece (or, with one chosen, drag anywhere) and it snaps to the side margins, the middle,
- *    other pieces' edges and middles, equal gaps (pink markers show the matching distances) and to
- *    just clear of the dot, the quick apps and the camera;
- *  - letting go of a snap never jumps: it carries on from where it is, and that same line stays
- *    quiet until you've moved well away, so you can still leave a hair's gap;
+ *  - a piece stays right under your finger. Near a line it snaps (to the side margins, the middle,
+ *    other pieces' edges and middles, equal gaps, the grid, or just clear of the dot and camera),
+ *    easing on and off it so nothing jumps. Moving fast slides past lines; slow down to catch one.
+ *    A line you've just left stays quiet until you're well away, so you can still leave a hair's gap;
  *  - a second finger down slows the drag to a quarter for fine placing;
- *  - the corner handle sizes a piece; side and bottom handles stretch the ones that can.
+ *  - drag a piece up against another and they join into one pill (and move together after);
+ *  - the corner handle sizes a piece (or, for an exact-size pill, the pill); side and bottom handles
+ *    stretch the ones that can. Sizes snap to match other pieces.
  */
 class PieceEditor(private val view: View, private val pieces: HomePieces, private val env: Env) {
 
@@ -43,6 +44,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         fun safeTop(): Float
         fun safeBottom(): Float
         fun removed(p: Piece, index: Int)
+        /** Something you might want back (a join): offer to undo it; [before] is the layout as it was. */
+        fun undoable(message: String, before: String)
     }
 
     private val d = view.resources.displayMetrics.density
@@ -55,34 +58,46 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     // ------------------------------------------------------------------ gesture state
     private var mode = NONE
     private var target: Piece? = null
+    private var movers: List<Piece> = emptyList()
     private var driver = -1
+    private var downX = 0f
+    private var downY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private var lastT = 0L
     private var travel = 0f
     private var fine = false
+    private var speed = 0f
     private var rawL = 0f
     private var rawT = 0f
+    private var curL = 0f
+    private var curT = 0f
+    private var moveW = 0f
+    private var moveH = 0f
     private val ax = Axis()
     private val ay = Axis()
     private val sa = Axis()
-    private val start = RectF()
+    private val sb = Axis()
+    private val startB = RectF()
+    private val startC = RectF()
     private var s0 = 1f
     private var nw0 = 0f
     private var nh0 = 0f
-    private var anchorX = 0f
-    private var anchorY = 0f
-    private var handleX0 = 0f
-    private var handleY0 = 0f
     private var vfx = 0f
     private var vfy = 0f
     private var grabX = 0f
     private var grabY = 0f
     private var resizeLabel = ""
+    private var lastBuzz = 0L
+
+    private class Other(val r: RectF, val uid: Int, val group: Int, val styled: Boolean)
 
     private val others = ArrayList<RectF>()
+    private val otherInfo = ArrayList<Other>()
     private val rowGaps = ArrayList<Gap>()
     private val colGaps = ArrayList<Gap>()
     private val zones = ArrayList<RectF>()
+    private var joinCand: Other? = null
     private var readoutUntil = 0L
     private var lastSaveAt = 0L
 
@@ -98,9 +113,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     private class Axis {
         var lock: Cand? = null
-        var bias = 0f
         val muted = ArrayList<FloatArray>()
-        fun reset() { lock = null; bias = 0f; muted.clear() }
+        fun reset() { lock = null; muted.clear() }
     }
 
     // ------------------------------------------------------------------ animation
@@ -110,22 +124,50 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private val zoneA = Spring(0f, 300f, 1f)
     private val fineA = Spring(0f, 420f, 1f)
     private val readA = Spring(0f, 400f, 1f)
+    private val joinA = Spring(0f, 420f, 0.7f)
+    private val gridA = Spring(0f, 300f, 1f)
     /** The last snaps, kept so the lines can fade out after you let go. */
     private var shownX: Cand? = null
     private var shownY: Cand? = null
     private var shownS: Cand? = null
+    private var shownS2: Cand? = null
+    private val joinShown = RectF()
 
     // ------------------------------------------------------------------ paints
     private val pink = Color.parseColor("#FF6FAE")
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val label = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val dash = DashPathEffect(floatArrayOf(6f, 6f), 0f)
     private val fm = Paint.FontMetrics()
     private val r1 = RectF()
     private val r2 = RectF()
+    private val r3 = RectF()
 
     private fun selPiece(): Piece? = list?.firstOrNull { it.uid == selected }
+
+    private fun grid(): Float {
+        val g = HomeWidgets.GRIDS.getOrElse(env.store.homeGrid) { 0 }
+        return g * d
+    }
+
+    /** The chosen piece's pill as you see it (a joined pill's whole outline). */
+    private fun selBox(): RectF? {
+        val p = selPiece() ?: return null
+        val l = list ?: return null
+        if (p.group != 0 && pieces.groupBox(l, p.group, r3)) return r3
+        return pieces.liveOrNull(p.uid)?.box
+    }
+
+    private fun buzz(kind: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (kind == TICK || kind == SOFT) {
+            if (now - lastBuzz < 45L) return
+        }
+        lastBuzz = now
+        env.buzz(kind)
+    }
 
     // ================================================================== public
 
@@ -136,13 +178,18 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         handleA.snap(0f)
         guideA.snap(0f)
         zoneA.snap(0f)
-        shownX = null; shownY = null; shownS = null
+        joinA.snap(0f)
+        gridA.snap(0f)
+        gridA.to(1f)
+        shownX = null; shownY = null; shownS = null; shownS2 = null
     }
 
     fun end() {
         if (mode != NONE) finishGesture(false)
         selected = -1
         pieces.draggingUid = -1
+        pieces.dragSet.clear()
+        gridA.to(0f)
     }
 
     fun select(uid: Int) {
@@ -156,21 +203,22 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             handleA.to(0f)
         }
         env.selected(uid)
-        env.selectedBox(selPiece()?.let { pieces.liveOrNull(it.uid)?.box })
+        env.selectedBox(selBox())
         view.invalidate()
     }
 
-    /** Moves the chosen piece by whole dp (the arrows in the bar). */
+    /** Moves the chosen piece (and whatever it's joined to) by whole dp — the arrows in the bar. */
     fun nudge(dxDp: Int, dyDp: Int) {
         val p = selPiece() ?: return
-        val lv = pieces.measure(p)
-        val left = lv.box.left + dxDp * d
-        val top = lv.box.top + dyDp * d
-        applyBox(p, lv, left, top)
+        val l = list ?: return
+        for (m in HomeWidgets.members(l, p)) {
+            val lv = pieces.measure(m)
+            pieces.moveBoxTo(m, lv, lv.box.left + dxDp * d, lv.box.top + dyDp * d)
+        }
         readoutUntil = SystemClock.uptimeMillis() + 1400L
         readA.to(1f)
-        collectOthers(p)
-        env.selectedBox(lv.box)
+        collectOthers(HomeWidgets.members(l, p))
+        env.selectedBox(selBox())
         val now = SystemClock.uptimeMillis()
         if (now - lastSaveAt > 250L) save()
         view.invalidate()
@@ -181,29 +229,49 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         env.changed()
     }
 
-    /** Which side it grows from, keeping it exactly where it is. */
+    /** Which side it grows from, keeping its pill exactly where it is. */
     fun setAlign(v: Int) {
         val p = selPiece() ?: return
         val lv = pieces.measure(p)
+        val l0 = lv.box.left
+        val t0 = lv.box.top
+        val w = view.width.toFloat().coerceAtLeast(1f)
         p.align = v
-        applyBox(p, lv, lv.box.left, lv.box.top)
+        p.x = when (v) { 1 -> lv.content.centerX(); 2 -> lv.content.right; else -> lv.content.left } / w
+        pieces.place(p, lv)
+        pieces.moveBoxTo(p, lv, l0, t0)
         save()
         env.changed()
         view.invalidate()
     }
 
-    /** Moves it to the left margin, the middle or the right margin (and lines it up that way). */
+    /** Slides it (or its joined pill) to the left margin, the middle or the right margin. */
     fun moveTo(where: Int) {
         val p = selPiece() ?: return
-        val lv = pieces.measure(p)
+        val l = list ?: return
+        val group = HomeWidgets.members(l, p)
+        val box = RectF(selBox() ?: return)
         val w = view.width.toFloat()
-        p.align = where
-        p.x = when (where) { 1 -> 0.5f; 2 -> (w - padX) / w; else -> padX / w }
-        pieces.place(p, lv)
-        env.buzz(TICK)
+        if (group.size == 1) {
+            // On its own it also grows from that side from now on.
+            val lv = pieces.measure(p)
+            p.align = where
+            pieces.place(p, lv)
+            val want = when (where) { 1 -> w / 2f - lv.box.width() / 2f; 2 -> w - padX - lv.box.width(); else -> padX }
+            pieces.moveBoxTo(p, lv, want, box.top)
+            lv.offX += box.left - lv.box.left
+        } else {
+            val dx = when (where) { 1 -> w / 2f - box.centerX(); 2 -> w - padX - box.right; else -> padX - box.left }
+            for (m in group) {
+                val lv = pieces.measure(m)
+                pieces.moveBoxTo(m, lv, lv.box.left + dx, lv.box.top)
+                lv.offX -= dx
+            }
+        }
+        buzz(TICK)
         save()
         env.changed()
-        env.selectedBox(lv.box)
+        env.selectedBox(selBox())
         view.invalidate()
     }
 
@@ -213,7 +281,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val i = l.indexOf(p)
         env.removed(p.copy(), i)
         pieces.shrinkAway(p.uid)
-        env.buzz(CONFIRM)
+        buzz(CONFIRM)
         select(-1)
         view.invalidate()
     }
@@ -222,6 +290,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     fun restore(p: Piece, index: Int) {
         val l = list ?: return
         if (l.any { it.uid == p.uid }) p.uid = HomeWidgets.nextUid(l)
+        if (p.group != 0 && l.none { it.group == p.group }) p.group = 0
         l.add(index.coerceIn(0, l.size), p)
         pieces.popIn(p.uid)
         save()
@@ -245,7 +314,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         l.add(p)
         placeFree(p)
         pieces.popIn(p.uid)
-        env.buzz(CONFIRM)
+        buzz(CONFIRM)
         save()
         env.changed()
         select(p.uid)
@@ -261,15 +330,177 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         HomeWidgets.save(env.store, l)
     }
 
+    // ------------------------------------------------------------------ exact sizes (the bar's Size tab)
+
+    /** Its text size, as a share (1 = 100%). */
+    fun setScale(p: Piece, s: Float) {
+        val k = HomeWidgets.kind(p.type)
+        p.scale = s.coerceIn(k.minScale, k.maxScale)
+        sized(p)
+    }
+
+    /** Stretch (dp) for pieces that can be wider or taller. */
+    fun setStretch(p: Piece, wDp: Float?, hDp: Float?) {
+        val k = HomeWidgets.kind(p.type)
+        if (wDp != null) p.w = max(k.minW, wDp)
+        if (hDp != null) p.h = max(k.minH, hDp)
+        sized(p)
+    }
+
+    /** An exact pill size (dp), or null to let the pill fit what's inside. */
+    fun setPill(p: Piece, wDp: Float?, hDp: Float?) {
+        if (wDp == null || hDp == null) {
+            p.bw = 0f; p.bh = 0f
+        } else {
+            p.bw = max(20f, wDp); p.bh = max(16f, hDp)
+        }
+        sized(p)
+    }
+
+    /** The pill's size right now (dp), whether exact or fitted. */
+    fun pillSize(p: Piece): Pair<Float, Float> {
+        val lv = pieces.measure(p)
+        return lv.box.width() / d to lv.box.height() / d
+    }
+
+    /** Makes [p]'s pill and [o]'s pill exactly the same size (the bigger of the two). */
+    fun matchPill(p: Piece, o: Piece) {
+        if (p.style == 0) p.style = if (o.style != 0) o.style else 2
+        if (o.style == 0) o.style = p.style
+        p.bw = 0f; p.bh = 0f
+        o.bw = 0f; o.bh = 0f
+        val a = pieces.measure(p)
+        val b = pieces.measure(o)
+        val w = max(a.box.width(), b.box.width()) / d
+        val h = max(a.box.height(), b.box.height()) / d
+        p.bw = w; p.bh = h
+        o.bw = w; o.bh = h
+        sized(o)
+        sized(p)
+        buzz(CONFIRM)
+    }
+
+    /** Gives [p] the same text size as [o]. */
+    fun matchText(p: Piece, o: Piece) {
+        setScale(p, o.scale)
+        buzz(CONFIRM)
+    }
+
+    private fun sized(p: Piece) {
+        pieces.measure(p)
+        readoutUntil = SystemClock.uptimeMillis() + 900L
+        readA.to(1f)
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSaveAt > 200L) save()
+        env.selectedBox(selBox())
+        view.invalidate()
+    }
+
+    fun sizeDone() {
+        save()
+        env.changed()
+    }
+
+    // ------------------------------------------------------------------ joining
+
+    /** The pieces [p] is joined with (not counting itself). */
+    fun partners(p: Piece): List<Piece> {
+        val l = list ?: return emptyList()
+        if (p.group == 0) return emptyList()
+        return l.filter { it.group == p.group && it.uid != p.uid }
+    }
+
+    /** Joins [p] (and anything it's joined to) to [o]'s pill, tucked up beside it. */
+    fun joinWith(p: Piece, o: Piece) {
+        val l = list ?: return
+        val before = env.store.homeWidgetsJson
+        joinPieces(HomeWidgets.members(l, p), HomeWidgets.members(l, o))
+        save()
+        env.changed()
+        env.undoable("Joined into one pill", before)
+        env.selectedBox(selBox())
+        view.invalidate()
+    }
+
+    /** Takes [p] out of its pill (and slides it out so the two pills part). */
+    fun separate(p: Piece) {
+        val l = list ?: return
+        val g = p.group
+        if (g == 0) return
+        p.group = 0
+        val rest = l.filter { it.group == g }
+        if (rest.size < 2) rest.forEach { it.group = 0 }
+        val lv = pieces.measure(p)
+        val u = RectF()
+        var any = false
+        for (q in rest) {
+            val qv = pieces.measure(q)
+            if (!any) u.set(qv.box) else u.union(qv.box)
+            any = true
+        }
+        if (any && RectF.intersects(u, RectF(lv.box).apply { inset(-6f * d, 0f) })) {
+            val dx = if (lv.box.centerX() >= u.centerX()) u.right + 12f * d - lv.box.left else u.left - 12f * d - lv.box.right
+            pieces.moveBoxTo(p, lv, lv.box.left + dx, lv.box.top)
+            lv.offX -= dx
+        }
+        buzz(CONFIRM)
+        save()
+        env.changed()
+        env.selectedBox(selBox())
+        view.invalidate()
+    }
+
+    private fun joinPieces(mine: List<Piece>, theirs: List<Piece>) {
+        val l = list ?: return
+        if (mine.isEmpty() || theirs.isEmpty()) return
+        val gid = theirs.firstOrNull { it.group != 0 }?.group ?: mine.firstOrNull { it.group != 0 }?.group ?: HomeWidgets.nextGroup(l)
+        val style = theirs.firstOrNull { it.style != 0 }?.style ?: mine.firstOrNull { it.style != 0 }?.style ?: 2
+        // Where theirs sits, and which side we're on.
+        val tc = RectF()
+        var first = true
+        for (q in theirs) {
+            val qv = pieces.measure(q)
+            if (first) tc.set(qv.content) else tc.union(qv.content)
+            first = false
+        }
+        val mc = RectF()
+        first = true
+        for (q in mine) {
+            val qv = pieces.measure(q)
+            if (first) mc.set(qv.content) else mc.union(qv.content)
+            first = false
+        }
+        val gap = 12f * d
+        val dx = if (mc.centerX() >= tc.centerX()) tc.right + gap - mc.left else tc.left - gap - mc.right
+        val dy = tc.centerY() - mc.centerY()
+        for (q in mine) {
+            val qv = pieces.measure(q)
+            pieces.moveBoxTo(q, qv, qv.box.left + dx, qv.box.top + dy)
+            qv.offX -= dx
+            qv.offY -= dy
+        }
+        for (q in mine + theirs) {
+            q.group = gid
+            q.style = style
+            pieces.live(q.uid).joinA.snap(0f)
+            pieces.measure(q)
+        }
+        buzz(CONFIRM)
+    }
+
     // ================================================================== touch
 
     fun onTouch(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 driver = e.getPointerId(0)
+                downX = e.x
+                downY = e.y
                 lastX = e.x
                 lastY = e.y
+                lastT = e.eventTime
                 travel = 0f
+                speed = 0f
                 fine = false
                 fineA.to(0f)
                 val sel = selPiece()
@@ -282,7 +513,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 }
                 val hit = pieces.hit(e.x, e.y, 10f * d)
                 if (hit != null) {
-                    if (hit.uid != selected) env.buzz(TICK)
+                    if (hit.uid != selected) buzz(TICK)
                     select(hit.uid)
                     target = hit
                     mode = PRESS
@@ -298,7 +529,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 if (mode != NONE && !fine) {
                     fine = true
                     fineA.to(1f)
-                    env.buzz(SOFT)
+                    buzz(SOFT)
                     view.invalidate()
                 }
             }
@@ -309,16 +540,20 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 val y = e.getY(i)
                 var dx = x - lastX
                 var dy = y - lastY
+                val dtMs = (e.eventTime - lastT).coerceAtLeast(1L).toFloat()
                 lastX = x
                 lastY = y
+                lastT = e.eventTime
                 travel += hypot(dx, dy)
+                // How fast you're going (dp a millisecond), smoothed.
+                speed = speed * 0.65f + (hypot(dx, dy) / d / dtMs) * 0.35f
                 val k = if (fine) 0.25f else 1f
                 dx *= k
                 dy *= k
                 when (mode) {
                     PRESS, EMPTY -> if (travel > SLOP * d) startMove()
                     MOVE -> moveBy(dx, dy)
-                    SCALE, WIDE, TALL -> resizeBy(dx, dy)
+                    SCALE, WIDE, TALL, FRAME -> resizeBy(dx, dy)
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -348,89 +583,186 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         fineA.to(0f)
         when (was) {
             EMPTY -> if (up && travel <= SLOP * d) select(-1)
-            MOVE, SCALE, WIDE, TALL -> {
-                target?.let { pieces.liveOrNull(it.uid)?.lift?.to(0f) }
+            MOVE, SCALE, WIDE, TALL, FRAME -> {
+                val before = env.store.homeWidgetsJson
+                val jc = joinCand
+                var joined = false
+                if (was == MOVE && up && jc != null) {
+                    val l = list
+                    val theirs = l?.let { lst -> if (jc.group != 0) lst.filter { it.group == jc.group } else lst.filter { it.uid == jc.uid } }
+                    if (!theirs.isNullOrEmpty()) {
+                        joinPieces(movers, theirs)
+                        joined = true
+                    }
+                }
+                joinCand = null
+                joinA.to(0f)
+                for (m in movers) pieces.liveOrNull(m.uid)?.lift?.to(0f)
                 pieces.draggingUid = -1
+                pieces.dragSet.clear()
                 save()
                 env.changed()
                 env.dragging(false)
+                if (joined) env.undoable("Joined into one pill", before)
                 readoutUntil = SystemClock.uptimeMillis() + 600L
                 guideA.to(0f)
                 zoneA.to(0f)
                 handleA.to(1f)
-                selPiece()?.let { env.selectedBox(pieces.liveOrNull(it.uid)?.box) }
+                env.selectedBox(selBox())
             }
         }
         target = null
+        movers = emptyList()
         view.invalidate()
     }
 
     // ================================================================== moving
 
+    /** What's moving: the piece, or its whole joined pill. */
+    private fun movingBox(out: RectF): RectF {
+        var first = true
+        for (m in movers) {
+            val lv = pieces.measure(m)
+            if (first) out.set(lv.box) else out.union(lv.box)
+            first = false
+        }
+        return out
+    }
+
     private fun startMove() {
         val p = target ?: return
-        val lv = pieces.measure(p)
+        val l = list ?: return
+        movers = HomeWidgets.members(l, p)
+        val r = movingBox(r3)
         mode = MOVE
-        rawL = lv.box.left
-        rawT = lv.box.top
+        curL = r.left
+        curT = r.top
+        moveW = r.width()
+        moveH = r.height()
+        // You've already moved a little: it catches up to your finger (smoothly), and from now on stays under it.
+        val cdx = lastX - downX
+        val cdy = lastY - downY
+        rawL = r.left + cdx
+        rawT = r.top + cdy
         ax.reset()
         ay.reset()
-        collectOthers(p)
-        lv.lift.to(1f)
+        collectOthers(movers)
         pieces.draggingUid = p.uid
+        pieces.dragSet.clear()
+        for (m in movers) pieces.dragSet.add(m.uid)
+        if (movers.size == 1) pieces.liveOrNull(p.uid)?.lift?.to(1f)
         env.dragging(true)
         guideA.to(1f)
         zoneA.to(1f)
         readA.to(1f)
         handleA.to(0f)
+        shift(rawL - curL, rawT - curT, true)
         view.invalidate()
+    }
+
+    /** Moves everything that's moving by (dx, dy); [smooth] keeps it looking where it was and eases it over. */
+    private fun shift(dx: Float, dy: Float, smooth: Boolean) {
+        if (dx == 0f && dy == 0f) return
+        for (m in movers) {
+            val lv = pieces.measure(m)
+            pieces.moveBoxTo(m, lv, lv.box.left + dx, lv.box.top + dy)
+            if (smooth) {
+                lv.offX -= dx
+                lv.offY -= dy
+            }
+        }
+        curL += dx
+        curT += dy
     }
 
     private fun moveBy(dx: Float, dy: Float) {
-        val p = target ?: return
-        val lv = pieces.measure(p)
-        val bw = lv.box.width()
-        val bh = lv.box.height()
         rawL += dx
         rawT += dy
-        val thr = (if (fine) 2.5f else 6f) * d
-        val topNow = rawT + ay.bias
-        var left = solve(ax, rawL, bw, candsX(rawL + ax.bias, topNow, bw, bh), thr, dx)
-        var top = solve(ay, rawT, bh, candsY(left, topNow, bw, bh), thr, dy)
-        left = left.coerceIn(min(0f, view.width - bw), max(0f, view.width - bw))
-        top = top.coerceIn(min(0f, view.height - bh), max(0f, view.height - bh))
-        applyBox(p, lv, left, top)
+        // Going fast slides past lines; slowing down catches them.
+        val slow = (1.25f - 0.6f * speed).coerceIn(0.35f, 1f)
+        val thr = (if (fine) 2.5f else 5f) * d * slow
+        val lockX = ax.lock
+        val lockY = ay.lock
+        var left = solve(ax, rawL, moveW, candsX(rawL, rawT, moveW, moveH), thr)
+        var top = solve(ay, rawT, moveH, candsY(left, rawT, moveW, moveH), thr)
+        left = left.coerceIn(min(0f, view.width - moveW), max(0f, view.width - moveW))
+        top = top.coerceIn(min(0f, view.height - moveH), max(0f, view.height - moveH))
+        // Hopping onto (or off) a line eases over instead of jumping; otherwise it's exactly with your finger.
+        val hopX = !sameLock(lockX, ax.lock)
+        val hopY = !sameLock(lockY, ay.lock)
+        val ddx = left - curL
+        val ddy = top - curT
+        for (m in movers) {
+            val lv = pieces.measure(m)
+            pieces.moveBoxTo(m, lv, lv.box.left + ddx, lv.box.top + ddy)
+            if (hopX) lv.offX += dx - ddx
+            if (hopY) lv.offY += dy - ddy
+        }
+        curL = left
+        curT = top
         shownX = ax.lock
         shownY = ay.lock
         guideA.to(1f)
-        env.selectedBox(lv.box)
+        updateJoin()
+        env.selectedBox(selBox())
         view.invalidate()
     }
 
-    private fun applyBox(p: Piece, lv: HomePieces.Live, left: Float, top: Float) {
-        val bw = lv.nw * p.scale
-        val w = view.width.toFloat().coerceAtLeast(1f)
-        p.x = when (p.align) {
-            1 -> (left + bw / 2f) / w
-            2 -> (left + bw) / w
-            else -> left / w
-        }
-        p.y = top / view.height.toFloat().coerceAtLeast(1f)
-        pieces.place(p, lv)
+    private fun sameLock(a: Cand?, b: Cand?): Boolean {
+        if (a == null || b == null) return a == null && b == null
+        return same(a, b)
     }
 
-    /** Everything that isn't moving, and the gaps between neighbours (for equal spacing). */
-    private fun collectOthers(me: Piece) {
+    /** Dragged up against another piece (and one of them has a pill): offer to join them. */
+    private fun updateJoin() {
+        if (!env.store.joinPills) { joinCand = null; return }
+        val me = RectF(curL, curT, curL + moveW, curT + moveH)
+        val meStyled = movers.any { it.style != 0 }
+        var best: Other? = null
+        var bestGap = Float.MAX_VALUE
+        for (o in otherInfo) {
+            if (!meStyled && !o.styled) continue
+            val overlapY = min(me.bottom, o.r.bottom) - max(me.top, o.r.top)
+            if (overlapY < 0.55f * min(me.height(), o.r.height())) continue
+            val gap = if (me.centerX() >= o.r.centerX()) me.left - o.r.right else o.r.left - me.right
+            if (gap > 8f * d || gap < -0.45f * min(me.width(), o.r.width())) continue
+            if (abs(gap) < bestGap) { bestGap = abs(gap); best = o }
+        }
+        if (best !== joinCand) {
+            joinCand = best
+            if (best != null) {
+                buzz(SOFT)
+                joinA.to(1f)
+            } else {
+                joinA.to(0f)
+            }
+        }
+        joinCand?.let { joinShown.set(me); joinShown.union(it.r) }
+    }
+
+    /** Everything that isn't moving (a joined pill counts once), and the gaps between neighbours. */
+    private fun collectOthers(moving: List<Piece>) {
         others.clear()
+        otherInfo.clear()
         rowGaps.clear()
         colGaps.clear()
         val l = list ?: return
+        val ids = moving.map { it.uid }.toHashSet()
+        val groups = HashSet<Int>()
         for (p in l) {
-            if (p.uid == me.uid) continue
+            if (p.uid in ids) continue
             val lv = pieces.liveOrNull(p.uid) ?: continue
             if (lv.removing || lv.box.isEmpty) continue
-            others.add(RectF(lv.box))
+            if (p.group != 0) {
+                if (!groups.add(p.group)) continue
+                val r = RectF()
+                if (!pieces.groupBox(l, p.group, r)) continue
+                otherInfo.add(Other(r, p.uid, p.group, l.any { it.group == p.group && it.style != 0 }))
+            } else {
+                otherInfo.add(Other(RectF(lv.box), p.uid, 0, p.style != 0))
+            }
         }
+        for (o in otherInfo) others.add(o.r)
         for (a in others) {
             // Nearest neighbour to the right in the same row, and below in the same column.
             var right: RectF? = null
@@ -477,6 +809,11 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             out.add(Cand(z.left - m, 2, CLEAR, z))
             out.add(Cand(z.right + m, 0, CLEAR, z))
         }
+        val g = grid()
+        if (g > 0f) {
+            out.add(Cand(gridNear(left, padX, g), 0, GRID))
+            out.add(Cand(gridNear(left + w, padX, g), 2, GRID))
+        }
         return out
     }
 
@@ -509,8 +846,15 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             out.add(Cand(z.top - m, 2, CLEAR, z))
             out.add(Cand(z.bottom + m, 0, CLEAR, z))
         }
+        val g = grid()
+        if (g > 0f) {
+            out.add(Cand(gridNear(top, env.safeTop(), g), 0, GRID))
+            out.add(Cand(gridNear(top + h, env.safeTop(), g), 2, GRID))
+        }
         return out
     }
+
+    private fun gridNear(v: Float, origin: Float, g: Float) = origin + Math.round((v - origin) / g) * g
 
     private fun edgeAt(pos: Float, size: Float, edge: Int) = when (edge) {
         1 -> pos + size / 2f
@@ -521,45 +865,40 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private fun same(a: Cand, b: Cand) = a.edge == b.edge && a.kind == b.kind && abs(a.v - b.v) < 1f
 
     /**
-     * One axis of a drag: [raw] is where the finger says the piece's start edge is. Snaps within
-     * [thr]; when a snap lets go it carries on from the snapped spot (no jump) and that line stays
-     * quiet until you're well clear of it. Any leftover offset from that eases away as you move.
+     * One axis: [raw] is where your finger puts the piece's start edge. Within [thr] of a line it
+     * snaps; it lets go a little further out, and that line then stays quiet until you're well
+     * away from it (so you can still leave a hair's gap). Grid lines give way to real alignments.
      */
-    private fun solve(axis: Axis, raw: Float, size: Float, cands: List<Cand>, thr: Float, delta: Float): Float {
-        if (axis.lock == null && !fine && axis.bias != 0f && delta != 0f) {
-            val dec = min(abs(axis.bias), abs(delta) * 0.25f)
-            axis.bias -= sign(axis.bias) * dec
-        }
-        var pos = raw + axis.bias
+    private fun solve(axis: Axis, raw: Float, size: Float, cands: List<Cand>, thr: Float): Float {
         val lk = axis.lock
         if (lk != null) {
             val cur = cands.firstOrNull { same(it, lk) }
             if (cur != null) {
                 val want = cur.v - edgeAt(0f, size, cur.edge)
-                if (abs(pos - want) <= thr) {
+                if (abs(raw - want) <= thr * 1.3f + 0.5f * d) {
                     axis.lock = cur
                     return want
                 }
-                axis.bias += want - pos
-                pos = want
             }
-            axis.muted.add(floatArrayOf(lk.v, lk.edge.toFloat()))
+            if (lk.kind != GRID) axis.muted.add(floatArrayOf(lk.v, lk.edge.toFloat()))
             axis.lock = null
         }
-        axis.muted.removeAll { abs(edgeAt(pos, size, it[1].toInt()) - it[0]) > thr * 2.5f }
+        val quiet = 12f * d
+        axis.muted.removeAll { abs(edgeAt(raw, size, it[1].toInt()) - it[0]) > quiet }
         var best: Cand? = null
         var bestD = thr
         for (cd in cands) {
             if (axis.muted.any { abs(it[0] - cd.v) < 1f && it[1].toInt() == cd.edge }) continue
-            val dd = abs(edgeAt(pos, size, cd.edge) - cd.v)
-            if (dd < bestD || (best != null && dd == bestD && cd.kind == EQUAL)) { bestD = dd; best = cd }
+            var dd = abs(edgeAt(raw, size, cd.edge) - cd.v)
+            if (cd.kind == GRID) dd += 1.5f * d else if (cd.kind == EQUAL) dd -= 0.3f * d
+            if (dd < bestD) { bestD = dd; best = cd }
         }
         if (best != null) {
             axis.lock = best
-            env.buzz(if (best.kind == EQUAL) SOFT else TICK)
+            if (best.kind != GRID) buzz(if (best.kind == EQUAL) SOFT else TICK)
             return best.v - edgeAt(0f, size, best.edge)
         }
-        return pos
+        return raw
     }
 
     // ================================================================== resizing
@@ -580,12 +919,14 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     private fun outline(lv: HomePieces.Live, out: RectF) {
         out.set(lv.box)
-        out.inset(-10f * d, -8f * d)
+        out.inset(-8f * d, -7f * d)
     }
 
     private fun handlePoint(p: Piece, lv: HomePieces.Live, h: Int): FloatArray? {
         outline(lv, r1)
-        val grow = HomeWidgets.growOf(p)
+        r1.offset(lv.offX, lv.offY)
+        // An exact-size pill only sizes from its corner.
+        val grow = if (p.fixed) HomeWidgets.GROW_SCALE else HomeWidgets.growOf(p)
         val sideX = if (p.align == 2) r1.left else r1.right
         return when (h) {
             1 -> floatArrayOf(sideX, max(r1.bottom, r1.centerY() + 22f * d))
@@ -598,36 +939,44 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     private fun beginResize(p: Piece, h: Int, x: Float, y: Float) {
         val lv = pieces.measure(p)
         target = p
-        mode = when (h) { 2 -> WIDE; 3 -> TALL; else -> SCALE }
-        start.set(lv.box)
+        movers = listOf(p)
+        mode = when {
+            h == 2 -> WIDE
+            h == 3 -> TALL
+            p.fixed -> FRAME
+            else -> SCALE
+        }
+        startB.set(lv.box)
+        startC.set(lv.content)
         s0 = p.scale
         nw0 = lv.nw
         nh0 = lv.nh
-        anchorX = when (p.align) { 1 -> start.centerX(); 2 -> start.right; else -> start.left }
-        anchorY = start.top
-        handleX0 = if (p.align == 2) start.left else start.right
-        handleY0 = start.bottom
         vfx = x
         vfy = y
-        // Where on the handle you took hold of it, so it doesn't jump to the finger.
-        grabX = x - handleX0
-        grabY = y - handleY0
+        // Where on the handle you took hold of it (against the pill's own edge), so it doesn't jump.
+        grabX = x - (if (p.align == 2) startB.left else startB.right)
+        grabY = y - startB.bottom
         sa.reset()
-        collectOthers(p)
+        sb.reset()
+        collectOthers(movers)
         pieces.draggingUid = p.uid
+        pieces.dragSet.clear()
+        pieces.dragSet.add(p.uid)
         env.dragging(true)
-        env.buzz(TICK)
+        buzz(TICK)
         guideA.to(1f)
         readA.to(1f)
         resizeLabel = ""
         view.invalidate()
     }
 
-    /** Lines a resized edge can snap to: across (margins, middle, others' edges) or down (others' tops and bottoms). */
+    /** Lines a resized edge can snap to: across (margins, middle, others' edges, the grid) or down. */
     private fun xLines(): List<Float> {
         val out = ArrayList<Float>()
         out.add(padX); out.add(view.width - padX); out.add(view.width / 2f)
         for (o in others) { out.add(o.left); out.add(o.right); out.add(o.centerX()) }
+        val g = grid()
+        if (g > 0f) { var v = padX - ((padX / g).toInt()) * g; while (v < view.width) { out.add(v); v += g } }
         return out
     }
 
@@ -635,7 +984,37 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val out = ArrayList<Float>()
         out.add(env.safeBottom())
         for (o in others) { out.add(o.top); out.add(o.bottom); out.add(o.centerY()) }
+        val g = grid()
+        if (g > 0f) { val t = env.safeTop(); var v = t - ((t / g).toInt()) * g; while (v < view.height) { out.add(v); v += g } }
         return out
+    }
+
+    /** Where the moving side edge is at scale [s] (the pill's edge when it has one). */
+    private fun edgeXAt(p: Piece, s: Float): Float {
+        val pad = if (p.style != 0) 14f * d * s.coerceIn(0.7f, 1.6f) else 0f
+        return when (p.align) {
+            2 -> startC.right - nw0 * s - pad
+            1 -> startC.centerX() + nw0 * s / 2f + pad
+            else -> startC.left + nw0 * s + pad
+        }
+    }
+
+    private fun edgeYAt(p: Piece, s: Float): Float {
+        val pad = if (p.style != 0) 9f * d * s.coerceIn(0.7f, 1.6f) else 0f
+        return startC.top + nh0 * s + pad
+    }
+
+    /** The scale where [f] (rising or falling with scale) reaches [v]. */
+    private fun scaleFor(f: (Float) -> Float, v: Float, lo: Float, hi: Float): Float {
+        val rising = f(hi) >= f(lo)
+        var a = lo
+        var b = hi
+        repeat(22) {
+            val m = (a + b) / 2f
+            val fv = f(m)
+            if ((fv < v) == rising) a = m else b = m
+        }
+        return (a + b) / 2f
     }
 
     private fun resizeBy(dx: Float, dy: Float) {
@@ -643,74 +1022,115 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         val k = HomeWidgets.kind(p.type)
         vfx += dx
         vfy += dy
-        val thr = (if (fine) 2.5f else 6f) * d
+        val thr = (if (fine) 2.5f else 5f) * d
+        val fx = vfx - grabX
+        val fy = vfy - grabY
         when (mode) {
             SCALE -> {
-                val hx = handleX0 - anchorX
-                val hy = handleY0 - anchorY
+                // Follow the finger along the corner's diagonal…
+                val ax0 = if (p.align == 2) startB.right else if (p.align == 1) startB.centerX() else startB.left
+                val hx = (if (p.align == 2) startB.left else startB.right) - ax0
+                val hy = startB.bottom - startB.top
                 val len2 = max(1f, hx * hx + hy * hy)
-                val ratio = ((vfx - grabX - anchorX) * hx + (vfy - grabY - anchorY) * hy) / len2
+                val ratio = ((fx - ax0) * hx + (fy - startB.top) * hy) / len2
                 val sRaw = (s0 * ratio).coerceIn(k.minScale, k.maxScale)
-                // Snap in "width" units: the moving edge meeting a line, or the same size as a twin.
+                // …and snap the moving edge to lines, or to the same size as other pieces' pills.
+                val fX: (Float) -> Float = { s -> edgeXAt(p, s) }
                 val cands = ArrayList<Cand>()
-                val w1 = nw0
-                for (v in xLines()) {
-                    val s = when (p.align) {
-                        2 -> (start.right - v) / w1
-                        1 -> 2f * (v - start.centerX()) / w1
-                        else -> (v - start.left) / w1
-                    }
-                    if (s > 0f) cands.add(Cand(s * w1, 0, EDGE, line = v, vert = true))
-                }
+                for (v in xLines()) cands.add(Cand(v, 0, EDGE, line = v, vert = true))
                 for (v in yLines()) {
-                    val s = (v - start.top) / max(1f, nh0)
-                    if (s > 0f) cands.add(Cand(s * w1, 0, EDGE, line = v, vert = false))
+                    val s = scaleFor({ edgeYAt(p, it) }, v, k.minScale, k.maxScale)
+                    cands.add(Cand(fX(s), 0, EDGE, line = v, vert = false))
                 }
-                list?.forEach { o -> if (o !== p && o.type == p.type) cands.add(Cand(o.scale * w1, 0, SIZE)) }
-                val s = (solve(sa, sRaw * w1, 0f, cands, thr, dx + dy) / w1).coerceIn(k.minScale, k.maxScale)
+                for (o in others) {
+                    // Same width or height as another pill.
+                    val sw = scaleFor({ footW(p, it) }, o.width(), k.minScale, k.maxScale)
+                    cands.add(Cand(fX(sw), 0, SIZE, a = o))
+                    val sh = scaleFor({ footH(p, it) }, o.height(), k.minScale, k.maxScale)
+                    cands.add(Cand(fX(sh), 0, SIZE, a = o, vert = false))
+                }
+                list?.forEach { o -> if (o !== p && o.type == p.type) cands.add(Cand(fX(o.scale), 0, SIZE)) }
+                val edge = solve(sa, fX(sRaw), 0f, cands, thr)
+                val s = scaleFor(fX, edge, k.minScale, k.maxScale).coerceIn(k.minScale, k.maxScale)
                 p.scale = s
                 resizeLabel = "${(s * 100).roundToInt()}%"
             }
-            WIDE -> {
-                val fx = vfx - grabX
-                val raw = when (p.align) {
-                    2 -> start.right - fx
-                    1 -> 2f * (fx - start.centerX())
-                    else -> fx - start.left
+            FRAME -> {
+                // An exact pill: its corner sets the pill's width and height (it stays centred up and down).
+                val rawW = when (p.align) {
+                    2 -> startB.right - fx
+                    1 -> 2f * (fx - startB.centerX())
+                    else -> fx - startB.left
                 }
-                val minW = k.minW * d * s0
+                val rawH = 2f * (fy - startB.centerY())
+                val cw = ArrayList<Cand>()
+                for (v in xLines()) {
+                    val w = when (p.align) { 2 -> startB.right - v; 1 -> 2f * (v - startB.centerX()); else -> v - startB.left }
+                    if (w > 20f * d) cw.add(Cand(w, 0, EDGE, line = v, vert = true))
+                }
+                val ch = ArrayList<Cand>()
+                for (v in yLines()) {
+                    val h = 2f * (v - startB.centerY())
+                    if (h > 16f * d) ch.add(Cand(h, 0, EDGE, line = v, vert = false))
+                }
+                for (o in others) {
+                    cw.add(Cand(o.width(), 0, SIZE, a = o))
+                    ch.add(Cand(o.height(), 0, SIZE, a = o, vert = false))
+                }
+                val w = max(20f * d, solve(sa, rawW, 0f, cw, thr))
+                val h = max(16f * d, solve(sb, rawH, 0f, ch, thr))
+                p.bw = w / d
+                p.bh = h / d
+                resizeLabel = "${(w / d).roundToInt()} × ${(h / d).roundToInt()}"
+            }
+            WIDE -> {
+                val pad = if (p.style != 0) pieces.padH(p) else 0f
+                val raw = when (p.align) {
+                    2 -> startB.right - fx
+                    1 -> 2f * (fx - startB.centerX())
+                    else -> fx - startB.left
+                }
+                val minW = k.minW * d * s0 + 2f * pad
                 val cands = ArrayList<Cand>()
                 for (v in xLines()) {
-                    val w = when (p.align) { 2 -> start.right - v; 1 -> 2f * (v - start.centerX()); else -> v - start.left }
+                    val w = when (p.align) { 2 -> startB.right - v; 1 -> 2f * (v - startB.centerX()); else -> v - startB.left }
                     if (w >= minW) cands.add(Cand(w, 0, EDGE, line = v, vert = true))
                 }
-                val w = max(minW, solve(sa, raw, 0f, cands, thr, dx))
-                p.w = w / s0 / d
+                for (o in others) if (o.width() >= minW) cands.add(Cand(o.width(), 0, SIZE, a = o))
+                val w = max(minW, solve(sa, raw, 0f, cands, thr))
+                p.w = (w - 2f * pad) / s0 / d
                 resizeLabel = "${(w / d).roundToInt()} wide"
             }
             TALL -> {
-                val raw = vfy - grabY - start.top
-                val minH = k.minH * d * s0
+                val pad = if (p.style != 0) pieces.padV(p) else 0f
+                val raw = fy - startB.top
+                val minH = k.minH * d * s0 + 2f * pad
                 val cands = ArrayList<Cand>()
                 for (v in yLines()) {
-                    val hh = v - start.top
+                    val hh = v - startB.top
                     if (hh >= minH) cands.add(Cand(hh, 0, EDGE, line = v, vert = false))
                 }
-                val hh = max(minH, solve(sa, raw, 0f, cands, thr, dy))
-                p.h = hh / s0 / d
+                for (o in others) if (o.height() >= minH) cands.add(Cand(o.height(), 0, SIZE, a = o, vert = false))
+                val hh = max(minH, solve(sa, raw, 0f, cands, thr))
+                p.h = (hh - 2f * pad) / s0 / d
                 resizeLabel = "${(hh / d).roundToInt()} tall"
             }
         }
-        val lv = pieces.measure(p)
+        pieces.measure(p)
         shownS = sa.lock
-        env.selectedBox(lv.box)
+        shownS2 = sb.lock
+        env.selectedBox(selBox())
         view.invalidate()
     }
+
+    /** Its pill's width and height at scale [s], fitting what's inside. */
+    private fun footW(p: Piece, s: Float) = nw0 * s + (if (p.style != 0) 28f * d * s.coerceIn(0.7f, 1.6f) else 0f)
+    private fun footH(p: Piece, s: Float) = nh0 * s + (if (p.style != 0) 18f * d * s.coerceIn(0.7f, 1.6f) else 0f)
 
     // ================================================================== placing new pieces
 
     private fun placeFree(p: Piece) {
-        collectOthers(p)
+        collectOthers(listOf(p))
         val lv = pieces.measure(p)
         val bw = lv.box.width()
         val bh = lv.box.height()
@@ -722,17 +1142,20 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         while (y <= bottom) {
             r2.set(padX - room, y - room, padX + bw + room, y + bh + room)
             if (others.none { RectF.intersects(it, r2) } && zones.none { RectF.intersects(it, r2) }) {
-                applyBox(p, lv, padX, y)
+                pieces.moveBoxTo(p, lv, padX, y)
                 return
             }
             y += step
         }
-        applyBox(p, lv, (view.width - bw) / 2f, view.height * 0.35f)
+        pieces.moveBoxTo(p, lv, (view.width - bw) / 2f, view.height * 0.35f)
     }
 
     // ================================================================== drawing
 
-    /** The editing overlay: outlines, snap lines, pink gap markers, distances and handles. */
+    private var gridPts: FloatArray? = null
+    private var gridKey = ""
+
+    /** The editing overlay: grid, outlines, snap lines, pink gap markers, distances, joins and handles. */
     fun draw(c: Canvas, dt: Float, now: Long): Boolean {
         val l = list ?: return false
         var moving = false
@@ -741,21 +1164,49 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         moving = guideA.step(dt, now) or moving
         moving = zoneA.step(dt, now) or moving
         moving = fineA.step(dt, now) or moving
-        val reading = mode == MOVE || mode == SCALE || mode == WIDE || mode == TALL || now < readoutUntil
+        moving = joinA.step(dt, now) or moving
+        moving = gridA.step(dt, now) or moving
+        val active = mode == MOVE || mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME
+        val reading = active || now < readoutUntil
         readA.to(if (reading) 1f else 0f)
         moving = readA.step(dt, now) or moving
         if (now < readoutUntil) moving = true
 
-        val active = mode == MOVE || mode == SCALE || mode == WIDE || mode == TALL
-        // Every piece: a faint dashed outline (fainter while one moves).
+        // Hops onto snap lines melt away quickly.
+        val decay = exp(-dt / 0.045f)
         for (p in l) {
             val lv = pieces.liveOrNull(p.uid) ?: continue
-            if (lv.box.isEmpty || lv.removing || p.uid == selected) continue
-            outline(lv, r1)
+            if (lv.offX != 0f || lv.offY != 0f) {
+                lv.offX *= decay
+                lv.offY *= decay
+                if (abs(lv.offX) < 0.3f) lv.offX = 0f
+                if (abs(lv.offY) < 0.3f) lv.offY = 0f
+                moving = true
+            }
+        }
+
+        drawGrid(c, active)
+
+        // Every piece (a joined pill once): a faint dashed outline, fainter while one moves.
+        val groupsDone = HashSet<Int>()
+        for (p in l) {
+            val lv = pieces.liveOrNull(p.uid) ?: continue
+            if (lv.box.isEmpty || lv.removing) continue
+            if (p.group != 0) {
+                if (!groupsDone.add(p.group)) continue
+                if (!pieces.groupBox(l, p.group, r1)) continue
+                if (l.any { it.group == p.group && it.uid == selected }) continue
+                r1.inset(-8f * d, -7f * d)
+                r1.offset(lv.offX, lv.offY)
+            } else {
+                if (p.uid == selected) continue
+                outline(lv, r1)
+                r1.offset(lv.offX, lv.offY)
+            }
             line.strokeWidth = 1f * d
             line.pathEffect = dash
-            line.color = Retro.withAlpha(Retro.INK, (if (active) 0.18f else 0.4f) * lv.appear.value.coerceIn(0f, 1f))
-            c.drawRoundRect(r1, 12f * d, 12f * d, line)
+            line.color = Retro.withAlpha(Retro.INK, (if (active) 0.16f else 0.38f) * lv.appear.value.coerceIn(0f, 1f))
+            c.drawRoundRect(r1, 14f * d, 14f * d, line)
             line.pathEffect = null
         }
 
@@ -773,49 +1224,102 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             }
         }
 
+        // About to join: a warm glow around both, and a word on what letting go does.
+        val ja = joinA.value.coerceIn(0f, 1f)
+        if (ja > 0.01f && !joinShown.isEmpty) {
+            r1.set(joinShown)
+            val grow = 6f * d * ja
+            r1.inset(-grow, -grow)
+            line.strokeWidth = 2f * d
+            line.color = Retro.withAlpha(Retro.RING[1], 0.85f * ja)
+            c.drawRoundRect(r1, r1.height() / 2f, r1.height() / 2f, line)
+            fill.color = Retro.withAlpha(Retro.RING[1], 0.08f * ja)
+            c.drawRoundRect(r1, r1.height() / 2f, r1.height() / 2f, fill)
+            bubble(c, "Let go to join", r1.centerX(), r1.top - 16f * d - 6f * d * (1f - ja), ja, Retro.RING[1], Retro.BG)
+        }
+
         val sel = l.firstOrNull { it.uid == selected }
         val slv = sel?.let { pieces.liveOrNull(it.uid) }
         val ga = guideA.value.coerceIn(0f, 1f)
         if (sel != null && slv != null && !slv.box.isEmpty) {
-            val me = slv.box
+            val me = RectF(selBox() ?: slv.box)
             if (ga > 0.01f) {
-                if (mode == SCALE || mode == WIDE || mode == TALL || shownS != null && mode == NONE) {
-                    shownS?.let { drawResizeGuide(c, it, me, ga) }
+                if (mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME || (shownS != null || shownS2 != null) && mode == NONE) {
+                    shownS?.let { drawResizeGuide(c, it, slv.box, ga) }
+                    shownS2?.let { drawResizeGuide(c, it, slv.box, ga) }
                 } else {
                     shownX?.let { drawGuide(c, it, me, true, ga) }
                     shownY?.let { drawGuide(c, it, me, false, ga) }
                 }
             }
             val ra = readA.value.coerceIn(0f, 1f)
-            if (ra > 0.01f && mode != SCALE && mode != WIDE && mode != TALL) drawDistances(c, me, ra)
+            if (ra > 0.01f && mode != SCALE && mode != WIDE && mode != TALL && mode != FRAME && ja < 0.5f) drawDistances(c, me, ra)
 
-            // The chosen one: a solid outline that pops in.
+            // The chosen one: a solid outline that pops in (round its joined pill, with its own part dashed).
             val selV = selA.value
-            outline(slv, r1)
+            r1.set(me)
+            r1.inset(-8f * d, -7f * d)
+            r1.offset(slv.offX, slv.offY)
             val grow = 1f - 0.06f * (1f - selV)
             r2.set(r1.centerX() - r1.width() / 2f * grow, r1.centerY() - r1.height() / 2f * grow,
                 r1.centerX() + r1.width() / 2f * grow, r1.centerY() + r1.height() / 2f * grow)
             line.strokeWidth = 1.6f * d
             line.color = Retro.withAlpha(Retro.RING[1], selV.coerceIn(0f, 1f))
-            c.drawRoundRect(r2, 12f * d, 12f * d, line)
+            c.drawRoundRect(r2, 14f * d, 14f * d, line)
+            if (sel.group != 0) {
+                r1.set(slv.content)
+                r1.inset(-4f * d, -3f * d)
+                r1.offset(slv.offX, slv.offY)
+                line.pathEffect = dash
+                line.strokeWidth = 1.2f * d
+                c.drawRoundRect(r1, 8f * d, 8f * d, line)
+                line.pathEffect = null
+            }
 
             // Handles (not while moving).
             val ha = handleA.value
             if (ha > 0.01f && mode != MOVE) {
                 for (h in 1..3) {
                     val pt = handlePoint(sel, slv, h) ?: continue
-                    drawHandle(c, pt[0], pt[1], h, ha, mode == SCALE && h == 1 || mode == WIDE && h == 2 || mode == TALL && h == 3)
+                    val hot = (mode == SCALE || mode == FRAME) && h == 1 || mode == WIDE && h == 2 || mode == TALL && h == 3
+                    drawHandle(c, pt[0], pt[1], h, ha, hot)
                 }
             }
-            if (resizeLabel.isNotEmpty() && (mode == SCALE || mode == WIDE || mode == TALL)) {
+            if (resizeLabel.isNotEmpty() && (mode == SCALE || mode == WIDE || mode == TALL || mode == FRAME)) {
                 val pt = handlePoint(sel, slv, when (mode) { WIDE -> 2; TALL -> 3; else -> 1 })
                 if (pt != null) bubble(c, resizeLabel, pt[0], pt[1] + 26f * d, 1f, Retro.INK, Retro.BG)
             }
             val fa = fineA.value.coerceIn(0f, 1f)
             if (fa > 0.01f) bubble(c, "Fine · ¼ speed", me.centerX(), me.top - 22f * d - 6f * d * (1f - fa), fa, pink, Color.WHITE)
         }
-        if (ga <= 0.01f && mode == NONE) { shownX = null; shownY = null; shownS = null }
+        if (ga <= 0.01f && mode == NONE) { shownX = null; shownY = null; shownS = null; shownS2 = null }
         return moving
+    }
+
+    /** Faint dots where the grid lines cross; a bit stronger while you're moving something. */
+    private fun drawGrid(c: Canvas, active: Boolean) {
+        val g = grid()
+        val ga = gridA.value.coerceIn(0f, 1f)
+        if (g <= 0f || ga <= 0.01f) return
+        val top = env.safeTop()
+        val key = "${view.width}x${view.height}|$g|$top"
+        var pts = gridPts
+        if (pts == null || key != gridKey) {
+            val xs = ArrayList<Float>()
+            var x = padX - ((padX / g).toInt()) * g
+            while (x <= view.width) { xs.add(x); x += g }
+            val ys = ArrayList<Float>()
+            var y = top - ((top / g).toInt()) * g
+            while (y <= view.height) { ys.add(y); y += g }
+            pts = FloatArray(xs.size * ys.size * 2)
+            var i = 0
+            for (yy in ys) for (xx in xs) { pts[i++] = xx; pts[i++] = yy }
+            gridPts = pts
+            gridKey = key
+        }
+        dot.strokeWidth = (if (g < 12f * d) 1.6f else 2.2f) * d
+        dot.color = Retro.withAlpha(Retro.INK, ga * (if (active) 0.26f else 0.13f))
+        c.drawPoints(pts, dot)
     }
 
     private fun drawHandle(c: Canvas, x: Float, y: Float, h: Int, a: Float, hot: Boolean) {
@@ -879,11 +1383,29 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                     }
                 }
             }
+            GRID -> {
+                line.color = Retro.withAlpha(pink, 0.35f * a)
+                line.pathEffect = dash
+                if (across) c.drawLine(cd.v, me.top - 24f * d, cd.v, me.bottom + 24f * d, line)
+                else c.drawLine(me.left - 24f * d, cd.v, me.right + 24f * d, cd.v, line)
+                line.pathEffect = null
+            }
             CLEAR -> Unit // the spot itself lights up
         }
     }
 
     private fun drawResizeGuide(c: Canvas, cd: Cand, me: RectF, a: Float) {
+        if (cd.kind == SIZE) {
+            // Same size as another pill: outline that one too.
+            val o = cd.a ?: return
+            line.strokeWidth = 1.4f * d
+            line.color = Retro.withAlpha(pink, 0.85f * a)
+            r2.set(o)
+            r2.inset(-3f * d, -3f * d)
+            c.drawRoundRect(r2, 12f * d, 12f * d, line)
+            bubble(c, if (cd.vert) "same width" else "same height", o.centerX(), o.top - 14f * d, a, pink, Color.WHITE)
+            return
+        }
         if (cd.line.isNaN()) return
         line.strokeWidth = 1f * d
         line.color = Retro.withAlpha(pink, 0.85f * a)
@@ -969,7 +1491,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         private const val WIDE = 4
         private const val TALL = 5
         private const val EMPTY = 6
-        private const val SLOP = 7f
+        private const val FRAME = 7
+        private const val SLOP = 5f
 
         private const val MARGIN = 0
         private const val CENTER = 1
@@ -977,6 +1500,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         private const val EQUAL = 3
         private const val CLEAR = 4
         private const val SIZE = 5
+        private const val GRID = 6
 
         private const val TICK = 0
         private const val CONFIRM = 2

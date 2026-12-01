@@ -222,6 +222,17 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             override fun done() = closeWidgetEditor()
             override fun editText(p: HomeWidgets.Piece) = editPieceText(p)
             override fun connectSteps() = askForSteps()
+            override fun partners(p: HomeWidgets.Piece): List<HomeWidgets.Piece> = arc.piecePartners(p)
+            override fun join(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = arc.joinPiece(p, o)
+            override fun separate(p: HomeWidgets.Piece) = arc.separatePiece(p)
+            override fun setScale(p: HomeWidgets.Piece, s: Float) = arc.setPieceScale(p, s)
+            override fun setStretch(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) = arc.setPieceStretch(p, wDp, hDp)
+            override fun setPill(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?) = arc.setPiecePill(p, wDp, hDp)
+            override fun pillSize(p: HomeWidgets.Piece): Pair<Float, Float> = arc.piecePillSize(p)
+            override fun matchPill(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = arc.matchPiecePill(p, o)
+            override fun matchText(p: HomeWidgets.Piece, o: HomeWidgets.Piece) = arc.matchPieceText(p, o)
+            override fun sizeDone() = arc.pieceSizeDone()
+            override fun gridChanged() = arc.invalidate()
         })
         root.addView(widgetBar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
         undoPill.above = { widgetBar.coverBottom() }
@@ -824,11 +835,19 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun widgetsChanged() = widgetBar.piecesChanged()
 
-    override fun widgetBox(r: android.graphics.RectF?) = widgetBar.avoid(r)
+    override fun widgetBox(r: android.graphics.RectF?) = widgetBar.boxChanged(r)
 
     override fun widgetRemoved(p: HomeWidgets.Piece, index: Int) {
         undoPill.show("Removed ${HomeWidgets.kind(p.type).name.lowercase()}", Retro.RING[1]) {
             arc.restorePiece(p, index)
+        }
+    }
+
+    override fun widgetUndo(message: String, before: String) {
+        undoPill.show(message, Retro.RING[1]) {
+            store.homeWidgetsJson = before
+            arc.invalidate()
+            widgetBar.piecesChanged(force = true)
         }
     }
 

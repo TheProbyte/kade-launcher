@@ -1,13 +1,15 @@
 package tv.latentdiffusion.launcher
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.transition.AutoTransition
-import android.transition.TransitionManager
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -17,18 +19,22 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * The glass bar while you arrange the home screen. Chips along the top pick any piece (even one
  * hidden under the bar — then drag anywhere to move it). With one picked: its look, its lettering,
- * and where it sits (with 1dp nudge arrows). "+ Add" opens the library of pieces. The bar folds
- * down to a slim strip, and hops to the top of the screen when the piece you're moving needs the room.
+ * its options, exact sizes (steppers you can hold, numbers you can type, "same size as…"), and where
+ * it sits (1dp nudges, joining pills, the grid). "+ Add" opens the library. The bar folds down to a
+ * slim strip, hops to the top when the piece you're moving needs the room, and grows and shrinks
+ * smoothly as its contents change.
  */
 @SuppressLint("ViewConstructor")
 class WidgetBar(
@@ -55,12 +61,24 @@ class WidgetBar(
         fun editText(p: HomeWidgets.Piece)
         /** Ask for Health Connect steps. */
         fun connectSteps()
+        fun partners(p: HomeWidgets.Piece): List<HomeWidgets.Piece>
+        fun join(p: HomeWidgets.Piece, o: HomeWidgets.Piece)
+        fun separate(p: HomeWidgets.Piece)
+        fun setScale(p: HomeWidgets.Piece, s: Float)
+        fun setStretch(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?)
+        fun setPill(p: HomeWidgets.Piece, wDp: Float?, hDp: Float?)
+        fun pillSize(p: HomeWidgets.Piece): Pair<Float, Float>
+        fun matchPill(p: HomeWidgets.Piece, o: HomeWidgets.Piece)
+        fun matchText(p: HomeWidgets.Piece, o: HomeWidgets.Piece)
+        fun sizeDone()
+        fun gridChanged()
     }
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Float) = (v * d).roundToInt()
     private var sel = -1
     private var tab = 0
+    private var tabName = ""
     private var adding = false
     private var collapsed = false
     private var atTop = false
@@ -69,6 +87,9 @@ class WidgetBar(
     private var topInset = 0
     private var bottomInset = 0
     private var glass: GlassDrawable? = null
+    private var heightAnim: ValueAnimator? = null
+    /** Values shown in the Size tab, refreshed as you resize on the screen. */
+    private val values = ArrayList<() -> Unit>()
 
     private val grab = View(ctx)
     private val head = LinearLayout(ctx)
@@ -100,13 +121,18 @@ class WidgetBar(
         var downY = 0f
         grabRow.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> downY = e.rawY
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = e.rawY
+                    grab.animate().scaleX(1.3f).setDuration(120L).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    grab.animate().scaleX(1f).setDuration(200L).start()
+                    if (e.actionMasked == MotionEvent.ACTION_CANCEL) return@setOnTouchListener true
                     val dy = e.rawY - downY
                     val towardEdge = if (atTop) -dy else dy
                     if (towardEdge > 24f * d && !collapsed) { tick(); setCollapsed(true); return@setOnTouchListener true }
                     if (towardEdge < -24f * d && collapsed) { tick(); setCollapsed(false); return@setOnTouchListener true }
-                    if (kotlin.math.abs(dy) < 10f * d) v.performClick()
+                    if (abs(dy) < 10f * d) v.performClick()
                 }
             }
             true
@@ -137,46 +163,51 @@ class WidgetBar(
         isOpen = true
         sel = -1
         tab = 0
+        tabName = ""
         adding = false
         collapsed = false
         visibility = VISIBLE
         val src = glassSource()
         glass = if (src != null) GlassDrawable(this, src.first, src.second, 26f * d, d).also { it.flipped = atTop } else null
         background = glass ?: ColorDrawable(Retro.withAlpha(Retro.SHEET, 0.97f))
+        shownUids = ""
         rebuild(false)
         alpha = 0f
-        translationY = (if (atTop) -80f else 80f) * d
-        animate().translationY(0f).alpha(1f).setDuration(300L).setInterpolator(DecelerateInterpolator(2f)).start()
+        translationY = (if (atTop) -120f else 120f) * d
+        animate().translationY(0f).alpha(1f).setDuration(420L).setInterpolator(OvershootInterpolator(0.8f)).start()
     }
 
     fun hide() {
         if (!isOpen) return
         isOpen = false
-        animate().translationY((if (atTop) -80f else 80f) * d).alpha(0f).setDuration(200L)
+        heightAnim?.cancel()
+        animate().translationY((if (atTop) -100f else 100f) * d).alpha(0f).setDuration(220L).setInterpolator(DecelerateInterpolator())
             .withEndAction { if (!isOpen) visibility = GONE }.start()
     }
 
     /** A piece was picked on the home screen (-1: none). */
     fun select(uid: Int) {
         if (uid == sel && !adding) return
-        val kindChanged = selKind() != kindOf(uid)
         sel = uid
         adding = false
-        if (kindChanged || sel < 0) tab = 0
+        // Picking another piece keeps you on the same tab (if it has one).
+        if (sel < 0) { tab = 0; tabName = "" }
         rebuild(true)
     }
 
-    /** The pieces changed (one added or removed): refresh the chips. */
-    fun piecesChanged() {
+    /** The pieces changed (one added, removed, joined or separated): refresh the chips. */
+    fun piecesChanged(force: Boolean = false) {
         if (!isOpen) return
         val pls = listener.pieces()
-        val uids = pls?.joinToString(",") { it.uid.toString() } ?: ""
-        if (uids == shownUids) return
+        val key = chipKey(pls)
+        if (!force && key == shownUids) return
         if (pls?.none { it.uid == sel } == true) sel = -1
         rebuild(true)
     }
 
     private var shownUids = ""
+
+    private fun chipKey(pls: List<HomeWidgets.Piece>?) = pls?.joinToString(",") { "${it.uid}:${it.group}:${it.style}" } ?: ""
 
     /** How much of the bottom of the screen the bar covers (0 when it's up top or closed). */
     fun coverBottom(): Int = if (isOpen && !atTop && visibility == VISIBLE) height else 0
@@ -187,8 +218,14 @@ class WidgetBar(
         if (!flipping) animate().alpha(dragAlpha).setDuration(160L).start()
     }
 
+    /** The chosen piece moved or changed size: keep out of its way and show its new numbers. */
+    fun boxChanged(r: RectF?) {
+        avoid(r)
+        for (v in values) v()
+    }
+
     /** Keeps the bar clear of [r] (the piece you're working on): hops to the other end of the screen if it's in the way. */
-    fun avoid(r: RectF?) {
+    private fun avoid(r: RectF?) {
         if (r == null || !isOpen || flipping || height == 0) return
         val parentH = (parent as? View)?.height ?: return
         val m = 14f * d
@@ -216,7 +253,7 @@ class WidgetBar(
             glass?.flipped = atTop
             applyPadding()
             translationY = (if (atTop) -46f else 46f) * d
-            animate().alpha(dragAlpha).translationY(0f).setDuration(240L).setInterpolator(DecelerateInterpolator(2f))
+            animate().alpha(dragAlpha).translationY(0f).setDuration(260L).setInterpolator(OvershootInterpolator(1f))
                 .withEndAction { flipping = false }.start()
         }.start()
     }
@@ -235,45 +272,84 @@ class WidgetBar(
     private fun kindOf(uid: Int): Int = listener.pieces()?.firstOrNull { it.uid == uid }?.type ?: -1
     private fun selKind(): Int = selPiece()?.type ?: -1
 
-    private fun animateNext() {
-        val root = parent as? ViewGroup ?: return
-        TransitionManager.beginDelayedTransition(root, AutoTransition().setDuration(200L).apply {
-            excludeChildren(chipScroll, true)
-        })
-    }
-
-    private fun rebuild(animated: Boolean) {
-        if (animated && isLaidOut) animateNext()
-        buildHead()
+    /**
+     * Rebuilds what's showing. When it's on screen the bar glides to its new height and the new
+     * contents ease in ([dir]: slide in from the right (1) or left (-1), or rise (0)).
+     */
+    private fun rebuild(animated: Boolean, dir: Int = 0) {
+        val from = height
+        values.clear()
+        buildHead(animated)
         buildChips()
         body.removeAllViews()
         chipScroll.visibility = if (collapsed || adding) GONE else VISIBLE
         body.visibility = if (collapsed) GONE else VISIBLE
-        if (collapsed) return
-        when {
-            adding -> buildLibrary()
-            selPiece() != null -> buildPiece(selPiece()!!)
-            else -> buildNone()
+        if (!collapsed) {
+            when {
+                adding -> buildLibrary()
+                selPiece() != null -> buildPiece(selPiece()!!)
+                else -> buildNone()
+            }
+        }
+        if (!animated || !isLaidOut || visibility != VISIBLE || width == 0) return
+        // Glide to the new height…
+        measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val to = measuredHeight
+        heightAnim?.cancel()
+        val lp = layoutParams
+        if (lp != null && from > 0 && abs(to - from) > 1) {
+            lp.height = from
+            layoutParams = lp
+            heightAnim = ValueAnimator.ofInt(from, to).apply {
+                duration = 280L
+                interpolator = DecelerateInterpolator(2.2f)
+                addUpdateListener { lp.height = it.animatedValue as Int; layoutParams = lp }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                        layoutParams = lp
+                    }
+                })
+                start()
+            }
+        }
+        // …while the new contents ease in.
+        if (body.visibility == VISIBLE) {
+            body.animate().cancel()
+            body.alpha = 0f
+            body.translationX = dir * 28f * d
+            body.translationY = if (dir == 0) 10f * d else 0f
+            body.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260L)
+                .setInterpolator(DecelerateInterpolator(2f)).start()
         }
     }
 
     // ---------------------------------------------------------------- head
 
-    private fun buildHead() {
+    private var shownTitle = ""
+
+    private fun buildHead(animated: Boolean) {
         head.removeAllViews()
         val p = selPiece()
         val title = TextView(context)
-        title.text = when {
+        val t = when {
             adding -> "Add a piece"
             p != null -> nameOf(p)
             else -> "Home widgets"
         }
+        title.text = t
         title.typeface = Fonts.display
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
         title.setTextColor(Retro.INK)
         title.maxLines = 1
         title.ellipsize = android.text.TextUtils.TruncateAt.END
         head.addView(title, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (animated && t != shownTitle) {
+            title.alpha = 0f
+            title.translationY = 6f * d
+            title.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+        }
+        shownTitle = t
         when {
             adding -> head.addView(action("Cancel", Retro.INK) { adding = false; rebuild(true) })
             collapsed -> Unit
@@ -313,23 +389,39 @@ class WidgetBar(
 
     // ---------------------------------------------------------------- chips
 
+    private val chipViews = HashMap<Int, TextView>()
+
     private fun buildChips() {
-        chips.removeAllViews()
-        val list = listener.pieces() ?: return
-        shownUids = list.joinToString(",") { it.uid.toString() }
-        var selView: View? = null
-        for (p in list) {
-            val t = TextView(context)
-            t.text = nameOf(p)
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            t.setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
-            Controls.paintPill(t, p.uid == sel, Retro.RING[1])
-            t.setOnClickListener {
-                tick()
-                listener.select(if (p.uid == sel) -1 else p.uid)
+        val list = listener.pieces() ?: run { chips.removeAllViews(); chipViews.clear(); return }
+        val key = chipKey(list)
+        if (key != shownUids) {
+            shownUids = key
+            chips.removeAllViews()
+            chipViews.clear()
+            for (p in list) {
+                val t = TextView(context)
+                t.text = nameOf(p)
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                t.setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+                t.setOnClickListener {
+                    tick()
+                    listener.select(if (p.uid == sel) -1 else p.uid)
+                }
+                chipViews[p.uid] = t
+                chips.addView(t, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6f) })
             }
-            if (p.uid == sel) selView = t
-            chips.addView(t, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6f) })
+        }
+        var selView: View? = null
+        for ((uid, t) in chipViews) {
+            val on = uid == sel
+            val was = t.tag == true
+            Controls.paintPill(t, on, Retro.RING[1])
+            if (on && !was) {
+                t.scaleX = 0.9f; t.scaleY = 0.9f
+                t.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(3f)).start()
+            }
+            t.tag = on
+            if (on) selView = t
         }
         val sv = selView
         if (sv != null) chipScroll.post {
@@ -342,8 +434,9 @@ class WidgetBar(
 
     private fun buildNone() {
         val hint = TextView(context)
-        hint.text = "Drag a piece to move it — it snaps to the sides, the middle, other pieces and equal gaps. " +
-            "Tap one (or its chip) to style it; the corner handle sizes it. Two fingers moves it slowly."
+        hint.text = "Drag a piece to move it — it stays under your finger and snaps to the sides, the middle, other pieces " +
+            "and equal gaps (go slowly to catch a line). Tap one to style or size it. Two fingers moves it slowly. " +
+            "Drag a pill against another to join them."
         hint.typeface = Fonts.body
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         hint.setTextColor(Retro.DIM)
@@ -357,6 +450,10 @@ class WidgetBar(
                 listener.changed()
             })
         }
+        body.addView(gridRow())
+        body.addView(Controls.pillsRow(context, "Pills that touch", listOf("Join together", "Stay apart"), if (store.joinPills) 0 else 1, ::tick) { v ->
+            store.joinPills = v == 0
+        })
         val reset = TextView(context)
         reset.text = "Back to the built-in layout"
         reset.typeface = Fonts.bodyMedium
@@ -367,6 +464,11 @@ class WidgetBar(
         body.addView(reset)
     }
 
+    private fun gridRow(): View = Controls.pillsRow(context, "Grid", HomeWidgets.GRID_NAMES.toList(), store.homeGrid.coerceIn(0, HomeWidgets.GRIDS.size - 1), ::tick) { v ->
+        store.homeGrid = v
+        listener.gridChanged()
+    }
+
     // ---------------------------------------------------------------- a piece
 
     private fun buildPiece(p: HomeWidgets.Piece) {
@@ -375,17 +477,26 @@ class WidgetBar(
         tabs.add("Look")
         if (k.text) tabs.add("Letters")
         if (p.type in OPTION_KINDS) tabs.add("Options")
+        tabs.add("Size")
         tabs.add("Place")
+        // Stay on the same tab when you pick another piece, if it has one.
+        if (tabName.isNotEmpty() && tabName in tabs) tab = tabs.indexOf(tabName)
         if (tab >= tabs.size) tab = 0
+        tabName = tabs[tab]
         val tabRow = Controls.pills(context, tabs, tab, ::tick) { v ->
+            val dir = if (v > tab) 1 else -1
             tab = v
-            rebuild(true)
+            tabName = tabs[v]
+            rebuild(true, dir)
         }
         body.addView(tabRow, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12f) })
         when (tabs[tab]) {
             "Look" -> {
                 body.addView(Controls.pillsRow(context, "Backing", HomeWidgets.STYLES.toList(), p.style, ::tick) { v ->
-                    p.style = v; listener.changed()
+                    // A joined pill shares one backing.
+                    for (m in listOf(p) + listener.partners(p)) m.style = v
+                    if (v == 0) { p.bw = 0f; p.bh = 0f }
+                    listener.changed()
                 })
                 body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, _ ->
                     p.opacity = v / 100f; listener.changed()
@@ -409,6 +520,7 @@ class WidgetBar(
                 })
             }
             "Options" -> buildOptions(p)
+            "Size" -> buildSize(p)
             else -> buildPlace(p)
         }
     }
@@ -466,15 +578,17 @@ class WidgetBar(
                 hs.addView(row)
                 box.addView(hs)
                 body.addView(box)
-                if ("dnd" in have) body.addView(TextView(context).apply {
-                    text = "Do Not Disturb needs Bloom to be allowed to change it; the first tap takes you there."
-                    typeface = Fonts.body
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setTextColor(Retro.DIM)
-                    setPadding(0, dp(10f), 0, 0)
-                })
+                if ("dnd" in have) body.addView(note("Do Not Disturb needs Bloom to be allowed to change it; the first tap takes you there."))
             }
         }
+    }
+
+    private fun note(text: String): TextView = TextView(context).apply {
+        this.text = text
+        typeface = Fonts.body
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        setTextColor(Retro.DIM)
+        setPadding(0, dp(10f), 0, 0)
     }
 
     private fun wideAction(text: String, onTap: () -> Unit): View = TextView(context).apply {
@@ -488,6 +602,196 @@ class WidgetBar(
         setOnClickListener { tick(); onTap() }
         layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14f) }
     }
+
+    // ---------------------------------------------------------------- exact sizes
+
+    private fun buildSize(p: HomeWidgets.Piece) {
+        val k = HomeWidgets.kind(p.type)
+        body.addView(stepper(if (k.text) "Text size" else "Size", "%", 1f, k.minScale * 100f, k.maxScale * 100f,
+            get = { p.scale * 100f }, set = { listener.setScale(p, it / 100f) }))
+        val grow = HomeWidgets.growOf(p)
+        if (grow == HomeWidgets.GROW_WIDE || grow == HomeWidgets.GROW_BOTH) {
+            body.addView(stepper("Width", "dp", 1f, k.minW, 1200f,
+                get = { if (p.w > 0f) p.w else max(k.defW, k.minW) }, set = { listener.setStretch(p, it, null) }))
+        }
+        if (grow == HomeWidgets.GROW_TALL || grow == HomeWidgets.GROW_BOTH) {
+            body.addView(stepper("Height", "dp", 1f, k.minH, 1200f,
+                get = { if (p.h > 0f) p.h else max(k.defH, k.minH) }, set = { listener.setStretch(p, null, it) }))
+        }
+        if (p.style != 0) {
+            body.addView(Controls.pillsRow(context, "Pill size", listOf("Fits what's inside", "Exact size"), if (p.bw > 0f && p.bh > 0f) 1 else 0, ::tick) { v ->
+                if (v == 1) {
+                    val (w, h) = listener.pillSize(p)
+                    listener.setPill(p, w.roundToInt().toFloat(), h.roundToInt().toFloat())
+                } else {
+                    listener.setPill(p, null, null)
+                }
+                listener.sizeDone()
+                rebuild(true)
+            })
+            if (p.bw > 0f && p.bh > 0f) {
+                body.addView(stepper("Pill width", "dp", 1f, 20f, 1200f, get = { p.bw }, set = { listener.setPill(p, it, p.bh) }))
+                body.addView(stepper("Pill height", "dp", 1f, 16f, 800f, get = { p.bh }, set = { listener.setPill(p, p.bw, it) }))
+            }
+        } else {
+            body.addView(note("Give it a Pill or Glass backing (in Look) to set its pill's exact size."))
+        }
+        val others = listener.pieces()?.filter { it.uid != p.uid } ?: emptyList()
+        if (others.isNotEmpty()) {
+            body.addView(chipRow("Same pill size as", others) { o -> listener.matchPill(p, o); listener.sizeDone(); rebuild(true) })
+            body.addView(chipRow("Same text size as", others.filter { HomeWidgets.kind(it.type).text || it.type == p.type }) { o ->
+                listener.matchText(p, o); listener.sizeDone(); for (v in values) v()
+            })
+        }
+    }
+
+    /** A captioned row of piece chips to tap. */
+    private fun chipRow(name: String, list: List<HomeWidgets.Piece>, onPick: (HomeWidgets.Piece) -> Unit): View {
+        val box = LinearLayout(context)
+        box.orientation = VERTICAL
+        box.setPadding(0, dp(12f), 0, 0)
+        box.addView(Controls.label(context, name))
+        val hs = HorizontalScrollView(context)
+        hs.isHorizontalScrollBarEnabled = false
+        hs.overScrollMode = OVER_SCROLL_NEVER
+        val row = LinearLayout(context)
+        row.orientation = HORIZONTAL
+        row.setPadding(0, dp(8f), 0, 0)
+        for (o in list) {
+            val t = TextView(context)
+            t.text = nameOf(o)
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            t.setPadding(dp(13f), dp(7f), dp(13f), dp(7f))
+            Controls.paintPill(t, false)
+            t.setOnClickListener {
+                tick()
+                t.animate().scaleX(1.08f).scaleY(1.08f).setDuration(90L).withEndAction {
+                    t.animate().scaleX(1f).scaleY(1f).setDuration(200L).setInterpolator(OvershootInterpolator(2.5f)).start()
+                }.start()
+                onPick(o)
+            }
+            row.addView(t, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8f) })
+        }
+        hs.addView(row)
+        box.addView(hs)
+        return box
+    }
+
+    /**
+     * A number with − and + (hold either to keep going — it speeds up), and the number itself
+     * to tap and type an exact value.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun stepper(name: String, unit: String, step: Float, min: Float, maxV: Float, get: () -> Float, set: (Float) -> Unit): View {
+        val row = LinearLayout(context)
+        row.orientation = HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(0, dp(10f), 0, 0)
+        row.addView(Controls.label(context, name), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val value = TextView(context).apply {
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Retro.INK)
+            gravity = Gravity.CENTER
+            minWidth = dp(76f)
+            setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * d
+                setStroke(dp(1f).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.18f))
+            }
+        }
+        fun paintValue() { value.text = "${get().roundToInt()} $unit" }
+        paintValue()
+        values.add { paintValue() }
+        value.setOnClickListener {
+            tick()
+            askNumber(name, get().roundToInt(), min.roundToInt(), maxV.roundToInt(), unit) { v ->
+                set(v.toFloat().coerceIn(min, maxV))
+                paintValue()
+                listener.sizeDone()
+            }
+        }
+        fun button(label: String, sign: Int): View {
+            val t = TextView(context)
+            t.text = label
+            t.gravity = Gravity.CENTER
+            t.typeface = Fonts.bodyMedium
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            t.setTextColor(Retro.INK)
+            t.background = GradientDrawable().apply {
+                cornerRadius = 14f * d
+                setColor(Retro.withAlpha(Retro.INK, 0.08f))
+                setStroke(dp(1f).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.2f))
+            }
+            var held = 0
+            var interval = 110L
+            val bump = {
+                // Holding speeds up: after a second it goes by fives.
+                val k = if (held > 12) 5f else 1f
+                set((get() + sign * step * k).coerceIn(min, maxV))
+                paintValue()
+            }
+            val repeat = object : Runnable {
+                override fun run() {
+                    held++
+                    bump()
+                    interval = max(28L, (interval * 0.88f).toLong())
+                    t.postDelayed(this, interval)
+                }
+            }
+            t.setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        tick()
+                        v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(90L).start()
+                        held = 0
+                        interval = 110L
+                        bump()
+                        t.postDelayed(repeat, 380L)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        t.removeCallbacks(repeat)
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(3f)).start()
+                        listener.sizeDone()
+                    }
+                }
+                true
+            }
+            t.layoutParams = LayoutParams(dp(46f), dp(40f))
+            return t
+        }
+        row.addView(button("−", -1))
+        row.addView(value, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(8f); rightMargin = dp(8f)
+        })
+        row.addView(button("+", 1))
+        return row
+    }
+
+    /** A small box to type an exact number in. */
+    private fun askNumber(title: String, current: Int, min: Int, maxV: Int, unit: String, onSet: (Int) -> Unit) {
+        val field = EditText(context).apply {
+            setText(current.toString())
+            setSelection(text.length)
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "$min–$maxV $unit"
+        }
+        val box = FrameLayout(context).apply {
+            setPadding(dp(22f), dp(8f), dp(22f), 0)
+            addView(field)
+        }
+        val dlg = android.app.AlertDialog.Builder(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("Set") { _, _ -> field.text.toString().toIntOrNull()?.let { onSet(it.coerceIn(min, maxV)) } }
+            .setNegativeButton("Cancel", null)
+            .create()
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show()
+        field.requestFocus()
+    }
+
+    // ---------------------------------------------------------------- where it sits
 
     private fun buildPlace(p: HomeWidgets.Piece) {
         // Nudge: 1dp a tap; hold to keep going (it speeds up).
@@ -518,11 +822,32 @@ class WidgetBar(
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             t.setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
             Controls.paintPill(t, false)
-            t.setOnClickListener { tick(); listener.moveTo(i) }
+            t.setOnClickListener {
+                tick()
+                t.animate().scaleX(1.06f).scaleY(1.06f).setDuration(90L).withEndAction {
+                    t.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+                }.start()
+                listener.moveTo(i)
+            }
             moves.addView(t, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8f) })
         }
         moveBox.addView(moves)
         body.addView(moveBox)
+
+        // Joined pills.
+        val partners = listener.partners(p)
+        if (partners.isNotEmpty()) {
+            val names = partners.joinToString(", ") { nameOf(it) }
+            body.addView(note("Joined with $names — they share one pill and move together."))
+            body.addView(wideAction("Separate from the pill") { listener.separate(p); rebuild(true) })
+        } else {
+            val list = listener.pieces()?.filter { it.uid != p.uid } ?: emptyList()
+            // One chip per pill (a joined pill shows once).
+            val seen = HashSet<Int>()
+            val targets = list.filter { it.group == 0 || seen.add(it.group) }
+            if (targets.isNotEmpty()) body.addView(chipRow("Join into one pill with", targets) { o -> listener.join(p, o); rebuild(true) })
+        }
+        body.addView(gridRow())
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -578,6 +903,7 @@ class WidgetBar(
         scroll.overScrollMode = OVER_SCROLL_NEVER
         val col = LinearLayout(context)
         col.orientation = VERTICAL
+        var n = 0
         for ((g, kinds) in groups) {
             col.addView(Controls.label(context, g).apply { setPadding(0, dp(14f), 0, dp(6f)) })
             var row: LinearLayout? = null
@@ -587,7 +913,14 @@ class WidgetBar(
                     row = r
                     col.addView(r, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 }
-                row!!.addView(libraryCell(k, k.type in have), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                val cell = libraryCell(k, k.type in have)
+                // The library's cells arrive one after another.
+                cell.alpha = 0f
+                cell.translationY = 12f * d
+                cell.animate().alpha(1f).translationY(0f).setStartDelay(30L + n * 18L).setDuration(240L)
+                    .setInterpolator(DecelerateInterpolator(2f)).withEndAction { cell.animate().setStartDelay(0L) }.start()
+                n++
+                row!!.addView(cell, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     rightMargin = if (i % 2 == 0) dp(8f) else 0
                     bottomMargin = dp(8f)
                 })
@@ -623,7 +956,7 @@ class WidgetBar(
         })
         cell.setOnClickListener {
             tick()
-            cell.animate().scaleX(0.94f).scaleY(0.94f).setDuration(80L).withEndAction {
+            cell.animate().setStartDelay(0L).scaleX(0.94f).scaleY(0.94f).setDuration(80L).withEndAction {
                 cell.animate().scaleX(1f).scaleY(1f).setDuration(160L).start()
                 adding = false
                 listener.add(k.type)
