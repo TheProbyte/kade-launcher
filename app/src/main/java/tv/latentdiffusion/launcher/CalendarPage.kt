@@ -5,10 +5,9 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -44,15 +43,18 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Swipe right from home: this month on frosted glass. Days with plans get small dots; tap a day
- * for what's on, hold one to add something. Swipe up/down on the month to change it; swipe left
- * (or back) to return home.
+ * Swipe right from home: this month on a pane of frosted glass that slides over the home screen,
+ * which stays visible through it (heavily blurred) and stays put while the pane moves.
+ * The month sits low, under your thumb; the selected day's plans sit above it.
+ * Tap a day for what's on, hold one to add something, swipe up/down on the month to change it,
+ * swipe left (or back) to return home.
  */
 @SuppressLint("ViewConstructor")
 class CalendarPage(
     ctx: Context,
     private val store: Store,
-    private val glassSource: () -> Pair<Bitmap, Bitmap>?,
+    /** Draws the home screen as it looks right now, in screen coordinates (wallpaper included). */
+    private val drawHome: (Canvas) -> Unit,
     private val askPermission: () -> Unit,
 ) : FrameLayout(ctx) {
 
@@ -89,6 +91,16 @@ class CalendarPage(
         panel.orientation = LinearLayout.VERTICAL
         panel.isClickable = true
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        setWillNotDraw(false)
+
+        // Top: the selected day's plans, settled toward the month below so they're close to your thumb.
+        list.orientation = LinearLayout.VERTICAL
+        list.gravity = Gravity.BOTTOM
+        scroll.isVerticalScrollBarEnabled = false
+        scroll.overScrollMode = OVER_SCROLL_NEVER
+        scroll.isFillViewport = true
+        scroll.addView(list, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         // Month and year, and a way back to today.
         val head = LinearLayout(ctx)
@@ -117,7 +129,9 @@ class CalendarPage(
         head.addView(todayBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
-        panel.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        panel.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(14)
+        })
 
         // S M T W T F S
         weekRow.orientation = LinearLayout.HORIZONTAL
@@ -140,18 +154,16 @@ class CalendarPage(
         dayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         dayLabel.letterSpacing = 0.16f
         dayLabel.setTextColor(Retro.DIM)
-        dayLabel.setPadding(0, dp(18), 0, dp(6))
-        panel.addView(dayLabel)
-
-        list.orientation = LinearLayout.VERTICAL
-        scroll.isVerticalScrollBarEnabled = false
-        scroll.overScrollMode = OVER_SCROLL_NEVER
-        scroll.addView(list, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        dayLabel.setPadding(0, 0, 0, dp(4))
 
         setOnApplyWindowInsetsListener { _, insets ->
-            val bars = insets.getInsets(WindowInsets.Type.systemBars())
-            panel.setPadding(dp(24), bars.top + dp(28), dp(24), bars.bottom + dp(12))
+            // Clear of the camera and the status bar even when it's hidden, and of the gesture bar.
+            val top = max(
+                insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top,
+                insets.getInsets(WindowInsets.Type.displayCutout()).top,
+            )
+            val bottom = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+            panel.setPadding(dp(24), top + dp(20), dp(24), bottom + dp(18))
             insets
         }
         showMonth()
@@ -164,7 +176,7 @@ class CalendarPage(
     /** The first move of a swipe right on home: get ready off-screen to the left. */
     fun beginDrag() {
         animate().cancel()
-        applyGlass()
+        refreshGlass()
         if (!isOpen) {
             loadedFor = null // fresh events each time it opens
             val now = YearMonth.now()
@@ -178,6 +190,7 @@ class CalendarPage(
     /** Follows the finger: [dx] is how far it has moved right. */
     fun dragTo(dx: Float) {
         translationX = min(0f, -screenW + dx)
+        invalidate() // the glass keeps the home screen still behind it as the pane moves
     }
 
     /** Let go: open if it's mostly out or flicked open, otherwise slide back. */
@@ -190,13 +203,15 @@ class CalendarPage(
         isOpen = true
         visibility = VISIBLE
         val dist = abs(translationX) / screenW
-        animate().translationX(0f).setDuration((140 + 220 * dist).toLong()).setInterpolator(DecelerateInterpolator(2f)).start()
+        animate().translationX(0f).setDuration((140 + 220 * dist).toLong()).setInterpolator(DecelerateInterpolator(2f))
+            .setUpdateListener { invalidate() }.start()
     }
 
     fun close() {
         isOpen = false
         val dist = 1f - abs(translationX) / screenW
         animate().translationX(-screenW).setDuration((120 + 200 * dist).toLong()).setInterpolator(DecelerateInterpolator(1.6f))
+            .setUpdateListener { invalidate() }
             .withEndAction { if (!isOpen) visibility = INVISIBLE }.start()
     }
 
@@ -208,9 +223,61 @@ class CalendarPage(
         visibility = INVISIBLE
     }
 
-    private fun applyGlass() {
-        val src = glassSource()
-        background = if (src != null) GlassDrawable(this, src.first, src.second, 0f, d) else ColorDrawable(Retro.withAlpha(Retro.SHEET, 0.98f))
+    // ---------------------------------------------------------------- the glass
+
+    /** The home screen as it was when the pane came out, blurred deeply and tinted like smoked glass. */
+    private val behind = android.graphics.RenderNode("calendar-glass")
+    private var behindOk = false
+    private val loc = IntArray(2)
+    private val veil = Paint()
+    private val frost = Paint().apply { shader = GlassDrawable.noise(); alpha = 22 }
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private fun refreshGlass() {
+        val dm = HomeBackdrop.screenSize(context)
+        val w = max(1, dm.first)
+        val h = max(1, dm.second)
+        behind.setPosition(0, 0, w, h)
+        val rc = behind.beginRecording(w, h)
+        try {
+            drawHome(rc)
+        } catch (e: Exception) {
+        } finally {
+            behind.endRecording()
+        }
+        val r = 34f * d
+        behind.setRenderEffect(android.graphics.RenderEffect.createChainEffect(
+            android.graphics.RenderEffect.createColorFilterEffect(GLASS_TINT),
+            android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP),
+        ))
+        behindOk = true
+        background = null
+        invalidate()
+    }
+
+    override fun dispatchDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (behindOk && c.isHardwareAccelerated) {
+            // Keep what's behind exactly where it is on screen while the pane slides.
+            getLocationOnScreen(loc)
+            c.save()
+            c.clipRect(0f, 0f, w, h)
+            c.translate(-loc[0].toFloat(), -loc[1].toFloat())
+            c.drawRenderNode(behind)
+            c.restore()
+            veil.color = Retro.withAlpha(Retro.BG, 0.2f)
+        } else {
+            veil.color = Retro.withAlpha(Retro.SHEET, 0.97f)
+        }
+        c.drawRect(0f, 0f, w, h, veil)
+        c.drawRect(0f, 0f, w, h, frost)
+        // The pane's leading edge: a fine bright line and a soft shadow on the home screen beside it.
+        if (translationX < -1f) {
+            edge.color = Retro.withAlpha(Color.WHITE, 0.32f)
+            c.drawRect(w - 1.2f * d, 0f, w, h, edge)
+        }
+        super.dispatchDraw(c)
     }
 
     // Swipe left anywhere on the page to close it, following the finger.
@@ -346,6 +413,7 @@ class CalendarPage(
     private fun showDay() {
         dayLabel.text = selected.format(DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.getDefault())).uppercase()
         list.removeAllViews()
+        list.addView(dayLabel)
         if (!hasPermission()) {
             list.addView(row("Show your events here", "Tap to allow calendar access", Retro.RING[1]) { askPermission() })
             return
@@ -528,6 +596,16 @@ class CalendarPage(
 
     companion object {
         private val WORKER = Executors.newSingleThreadExecutor()
+        /** Smoked glass: a little less color and light than what's behind. */
+        private val GLASS_TINT = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
+            setSaturation(0.8f)
+            postConcat(android.graphics.ColorMatrix(floatArrayOf(
+                0.78f, 0f, 0f, 0f, 10f,
+                0f, 0.78f, 0f, 0f, 9f,
+                0f, 0f, 0.78f, 0f, 8f,
+                0f, 0f, 0f, 1f, 0f,
+            )))
+        })
         private val PROJ = arrayOf(
             CalendarContract.Instances.EVENT_ID,
             CalendarContract.Instances.TITLE,

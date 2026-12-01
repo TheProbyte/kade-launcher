@@ -374,6 +374,34 @@ class Store(ctx: Context) {
     var weatherGlass: Boolean
         get() = bool("weather_glass", true)
         set(v) = setBool("weather_glass", v)
+    // How the weather on the glass looks.
+    /** How many drops, 0–100. */
+    var rainAmount: Int
+        get() = int("rain_amount", 50)
+        set(v) = setInt("rain_amount", v)
+    /** Drop size: 0 small, 1 medium, 2 large. */
+    var rainSize: Int
+        get() = int("rain_size", 1)
+        set(v) = setInt("rain_size", v)
+    /** How often a drop runs down: 0 rarely, 1 sometimes, 2 often. */
+    var rainRuns: Int
+        get() = int("rain_runs", 1)
+        set(v) = setInt("rain_runs", v)
+    var rainTrails: Boolean
+        get() = bool("rain_trails", true)
+        set(v) = setBool("rain_trails", v)
+    /** How much the drops catch the light: 0 subtle, 1 normal, 2 bright. */
+    var rainShine: Int
+        get() = int("rain_shine", 1)
+        set(v) = setInt("rain_shine", v)
+    /** Fog haze: 0 light, 1 medium, 2 thick. */
+    var fogLevel: Int
+        get() = int("fog_level", 1)
+        set(v) = setInt("fog_level", v)
+    /** Sunset glow: 0 off, 1 soft, 2 warm. */
+    var sunsetGlow: Int
+        get() = int("sunset_glow", 1)
+        set(v) = setInt("sunset_glow", v)
     /** Blur the photo while you hold the dot: 0 off, 1 soft, 2 strong. */
     var holdBlur: Int
         get() = int("hold_blur", 1)

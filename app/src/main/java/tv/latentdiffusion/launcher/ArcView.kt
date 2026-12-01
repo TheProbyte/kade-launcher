@@ -134,6 +134,18 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var sTextShade = 0
     private var sClockBehind = true
     private var sWeatherGlass = true
+    private var sRainStyle = WeatherGlass.Style()
+
+    /** The live look editor is open: always paint our own copy of the photo so every change shows at once. */
+    var previewLook = false
+        set(v) { field = v; invalidate() }
+    /** Weather to show while editing: -1 the real weather, 0 drizzle, 1 rain, 2 storm, 3 fog, 4 sunset. */
+    var previewWeather = -1
+        set(v) { field = v; invalidate() }
+    /** A slider is being dragged: skip slow rebuilds (the subject cut-out) until it's let go. */
+    var liveAdjusting = false
+        set(v) { field = v; if (!v) invalidate() }
+    private var snapshotting = false
     private var sOpenAnim = 0
     private var sQuickSets = 1
     private var sLock = false
@@ -173,6 +185,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sTextShade = p.textShade
         sClockBehind = p.clockBehind
         sWeatherGlass = p.weatherGlass
+        sRainStyle = WeatherGlass.Style.from(p)
         sOpenAnim = p.openAnim
         sQuickSets = p.quickSets
         sLock = p.lockLayout
@@ -1485,8 +1498,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (scrW == 0) updateScreenGeom()
         val now = SystemClock.uptimeMillis()
         val raw = if (lastFrame == 0L) 1f / 60f else min((now - lastFrame) / 1000f, 1f / 20f)
-        val dt = raw * speed
-        lastFrame = now
+        // A snapshot (for the calendar's glass) draws the scene as it is, without moving anything on.
+        val dt = if (snapshotting) 0f else raw * speed
+        if (!snapshotting) lastFrame = now
         frameNow = now
         var moving = false
         moving = bloom.step(dt, now) or moving
@@ -1537,7 +1551,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         // At rest the real wallpaper (an exact copy of the background) shows through, so Android's
         // own wallpaper zoom when you swipe home plays out smoothly. We only paint our own copy
         // while we're zooming it ourselves, or if the wallpaper doesn't match yet.
-        if (!host.wallpaperIsBackdrop || abs(bgZoom - 1f) > 0.0005f) {
+        if (previewLook || !host.wallpaperIsBackdrop || abs(bgZoom - 1f) > 0.0005f) {
             canvas.drawColor(Retro.BG)
             drawBackdrop(canvas)
         }
@@ -1573,6 +1587,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (now - clockRollAt < CLOCK_ROLL_MS) moving = true
         if (dragging && now - sweepStart < (SWEEP_MS / speed).toLong() + 40L) moving = true
 
+        if (snapshotting) return
         if (moving) {
             postInvalidateOnAnimation()
         } else {
@@ -1977,6 +1992,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         c.restore()
     }
 
+    /** Draws the home screen as it is right now (no animation steps), for the calendar's frosted glass. */
+    fun drawSnapshot(c: Canvas) {
+        snapshotting = true
+        try {
+            draw(c)
+        } finally {
+            snapshotting = false
+        }
+    }
+
     // ---------------------------------------------------------------- weather on the glass
 
     private val weatherGlass = WeatherGlass(d)
@@ -1991,19 +2016,32 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             weatherGlass.setup(WeatherGlass.Kind.NONE, width, height, now)
             return false
         }
+        weatherGlass.style = sRainStyle
         val g = host.glance
         val code = if (g.weatherAge < 3L * 60 * 60 * 1000) g.nowCode else -1
-        val kind = WeatherGlass.kindFor(code)
+        val kind = when (previewWeather) {
+            0 -> WeatherGlass.Kind.DRIZZLE
+            1 -> WeatherGlass.Kind.RAIN
+            2 -> WeatherGlass.Kind.STORM
+            3 -> WeatherGlass.Kind.FOG
+            4 -> WeatherGlass.Kind.NONE
+            else -> WeatherGlass.kindFor(code)
+        }
         weatherGlass.setup(kind, width, height, now)
         var moving = false
         if (weatherGlass.raining) {
             val photo = host.backdropBitmap() ?: return false
-            moving = weatherGlass.step(now)
+            if (!snapshotting) moving = weatherGlass.step(now)
             photoToView(photo, rainM)
             weatherGlass.draw(c, photo, rainM, HomeBackdrop.look.dim, now)
         }
-        val clear = code in 0..2
-        weatherGlass.drawAtmosphere(c, kind == WeatherGlass.Kind.FOG, if (clear) sunsetGlow() else 0f)
+        val glow = when {
+            previewWeather == 4 -> 1f
+            previewWeather >= 0 -> 0f
+            code in 0..2 -> sunsetGlow()
+            else -> 0f
+        }
+        weatherGlass.drawAtmosphere(c, kind == WeatherGlass.Kind.FOG, glow)
         return moving
     }
 
@@ -2077,6 +2115,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val key = "${System.identityHashCode(photo)}|${System.identityHashCode(mask)}|$scrW|$scrH|$offX|$offY|$width|$ws|" +
             "${lk.dim}|${lk.grain}|${lk.vignette}|${lk.focus}"
         if (key == subjKey) return subjLayer
+        if (liveAdjusting && subjLayer != null) return subjLayer // rebuilt when the slider's let go
         subjKey = key
         subjTop = topY - 26f * d
         subjLayer = try { buildSubject(photo, mask, subjTop, topY + 98f * d, ws) } catch (e: Throwable) { null }

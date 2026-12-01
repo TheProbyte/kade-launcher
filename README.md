@@ -29,7 +29,10 @@ A one-thumb Android home screen in retro 70s colors. Built for a Pixel 10 Pro XL
   what's on, hold one to add something, swipe up/down for other months, swipe left to go back.
 - **Clock behind the subject:** the photo's subject (found on the phone, once per photo) sits in front of the clock
   wherever they meet. **Weather on the glass:** raindrops that bend the photo when it rains, haze in fog, a warm
-  glow at a clear sunset. Both in Settings → Wallpaper.
+  glow at a clear sunset.
+- **Edit the look live** (Settings → Wallpaper): a short panel over the real home screen for dim, blur, color,
+  grain, vignette, photo position, text shade, clock-behind-subject, weather (with a preview and drop amount,
+  size, how often they run, trails, shine, fog, sunset glow) and hold blur. Every change shows instantly.
 - **Undo:** removing, swapping, hiding or auto-filling apps shows an UNDO pill for a few seconds.
 - Updates itself from this repo's Releases every few hours.
 - Haptic ticks as your thumb crosses each ring and slot.

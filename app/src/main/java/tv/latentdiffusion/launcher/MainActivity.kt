@@ -53,6 +53,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var undoPill: UndoPill
     private lateinit var iconMenu: IconMenu
     private lateinit var calendar: CalendarPage
+    private lateinit var lookEditor: LookEditor
     /** The app whose new icon picture is being picked. */
     private var iconTarget: String? = null
     @Volatile private var backdropBlur: Bitmap? = null
@@ -133,7 +134,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         night = NightOverlay(this, store)
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))
-        calendar = CalendarPage(this, store, { sheet.glassSource?.invoke() }) {
+        calendar = CalendarPage(this, store, { c -> drawHomeForGlass(c) }) {
             requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), REQ_CALENDAR)
         }
         root.addView(calendar, FrameLayout.LayoutParams(match, match))
@@ -143,6 +144,21 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         root.addView(undoPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL))
         sheet.undoable = { message, change -> withUndo(message, change) }
+        lookEditor = LookEditor(this, store, { sheet.glassSource?.invoke() }, object : LookEditor.Listener {
+            override fun lookChanged(regrade: Boolean) = this@MainActivity.lookChanged(regrade)
+            override fun homeChanged() = arc.invalidate()
+            override fun clockBehindChanged() = updateSubject(false)
+            override fun previewWeather(mode: Int) { arc.previewWeather = mode }
+            override fun adjusting(on: Boolean) { arc.liveAdjusting = on }
+            override fun photoIsTall(): Boolean? = this@MainActivity.photoIsTall()
+            override fun closed() {
+                arc.previewLook = false
+                arc.previewWeather = -1
+                arc.liveAdjusting = false
+                settingsChanged() // the system wallpaper catches up once, now
+            }
+        })
+        root.addView(lookEditor, FrameLayout.LayoutParams(match, match))
         iconMenu = IconMenu(this, store)
         root.addView(iconMenu, FrameLayout.LayoutParams(match, match))
         sheet.onAppMenu = { app, fromList -> openIconMenu(app, fromList) }
@@ -157,6 +173,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
             when {
                 iconMenu.isOpen -> iconMenu.hide()
+                lookEditor.isOpen -> lookEditor.hide()
                 calendar.isOpen && !sheet.isOpen && !setup.isShowing -> calendar.close()
                 sheet.isOpen -> sheet.hide()
                 setup.isShowing && store.setupDone -> setup.hide()
@@ -247,6 +264,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         // Home pressed (or swiped) while already home: close whatever is open.
         if (calendar.isOpen) calendar.close()
         if (iconMenu.isOpen) iconMenu.hide()
+        if (lookEditor.isOpen) lookEditor.hide()
         if (sheet.isOpen) sheet.hide()
         if (setup.isShowing && store.setupDone) setup.hide()
         arc.reset()
@@ -509,6 +527,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                     matchWallpaperOnce()
                     checkWallpaper()
                     if (::setup.isInitialized && setup.isShowing) { setup.refreshAll(); setup.backdropChanged() }
+                    if (::lookEditor.isInitialized) lookEditor.backdropChanged()
                     if (::arc.isInitialized) { arc.backdropGeometryChanged(); updateSubject(false) }
                 }
             }
@@ -542,6 +561,28 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun calendarRelease(vx: Float) = calendar.release(vx)
 
     override fun clockBehindChanged() = updateSubject(true)
+
+    override fun openLookEditor() {
+        setup.hide()
+        arc.previewLook = true
+        lookEditor.show()
+    }
+
+    /** The home screen as it looks right now, in screen coordinates (the calendar's glass blurs it). */
+    private fun drawHomeForGlass(c: android.graphics.Canvas) {
+        val (w, h) = HomeBackdrop.screenSize(this)
+        val ws = HomeBackdrop.wallpaperScale()
+        c.save()
+        c.scale(ws, ws, w / 2f, h / 2f)
+        HomeBackdrop.drawOn(c, if (store.backdrop == 2) backdrop else null, store.backdrop, w, h)
+        c.restore()
+        val loc = IntArray(2)
+        arc.getLocationOnScreen(loc)
+        c.save()
+        c.translate(loc[0].toFloat(), loc[1].toFloat())
+        arc.drawSnapshot(c)
+        c.restore()
+    }
 
     /** Finds (once per photo) the subject the clock tucks behind, then redraws. */
     private fun updateSubject(fromSettings: Boolean) {

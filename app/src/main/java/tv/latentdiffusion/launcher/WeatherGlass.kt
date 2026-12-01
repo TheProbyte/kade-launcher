@@ -27,6 +27,21 @@ class WeatherGlass(private val d: Float) {
 
     enum class Kind { NONE, DRIZZLE, RAIN, STORM, FOG }
 
+    /** How the weather looks (from Settings): amount 0..1, size/runs/shine/fog/glow 0..2. */
+    data class Style(
+        val amount: Float = 0.5f, val size: Int = 1, val runs: Int = 1, val trails: Boolean = true,
+        val shine: Int = 1, val fog: Int = 1, val glow: Int = 1,
+    ) {
+        companion object {
+            fun from(s: Store) = Style(
+                s.rainAmount.coerceIn(0, 100) / 100f, s.rainSize.coerceIn(0, 2), s.rainRuns.coerceIn(0, 2), s.rainTrails,
+                s.rainShine.coerceIn(0, 2), s.fogLevel.coerceIn(0, 2), s.sunsetGlow.coerceIn(0, 2),
+            )
+        }
+    }
+
+    var style = Style()
+
     private class Drop(var x: Float, var y: Float, var r: Float, val born: Long) {
         var vy = 0f
         var sliding = false
@@ -55,9 +70,14 @@ class WeatherGlass(private val d: Float) {
 
     val raining get() = kind == Kind.DRIZZLE || kind == Kind.RAIN || kind == Kind.STORM
 
-    /** Sets the weather (and screen size); a change starts fresh. */
+    private var laidOutFor: Style? = null
+
+    /** Sets the weather (and screen size); a change (or a new amount or drop size) starts fresh. */
     fun setup(k: Kind, width: Int, height: Int, now: Long) {
-        if (k == kind && width == w && height == h) return
+        val st = style
+        val same = laidOutFor?.let { it.amount == st.amount && it.size == st.size } ?: false
+        if (k == kind && width == w && height == h && same) return
+        laidOutFor = st
         kind = k
         w = width
         h = height
@@ -69,23 +89,31 @@ class WeatherGlass(private val d: Float) {
         }
     }
 
-    private fun target() = when (kind) {
-        Kind.DRIZZLE -> 28
-        Kind.RAIN -> 52
-        Kind.STORM -> 76
-        else -> 0
+    private fun target(): Int {
+        val base = when (kind) {
+            Kind.DRIZZLE -> 28
+            Kind.RAIN -> 52
+            Kind.STORM -> 76
+            else -> 0
+        }
+        return (base * (0.25f + 1.5f * style.amount)).toInt()
     }
 
-    private fun gap() = when (kind) {
-        Kind.DRIZZLE -> 5000L + rnd.nextInt(5000)
-        Kind.RAIN -> 2200L + rnd.nextInt(3000)
-        else -> 900L + rnd.nextInt(1600)
+    private fun gap(): Long {
+        val base = when (kind) {
+            Kind.DRIZZLE -> 5000L + rnd.nextInt(5000)
+            Kind.RAIN -> 2200L + rnd.nextInt(3000)
+            else -> 900L + rnd.nextInt(1600)
+        }
+        return (base * RUN_GAP[style.runs.coerceIn(0, 2)]).toLong()
     }
+
+    private val sizeK get() = SIZE[style.size.coerceIn(0, 2)]
 
     /** A new still drop somewhere: mostly small, a few big ones. */
     private fun bead(now: Long): Drop {
         val u = rnd.nextFloat()
-        val r = (1.3f + 4.4f * u * u * u) * d
+        val r = (1.3f + 4.4f * u * u * u) * d * sizeK
         return Drop(rnd.nextFloat() * w, rnd.nextFloat() * h, r, now)
     }
 
@@ -122,20 +150,20 @@ class WeatherGlass(private val d: Float) {
                     val o = drops[j]
                     if (o === dr || o.gone || o.sliding) continue
                     if (hypot(o.x - dr.x, o.y - dr.y) < dr.r + o.r * 0.7f) {
-                        dr.r = min(7f * d, sqrt(dr.r * dr.r + o.r * o.r * 0.55f))
+                        dr.r = min(7f * d * sizeK, sqrt(dr.r * dr.r + o.r * o.r * 0.55f))
                         o.gone = true
                     }
                 }
                 // ...and leaves a trail of tiny ones, getting smaller as it goes.
                 if (dr.y - dr.trailY > 15f * d) {
                     dr.trailY = dr.y
-                    if (rnd.nextFloat() < 0.6f) {
+                    if (style.trails && rnd.nextFloat() < 0.6f) {
                         drops.add(Drop(dr.x + (rnd.nextFloat() - 0.5f) * 1.5f * d, dr.y - dr.r * 1.4f, (0.8f + rnd.nextFloat() * 0.8f) * d, now - FADE_MS))
                     }
                     dr.r *= 0.982f
                 }
                 if (dr.y - dr.r > h) dr.gone = true
-                else if (dr.r < 2.2f * d) { dr.sliding = false; dr.vy = 0f }
+                else if (dr.r < 2.2f * d * sizeK) { dr.sliding = false; dr.vy = 0f }
             }
             drops.removeAll { it.gone }
             if (drops.none { it.sliding }) {
@@ -159,11 +187,11 @@ class WeatherGlass(private val d: Float) {
         var pick: Drop? = null
         var best = 0f
         for (dr in drops) {
-            if (dr.sliding || dr.y > h * 0.7f || dr.r < 3.2f * d) continue
+            if (dr.sliding || dr.y > h * 0.7f || dr.r < 3.2f * d * sizeK) continue
             val score = dr.r + rnd.nextFloat() * 2f * d
             if (score > best) { best = score; pick = dr }
         }
-        val dr = pick ?: Drop(rnd.nextFloat() * w, rnd.nextFloat() * h * 0.45f, (3.8f + rnd.nextFloat() * 1.6f) * d, now - FADE_MS).also { drops.add(it) }
+        val dr = pick ?: Drop(rnd.nextFloat() * w, rnd.nextFloat() * h * 0.45f, (3.8f + rnd.nextFloat() * 1.6f) * d * sizeK, now - FADE_MS).also { drops.add(it) }
         dr.sliding = true
         dr.vy = 0f
         dr.trailY = dr.y
@@ -197,14 +225,15 @@ class WeatherGlass(private val d: Float) {
             lens.alpha = (255 * fade).toInt()
             c.drawOval(oval, lens)
             // The same dim as the photo around it, a touch lighter (drops catch the light).
-            fill.color = Retro.withAlpha(Retro.BG, dim * 0.78f * fade)
+            val sh2 = style.shine.coerceIn(0, 2)
+            fill.color = Retro.withAlpha(Retro.BG, dim * SHINE_DIM[sh2] * fade)
             c.drawOval(oval, fill)
             // A soft dark edge and a small bright glint.
             rim.strokeWidth = max(0.7f * d, r * 0.24f)
             rim.color = Retro.withAlpha(Retro.BG, 0.32f * fade)
             c.drawOval(oval, rim)
             if (r > 1.7f * d) {
-                fill.color = Retro.withAlpha(Color.WHITE, 0.5f * fade)
+                fill.color = Retro.withAlpha(Color.WHITE, SHINE_GLINT[sh2] * fade)
                 c.drawCircle(dr.x - r * 0.34f, dr.y - r * 0.38f * stretch, max(0.55f * d, r * 0.2f), fill)
             }
         }
@@ -212,19 +241,21 @@ class WeatherGlass(private val d: Float) {
     }
 
     /** Fog: a soft haze rising from below. A clear sunset: a warm glow from the bottom. */
-    fun drawAtmosphere(c: Canvas, fog: Boolean, glow: Float) {
+    fun drawAtmosphere(c: Canvas, fog: Boolean, glowIn: Float) {
+        val glow = glowIn * GLOW[style.glow.coerceIn(0, 2)]
         if (w == 0 || (!fog && glow < 0.02f)) return
-        val key = "$fog|${(glow * 20).toInt()}|$w|$h"
+        val fk = FOG[style.fog.coerceIn(0, 2)]
+        val key = "$fog|${(glow * 20).toInt()}|$w|$h|$fk"
         if (key != hazeKey) {
             hazeKey = key
             haze.shader = if (fog) {
                 LinearGradient(0f, h * 0.15f, 0f, h.toFloat(),
-                    intArrayOf(Color.TRANSPARENT, Retro.withAlpha(0xFFC9C3B8.toInt(), 0.13f), Retro.withAlpha(0xFFC9C3B8.toInt(), 0.24f)),
+                    intArrayOf(Color.TRANSPARENT, Retro.withAlpha(0xFFC9C3B8.toInt(), 0.13f * fk), Retro.withAlpha(0xFFC9C3B8.toInt(), min(0.6f, 0.24f * fk))),
                     floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
             } else {
                 val g = (glow * 20).toInt() / 20f
                 LinearGradient(0f, h.toFloat(), 0f, h * 0.42f,
-                    intArrayOf(Retro.withAlpha(Retro.RETRO_RING[0], 0.2f * g), Retro.withAlpha(Retro.RETRO_RING[1], 0.07f * g), Color.TRANSPARENT),
+                    intArrayOf(Retro.withAlpha(Retro.RETRO_RING[0], min(0.45f, 0.2f * g)), Retro.withAlpha(Retro.RETRO_RING[1], min(0.2f, 0.07f * g)), Color.TRANSPARENT),
                     floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
             }
         }
@@ -233,6 +264,12 @@ class WeatherGlass(private val d: Float) {
 
     companion object {
         private const val FADE_MS = 700L
+        private val SIZE = floatArrayOf(0.7f, 1f, 1.4f)
+        private val RUN_GAP = floatArrayOf(2.2f, 1f, 0.45f)
+        private val SHINE_DIM = floatArrayOf(0.95f, 0.78f, 0.55f)
+        private val SHINE_GLINT = floatArrayOf(0.3f, 0.5f, 0.78f)
+        private val FOG = floatArrayOf(0.6f, 1f, 1.7f)
+        private val GLOW = floatArrayOf(0f, 1f, 1.7f)
 
         fun kindFor(code: Int) = when (code) {
             45, 48 -> Kind.FOG

@@ -55,6 +55,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         /** A wallpaper look setting changed; [regrade] when the photo itself needs reworking (color, blur). */
         fun lookChanged(regrade: Boolean)
         fun clockBehindChanged()
+        /** Opens the live look editor over the home screen (Settings steps aside). */
+        fun openLookEditor()
         fun photoIsTall(): Boolean?
     }
 
@@ -309,42 +311,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             }
         }
         photoRow = link({ "Change backdrop photo" }) { actions.pickPhoto() }
-        lookRows.add(choice("Dim", { if (store.bdDim <= 0) "Off" else "${store.bdDim}%" }) {
-            store.bdDim = DIMS.firstOrNull { it > store.bdDim } ?: 0
-            actions.lookChanged(false)
-        })
-        lookRows.add(choice("Blur", { arrayOf("Off", "Soft", "Dreamy")[store.bdBlur.coerceIn(0, 2)] }) {
-            store.bdBlur = (store.bdBlur + 1) % 3
-            actions.lookChanged(true)
-        })
-        lookRows.add(choice("Color", { TONES[store.bdTone.coerceIn(0, TONES.size - 1)] }) {
-            store.bdTone = (store.bdTone + 1) % TONES.size
-            actions.lookChanged(true)
-        })
-        lookRows.add(choice("Vignette (darker corners)", { if (store.bdVignette) "On" else "Off" }) {
-            store.bdVignette = !store.bdVignette
-            actions.lookChanged(false)
-        })
-        lookRows.add(choice("Photo position", {
-            val i = store.bdFocus.coerceIn(0, 2)
-            if (actions.photoIsTall() == false) arrayOf("Middle", "Left", "Right")[i] else arrayOf("Middle", "Top", "Bottom")[i]
-        }) {
-            store.bdFocus = (store.bdFocus + 1) % 3
-            actions.lookChanged(false)
-        })
-        lookRows.add(choice("Clock behind the subject", { if (store.clockBehind) "On" else "Off" }) {
-            store.clockBehind = !store.clockBehind
-            actions.clockBehindChanged()
-        })
-        lookRows.add(choice("Weather on the glass", { if (store.weatherGlass) "On" else "Off" }) {
-            store.weatherGlass = !store.weatherGlass
-        })
-        lookRows.add(choice("Shade behind text", { arrayOf("Auto", "Soft", "Strong", "Off")[store.textShade.coerceIn(0, 3)] }) {
-            store.textShade = (store.textShade + 1) % 4
-        })
-        lookRows.add(choice("Blur while holding the dot", { arrayOf("Off", "Soft", "Strong")[store.holdBlur.coerceIn(0, 2)] }) {
-            store.holdBlur = (store.holdBlur + 1) % 3
-        })
+        lookRows.add(link({ "Edit the look live (dim, blur, color, weather, text…)" }) { actions.openLookEditor() })
         grainRow = choice("Grain", { arrayOf("Off", "Light", "Medium", "Heavy")[store.bdGrain.coerceIn(0, 3)] }) {
             store.bdGrain = (store.bdGrain + 1) % 4
             actions.lookChanged(false)
@@ -420,7 +387,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         for (k in stripeViews.indices) stripeViews[k].setBackgroundColor(Retro.STRIPE[k])
         photoRow.visibility = if (store.backdrop == 2) VISIBLE else GONE
         for (v in lookRows) v.visibility = if (store.backdrop == 2) VISIBLE else GONE
-        grainRow.visibility = if (store.backdrop != 0) VISIBLE else GONE
+        grainRow.visibility = if (store.backdrop == 1) VISIBLE else GONE // with a photo it's in the live editor
         val g = actions.glucoseOn()
         lowRow.visibility = if (g) VISIBLE else GONE
         highRow.visibility = if (g) VISIBLE else GONE
@@ -531,8 +498,6 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         private val LOWS = intArrayOf(60, 65, 70, 75, 80, 85, 90)
         private val HIGHS = intArrayOf(140, 160, 180, 200, 220, 250)
         private val OPEN_NAMES = arrayOf("Color + name", "Color", "Fade", "Zoom from icon", "Instant", "Glass zoom")
-        private val DIMS = intArrayOf(0, 25, 40, 55, 70)
-        private val TONES = arrayOf("Natural", "Warm", "Cool", "Black & white", "Faded film", "Vivid")
     }
 
     private fun finish() {
