@@ -76,6 +76,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun lastApp(): AppEntry?
         /** The color [app] starts on, so the open animation can end on it. */
         fun appBackground(app: AppEntry): Int
+        /** The system wallpaper is an exact copy of the home background, so it can show through. */
+        val wallpaperIsBackdrop: Boolean
     }
 
     class FolderInfo(val id: Int, val name: String, val apps: List<AppEntry>)
@@ -1186,8 +1188,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val rs = sRingStyle
         glassOn = photoGlass && (rs == 0 || rs == 3 || rs == 4 || rs == 5)
 
-        canvas.drawColor(Retro.BG)
-        drawBackdrop(canvas)
+        // At rest the real wallpaper (an exact copy of the background) shows through, so Android's
+        // own wallpaper zoom when you swipe home plays out smoothly. We only paint our own copy
+        // while we're zooming it ourselves, or if the wallpaper doesn't match yet.
+        if (!host.wallpaperIsBackdrop || bgZoom != 1f) {
+            canvas.drawColor(Retro.BG)
+            drawBackdrop(canvas)
+        }
         if (placing) {
             drawPlacing(canvas)
         } else {

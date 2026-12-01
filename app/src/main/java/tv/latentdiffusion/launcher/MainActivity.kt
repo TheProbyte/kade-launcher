@@ -161,6 +161,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             if (!sheet.isOpen && !setup.isShowing) arc.arrive()
         }
         night.update()
+        checkWallpaper()
         applyStatusBar()
         glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)
@@ -257,6 +258,36 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     /** Going home briefly shows the system wallpaper; make it the launcher's own color (home screen only). */
     private fun matchWallpaperOnce() = syncWallpaper(force = false)
 
+    private var wallpaperOk = false
+    override val wallpaperIsBackdrop: Boolean get() = wallpaperOk
+
+    private fun currentWallpaperSig(): String {
+        val mode = store.backdrop
+        val dm = resources.displayMetrics
+        return "v2|$mode|${if (mode == 2 && backdrop != null) backdropFile.lastModified() else 0}|${dm.widthPixels}x${dm.heightPixels}"
+    }
+
+    /** Is the system wallpaper still the one we made from the current backdrop? */
+    private fun checkWallpaper() {
+        if (wallpaperBusy) return
+        val id = try {
+            android.app.WallpaperManager.getInstance(this).getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM)
+        } catch (e: Exception) {
+            -1
+        }
+        val ok = store.wallpaperId > 0 && id == store.wallpaperId && store.wallpaperSig == currentWallpaperSig() &&
+            (store.backdrop != 2 || backdrop != null)
+        if (ok != wallpaperOk) {
+            wallpaperOk = ok
+            if (::arc.isInitialized) arc.invalidate()
+        }
+        // Changed somewhere else (or never made): make it match again.
+        if (!ok && store.setupDone && (store.backdrop != 2 || backdrop != null) && store.wallpaperSig == currentWallpaperSig()) {
+            store.wallpaperSig = ""
+            syncWallpaper(force = false)
+        }
+    }
+
     /**
      * Keeps the system wallpaper identical to the home background (photo, veil, grain), redoing it
      * only when the backdrop actually changes.
@@ -266,13 +297,23 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val mode = store.backdrop
         val photo = if (mode == 2) backdrop else null
         if (mode == 2 && photo == null) return // photo still loading; this runs again once it's in
-        val dm = resources.displayMetrics
-        val sig = "v2|$mode|${if (photo != null) backdropFile.lastModified() else 0}|${dm.widthPixels}x${dm.heightPixels}"
+        val sig = currentWallpaperSig()
         if (!force && store.wallpaperSig == sig) return
         // Saved first: a new wallpaper can restart the app (new system colors), and it mustn't loop.
         store.wallpaperSig = sig
-        Updater.matchWallpaper(this, photo, mode) { ok ->
-            if (!ok) store.wallpaperSig = ""
+        // Until the new wallpaper is in, paint the background ourselves.
+        wallpaperOk = false
+        if (::arc.isInitialized) arc.invalidate()
+        wallpaperBusy = true
+        Updater.matchWallpaper(this, photo, mode) { ok, id ->
+            wallpaperBusy = false
+            if (ok) {
+                store.wallpaperId = id
+                wallpaperOk = store.wallpaperSig == sig
+            } else {
+                store.wallpaperSig = ""
+            }
+            if (::arc.isInitialized) arc.invalidate()
             report?.invoke(ok)
         }
     }
@@ -296,6 +337,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                     photoColors = colors
                     applyRingColors()
                     matchWallpaperOnce()
+                    checkWallpaper()
                     if (::setup.isInitialized && setup.isShowing) setup.refreshAll()
                     if (::arc.isInitialized) arc.invalidate()
                 }
@@ -821,6 +863,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         private var reopenSettings = false
         private const val REQ_PHOTO = 41
         private const val REQ_LOCATION = 43
+        /** A wallpaper is being set (kept across a restart caused by new system colors). */
+        @Volatile private var wallpaperBusy = false
         private const val REQ_EXPORT = 44
         private const val REQ_IMPORT = 45
     }

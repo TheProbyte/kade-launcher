@@ -26,6 +26,11 @@ class Store(ctx: Context) {
         get() = prefs.getString("wallpaper_sig", "") ?: ""
         set(v) = prefs.edit().putString("wallpaper_sig", v).apply()
 
+    /** Android's id for the wallpaper we set, to notice if it gets changed elsewhere. */
+    var wallpaperId: Int
+        get() = int("wallpaper_id", 0)
+        set(v) = setInt("wallpaper_id", v)
+
     var wallpaperMatched: Boolean
         get() = bool("wallpaper_matched", false)
         set(v) = setBool("wallpaper_matched", v)

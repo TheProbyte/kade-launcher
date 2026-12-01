@@ -125,7 +125,7 @@ object Night {
 
 /** Lays a warm, dim filter over everything when night mode is on. Touches pass straight through. */
 class NightOverlay(ctx: Context, private val store: Store) : View(ctx) {
-    private val warm = Paint().apply { blendMode = BlendMode.MULTIPLY }
+    private val warm = Paint()
     private val dim = Paint()
     var amount = 0f
         private set
@@ -146,10 +146,11 @@ class NightOverlay(ctx: Context, private val store: Store) : View(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         if (amount <= 0.004f) return
-        // Multiply by a warm color: blues drop the most, so the screen turns amber, not just darker.
-        warm.color = Retro.blend(Color.WHITE, Color.rgb(255, 206, 150), amount)
+        // A thin amber wash, then a little dark: warmer and dimmer. (Painted over, not multiplied,
+        // because the home screen is see-through to the wallpaper.)
+        warm.color = Retro.withAlpha(Color.rgb(255, 128, 40), 0.13f * amount)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), warm)
-        dim.color = Retro.withAlpha(Color.BLACK, 0.22f * amount)
+        dim.color = Retro.withAlpha(Color.BLACK, 0.24f * amount)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dim)
     }
 }

@@ -150,7 +150,7 @@ object Updater {
      * shows the wallpaper while it animates an app closing, so the app shrinks over your photo
      * and the home screen appears on top with nothing changing underneath.
      */
-    fun matchWallpaper(ctx: Context, photo: Bitmap?, mode: Int, done: ((Boolean) -> Unit)? = null) {
+    fun matchWallpaper(ctx: Context, photo: Bitmap?, mode: Int, done: ((Boolean, Int) -> Unit)? = null) {
         val app = ctx.applicationContext
         val main = Handler(Looper.getMainLooper())
         val bounds = try {
@@ -161,16 +161,15 @@ object Updater {
         val w = bounds?.width() ?: ctx.resources.displayMetrics.widthPixels
         val h = bounds?.height() ?: ctx.resources.displayMetrics.heightPixels
         Thread {
-            val ok = try {
+            val id = try {
                 val bmp = HomeBackdrop.render(photo, mode, w, h)
                 val wm = WallpaperManager.getInstance(app)
                 try { wm.suggestDesiredDimensions(w, h) } catch (e: Exception) { }
                 wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
-                true
             } catch (e: Exception) {
-                false
+                0
             }
-            main.post { done?.invoke(ok) }
+            main.post { done?.invoke(id > 0, id) }
         }.start()
     }
 }
