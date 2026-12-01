@@ -31,7 +31,8 @@ jobs:
               "https://api.github.com/repos/google/fonts/contents/ofl/$1" \
               | jq -r '[.[] | select(.name|endswith(".ttf")) | select(.name|test("Italic")|not)] | ((map(select(.name|test("\\[|-Regular"))) + .)[0].download_url)')
             echo "$1 -> $url"
-            [ -n "$url" ] && [ "$url" != "null" ] && curl -fsSL "$url" -o "app/src/main/assets/fonts/$2" || echo "could not fetch $1"
+            # A build without its fonts would install over the good one, so a missing font stops the build.
+            [ -n "$url" ] && [ "$url" != "null" ] && curl -fsSL "$url" -o "app/src/main/assets/fonts/$2" || { echo "could not fetch $1"; exit 1; }
           }
           fetch fraunces Fraunces.ttf
           fetch outfit Outfit.ttf

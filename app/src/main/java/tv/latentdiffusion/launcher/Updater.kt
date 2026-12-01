@@ -28,6 +28,15 @@ object Updater {
     private const val EVERY_MS = 3L * 60 * 60 * 1000
 
     @Volatile private var busy = false
+    /** An update downloaded in the background, waiting until you leave the home screen to install. */
+    @Volatile private var pending: File? = null
+
+    /** Installs a waiting update. Called when the launcher goes to the background (an app opens, the screen turns off). */
+    fun installPending(ctx: Context) {
+        val f = pending ?: return
+        pending = null
+        if (f.exists()) install(ctx.applicationContext, f, null)
+    }
 
     fun versionName(ctx: Context): String =
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
@@ -63,7 +72,9 @@ object Updater {
                     main.post { report?.invoke("Downloading 0.1.$remote…") }
                     val file = File(app.cacheDir, "update.apk")
                     download(url, file)
-                    main.post { install(app, file, report) }
+                    // Asked for: install now. Found on its own: wait until the home screen isn't showing,
+                    // so the launcher never restarts while you're using it.
+                    main.post { if (report != null) install(app, file, report) else pending = file }
                 }
             } catch (e: Exception) {
                 main.post { report?.invoke("Couldn't reach the updates page.") }

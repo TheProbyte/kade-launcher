@@ -138,6 +138,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var sShowMusic = true
     private var sAnyFilled = false
     private var sVerse: String? = null
+    private var sGlucoseOn = false
+    private var sLow = 70
+    private var sHigh = 180
     private var sVerseRef: String? = null
     private val sNames = Array(maxRings) { "" }
     private val sSlot = Array(maxRings) { arrayOfNulls<AppEntry>(maxSlots) }
@@ -169,6 +172,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sShowBattery = p.showBattery
         sShowMusic = p.showMusic
         sAnyFilled = p.anySlotFilled()
+        sGlucoseOn = p.dexcomUser != null && p.dexcomPass != null
+        sLow = p.glucoseLow
+        sHigh = p.glucoseHigh
         if (p.verseMode != 0 && p.verseFor == p.verseMode) {
             sVerse = p.verseText
             sVerseRef = p.verseRef?.uppercase()
@@ -342,6 +348,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var verseLayout: android.text.StaticLayout? = null
     private var verseLaidOut = ""
     private var verseLaidW = 0
+    private var verseFace: android.graphics.Typeface? = null
     private val tetherDrop = android.graphics.Path()
     private var lastTapTime = 0L
     private var lastTapX = 0f
@@ -415,7 +422,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
     }
     private val lockedRunnable = Runnable {
-        if (dragging && cat >= 0 && slot >= 0) host.notice("Layout is locked. Turn off Lock layout in Settings to change apps.")
+        if (dragging && cat >= 0 && slot >= 0) {
+            buzz(LONG)
+            host.notice("Layout is locked. Turn off Lock layout in Settings to change apps.")
+        }
     }
     private val quickLongRunnable = Runnable {
         val i = quickDown
@@ -686,7 +696,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 bgDownY = e.y
                 bgDownTime = now
                 // Holding the glucose opens its graph (sooner than Settings would).
-                glucoseHold = host.glucose.enabled && topFade.value < 0.05f && glucoseRect.contains(e.x, e.y)
+                glucoseHold = sGlucoseOn && topFade.value < 0.05f && glucoseRect.contains(e.x, e.y)
                 musicHold = !glucoseHold && topFade.value < 0.05f && musicRect.contains(e.x, e.y) && host.glance.hasPlayer
                 weatherHold = !glucoseHold && !musicHold && topFade.value < 0.05f && weatherRect.contains(e.x, e.y)
                 postDelayed(bgRunnable, if (glucoseHold || musicHold || weatherHold) 420L else 600L)
@@ -802,8 +812,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun quickHit(x: Float, y: Float): Int {
         if (quickN <= 0) return -1
-        for (i in 0 until quickN) if (hypot(x - quickPt(i).x, y - quickPt(i).y) < quickR0 + 8f * d) return i
-        return -1
+        var best = -1
+        var bestD = quickR0 + 8f * d
+        for (i in 0 until quickN) {
+            val dd = hypot(x - quickPt(i).x, y - quickPt(i).y)
+            if (dd < bestD) { bestD = dd; best = i }
+        }
+        return best
     }
 
     private fun cancelBg() {
@@ -1047,6 +1062,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             return
         }
         host.appBackground(app) // start looking up its color now, if it isn't known yet
+        removeCallbacks(revealSafety)
         revealing = true
         revealLaunched = false
         revealStart = now
@@ -1213,7 +1229,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** Called when the launcher comes back to the front: never replay the open animation. */
     fun onReturned() {
-        if (revealing || revealLaunched) clearReveal()
+        // Only once the app was actually handed over: a pause/resume mid-animation (Android
+        // briefly flashing another app) must not cancel the opening.
+        if (revealLaunched) clearReveal()
     }
 
     /** Back home (or the screen just turned on): the dot settles and the quick apps pop out one by one. */
@@ -1231,26 +1249,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         invalidate()
     }
 
-    // An opening that got cut off before the app was handed to Android (Android briefly brought
-    // back the previous app, then home). Remembered so it can be finished when home comes back.
-    private var cutApp: AppEntry? = null
-    private var cutColor = 0
-    private var cutX = 0f
-    private var cutY = 0f
-    private var cutAt = 0L
-
-    /** Home is back after an opening was cut off: finish opening that app. Returns true if it did. */
-    fun resumeCutOpen(): Boolean {
-        val app = cutApp ?: return false
-        cutApp = null
-        val now = SystemClock.uptimeMillis()
-        if (now - cutAt > 3000L || dragging || menuOpen || placing) return false
-        startReveal(app, cutColor, PointF(cutX, cutY), now)
-        return true
-    }
+    /** If the app never covers the home screen, fade the opening cover away after a while. */
+    private val revealSafety = Runnable { if (revealing) { revealing = false; revealFade.to(0f); invalidate() } }
 
     /** Drops the color flood instantly (the app it opened now covers us). */
     fun clearReveal() {
+        removeCallbacks(revealSafety)
         revealing = false
         revealApp = null
         revealFade.snap(0f)
@@ -1408,6 +1412,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val haloShaders = HashMap<Int, android.graphics.RadialGradient>()
     private fun haloFor(color: Int) = haloShaders.getOrPut(color) {
         android.graphics.RadialGradient(0f, 0f, 1f, intArrayOf(Retro.withAlpha(color, 0.42f), Color.TRANSPARENT), floatArrayOf(0.45f, 1f), Shader.TileMode.CLAMP)
+    }
+
+    // Shortened labels, worked out once per text/size/width instead of every frame.
+    private val ellCache = HashMap<String, String>()
+    private fun ell(text: String, paint: TextPaint, w: Float): String {
+        val key = "${w.toInt()}|${paint.textSize.toInt()}|${System.identityHashCode(paint.typeface)}|$text"
+        ellCache[key]?.let { return it }
+        if (ellCache.size > 96) ellCache.clear()
+        return TextUtils.ellipsize(text, paint, w, TextUtils.TruncateAt.END).toString().also { ellCache[key] = it }
     }
 
     /** Draws a 1×1 radial [shader] as a circle of [rad] at (x, y). */
@@ -1724,7 +1737,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val wx = padX + dw + 14f * d
             fill.color = Retro.withAlpha(Retro.FAINT, a)
             c.drawCircle(wx - 7f * d, dy - 5f * d, 1.6f * d, fill)
-            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.9f)
+            // Weather that hasn't refreshed in a couple of hours (offline) shows dimmed.
+            val fresh = g.weatherAge < 2L * 60 * 60 * 1000
+            datePaint.color = Retro.withAlpha(Retro.INK, a * (if (fresh) 0.9f else 0.45f))
             c.drawText(w, wx, dy, datePaint)
             weatherRect.set(wx - 8f * d, dy - 22f * d, wx + datePaint.measureText(w) + 8f * d, dy + 10f * d)
         } else {
@@ -1768,7 +1783,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         // Glucose (Dexcom): a small drop, the number and its trend arrow. Tap: Dexcom. Hold: the last 3 hours.
         val gl = host.glucose
         val gv = gl.value
-        if (gl.enabled) {
+        if (sGlucoseOn) {
             val ageMin = if (gv == null) 0 else ((System.currentTimeMillis() - gl.takenAt) / 60000L).toInt()
             val stale = gv == null || ageMin >= 15
             val col = glucoseColor(gv)
@@ -1797,7 +1812,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.drawPath(tetherDrop, fill)
             datePaint.textSize = 15f * d
             datePaint.color = Retro.withAlpha(col, ga)
-            val txt = gl.label(stale, ageMin)
+            val txt = glucoseText(gl, stale, ageMin)
             val tx = dropX + dr + 7f * d
             c.drawText(txt, tx, cy + 5.5f * d, datePaint)
             glucoseRect.set(afterBattery - 8f * d, cy - 18f * d, tx + datePaint.measureText(txt) + 8f * d, cy + 16f * d)
@@ -1808,17 +1823,20 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
         // Now playing (only while something plays; tap: the player)
         var y = sy + 40f * d
-        if (sShowMusic && g.playing && !g.trackTitle.isNullOrBlank()) {
+        // Paused music stays (dimmed) for ten minutes, so you can hold it to resume.
+        val recentlyPlaying = g.playing || (g.pausedAt > 0L && System.currentTimeMillis() - g.pausedAt < 10L * 60 * 1000)
+        if (sShowMusic && recentlyPlaying && !g.trackTitle.isNullOrBlank()) {
+            val ma = if (g.playing) 1f else 0.45f
             for (k in musicBars.indices) {
-                fill.color = Retro.withAlpha(Retro.RING[1], a)
+                fill.color = Retro.withAlpha(Retro.RING[1], a * ma)
                 val h = 12f * d * musicBars[k]
                 pillRect.set(padX + k * 5f * d, y - h, padX + k * 5f * d + 3f * d, y)
                 c.drawRoundRect(pillRect, 1.5f * d, 1.5f * d, fill)
             }
             val text = g.trackLine
-            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.9f)
+            datePaint.color = Retro.withAlpha(Retro.INK, a * 0.9f * (0.4f + 0.6f * ma))
             datePaint.textSize = 14f * d
-            val shown = TextUtils.ellipsize(text, datePaint, width - 2 * padX - 24f * d, TextUtils.TruncateAt.END).toString()
+            val shown = ell(text, datePaint, width - 2 * padX - 24f * d)
             c.drawText(shown, padX + 22f * d, y, datePaint)
             musicRect.set(padX - 8f * d, y - 22f * d, padX + 24f * d + datePaint.measureText(shown) + 8f * d, y + 10f * d)
             datePaint.textSize = 16f * d
@@ -1832,7 +1850,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (verse != null) {
             val w = ((width - 2 * padX) * 0.84f).toInt()
             versePaint.textSize = 15f * d
-            versePaint.typeface = android.graphics.Typeface.create(Fonts.display, android.graphics.Typeface.ITALIC)
+            if (verseFace !== Fonts.display) {
+                verseFace = Fonts.display
+                versePaint.typeface = android.graphics.Typeface.create(Fonts.display, android.graphics.Typeface.ITALIC)
+            }
             if (verseLayout == null || verse != verseLaidOut || w != verseLaidW) {
                 verseLayout = android.text.StaticLayout.Builder.obtain(verse, 0, verse.length, versePaint, w)
                     .setLineSpacing(3f * d, 1f)
@@ -1868,13 +1889,22 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         c.restore()
     }
 
+    private var gTextKey = ""
+    private var gText = ""
+    /** "142 →" (plus its age once stale), rebuilt only when something in it changes. */
+    private fun glucoseText(gl: Glucose, stale: Boolean, ageMin: Int): String {
+        val key = "${gl.value}|${gl.trend}|$stale|${if (stale) ageMin else 0}"
+        if (key != gTextKey) { gTextKey = key; gText = gl.label(stale, ageMin) }
+        return gText
+    }
+
     /** Low and high use fixed warning colors, whatever the ring colors are. */
     private fun glucoseColor(v: Int?): Int {
         val gl = host.glucose
         return when {
             v == null -> Retro.INK
-            v < gl.low -> Retro.RETRO_RING[3]
-            v > gl.high -> Retro.RETRO_RING[1]
+            v < sLow -> Retro.RETRO_RING[3]
+            v > sHigh -> Retro.RETRO_RING[1]
             else -> Retro.INK
         }
     }
@@ -1959,7 +1989,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         datePaint.textSize = 13f * d
         c.drawText(top, padX, topY + 14f * d, datePaint)
         labelPaint.color = Retro.withAlpha(color, a)
-        val shown = TextUtils.ellipsize(label, labelPaint, width - 2 * padX, TextUtils.TruncateAt.END).toString()
+        val shown = ell(label, labelPaint, width - 2 * padX)
         c.drawText(shown, padX - 2f * d, topY + 82f * d + dy, labelPaint)
         datePaint.color = Retro.withAlpha(Retro.DIM, a)
         datePaint.textSize = 15f * d
@@ -2227,7 +2257,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val a = p.coerceIn(0f, 1f) * (1f - topFade.value.coerceIn(0f, 1f))
         if (a > 0.01f) {
             labelPaint.color = Retro.withAlpha(color, a)
-            c.drawText(TextUtils.ellipsize(f.name, labelPaint, width - 2 * padX, TextUtils.TruncateAt.END).toString(), padX - 2f * d, topY + 82f * d, labelPaint)
+            c.drawText(ell(f.name, labelPaint, width - 2 * padX), padX - 2f * d, topY + 82f * d, labelPaint)
             datePaint.color = Retro.withAlpha(Retro.DIM, a)
             datePaint.textSize = 15f * d
             c.drawText("tap an app · tap anywhere else to close", padX, topY + 116f * d, datePaint)
@@ -2751,11 +2781,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         c.drawText(if (g.playing) "NOW PLAYING" else "PAUSED", left + 20f * d, top + 30f * d, hintPaint)
         datePaint.textSize = 19f * d
         datePaint.color = Retro.withAlpha(Retro.INK, a)
-        val title = TextUtils.ellipsize(g.trackTitle ?: "Nothing playing", datePaint, mCardRect.width() - 40f * d, TextUtils.TruncateAt.END).toString()
+        val title = ell(g.trackTitle ?: "Nothing playing", datePaint, mCardRect.width() - 40f * d)
         c.drawText(title, left + 20f * d, top + 60f * d, datePaint)
         datePaint.textSize = 14f * d
         datePaint.color = Retro.withAlpha(Retro.DIM, a)
-        val artist = TextUtils.ellipsize(g.trackArtist ?: "", datePaint, mCardRect.width() - 40f * d, TextUtils.TruncateAt.END).toString()
+        val artist = ell(g.trackArtist ?: "", datePaint, mCardRect.width() - 40f * d)
         c.drawText(artist, left + 20f * d, top + 82f * d, datePaint)
         datePaint.textSize = 16f * d
         // Buttons: previous · play/pause · next, as glass beads
@@ -2869,15 +2899,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val nowMs = System.currentTimeMillis()
         val span = 3L * 3600 * 1000
         val tMin = nowMs - span
-        var hiV = gl.high + 40
+        var hiV = sHigh + 40
         var loV = 40
         for (pt in hist) { hiV = max(hiV, pt.second + 15); loV = min(loV, pt.second - 10) }
         val vmax = hiV.coerceAtMost(420).toFloat()
         val vmin = loV.coerceAtLeast(30).toFloat()
         fun yOf(g: Float) = gy1 - (g - vmin) / (vmax - vmin) * (gy1 - gy0)
         fun xOf(t: Long) = gx0 + (t - tMin).toFloat() / span * (gx1 - gx0)
-        val yHigh = yOf(gl.high.toFloat())
-        val yLow = yOf(gl.low.toFloat())
+        val yHigh = yOf(sHigh.toFloat())
+        val yLow = yOf(sLow.toFloat())
         fill.color = Retro.withAlpha(Retro.INK, 0.05f * a)
         c.drawRect(gx0, yHigh, gx1, yLow, fill)
         dashed.color = Retro.withAlpha(Retro.RETRO_RING[1], 0.75f * a)
@@ -2885,8 +2915,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         dashed.color = Retro.withAlpha(Retro.RETRO_RING[3], 0.75f * a)
         c.drawLine(gx0, yLow, gx1, yLow, dashed)
         hintPaint.color = Retro.withAlpha(Retro.DIM, a)
-        c.drawText("${gl.high}", gx1 + 7f * d, yHigh + 4f * d, hintPaint)
-        c.drawText("${gl.low}", gx1 + 7f * d, yLow + 4f * d, hintPaint)
+        c.drawText("$sHigh", gx1 + 7f * d, yHigh + 4f * d, hintPaint)
+        c.drawText("$sLow", gx1 + 7f * d, yLow + 4f * d, hintPaint)
         hintPaint.textAlign = Paint.Align.CENTER
         for (k in 0..3) {
             val x = gx0 + (gx1 - gx0) * k / 3f
@@ -3020,7 +3050,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         drawGlassPanel(c, menuRect, 22f * d, a)
         // Header: the app's name
         hintPaint.color = Retro.withAlpha(Retro.DIM, a)
-        val head = TextUtils.ellipsize(m.app.label.uppercase(), hintPaint, menuRect.width() - 36f * d, TextUtils.TruncateAt.END).toString()
+        val head = ell(m.app.label.uppercase(), hintPaint, menuRect.width() - 36f * d)
         c.drawText(head, menuRect.left + 18f * d, menuRect.top + 24f * d, hintPaint)
         datePaint.textSize = 16f * d
         for (k in menuLabels.indices) {
@@ -3130,7 +3160,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 datePaint.textAlign = Paint.Align.CENTER
                 datePaint.textSize = 17f * d
                 datePaint.color = Retro.withAlpha(Retro.INK, ta * 0.9f)
-                val shown = TextUtils.ellipsize(app.label, datePaint, width - 64f * d, TextUtils.TruncateAt.END).toString()
+                val shown = ell(app.label, datePaint, width - 64f * d)
                 c.drawText(shown, cx, cy + ir + 34f * d + 6f * d * (1f - ta), datePaint)
                 datePaint.textAlign = Paint.Align.LEFT
                 datePaint.textSize = 16f * d
@@ -3142,7 +3172,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val ta = ((t - 0.35f) / 0.3f).coerceIn(0f, 1f) * alpha * (1f - blend)
             if (ta > 0f && sOpenAnim == 0) {
                 revealPaint.color = Retro.withAlpha(Retro.BG, ta)
-                val shown = TextUtils.ellipsize(app.label, revealPaint, width - 64f * d, TextUtils.TruncateAt.END).toString()
+                val shown = ell(app.label, revealPaint, width - 64f * d)
                 c.drawText(shown, width / 2f, height / 2f + 8f * d * (1f - ta), revealPaint)
             }
         }
@@ -3151,7 +3181,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val size = (56f * d).toInt()
             val bounds = Rect((revealX - size / 2).toInt(), (revealY - size / 2).toInt(), (revealX + size / 2).toInt(), (revealY + size / 2).toInt())
             post { host.openApp(app, bounds) }
-            postDelayed({ if (revealing) { revealing = false; revealFade.to(0f); invalidate() } }, 600L)
+            removeCallbacks(revealSafety)
+            postDelayed(revealSafety, 1600L)
         }
         return revealing || alpha > 0.01f
     }

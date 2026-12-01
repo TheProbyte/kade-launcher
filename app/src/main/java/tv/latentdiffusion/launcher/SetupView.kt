@@ -391,7 +391,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         }
         box.addView(label)
-        val sw = SwatchRow(context, Retro.SWATCHES) { color ->
+        val sw = SwatchRow(context, Retro.SWATCHES, { store.haptics != 0 }) { color ->
             store.setRingColor(i, color)
             actions.ringColorsChanged()
             refreshAll()
@@ -456,6 +456,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     }
 
     fun hide() {
+        // Leaving Settings any way (Done, back, home) keeps the ring names you typed.
+        if (store.setupDone) saveNames()
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
         animate().alpha(0f).translationY(-16f * d).setDuration(240L).withEndAction { visibility = GONE }.start()
     }

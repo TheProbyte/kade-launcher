@@ -67,7 +67,12 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         override fun onPackagesAvailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps(*(packageNames ?: emptyArray()))
         override fun onPackagesUnavailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps(*(packageNames ?: emptyArray()))
         // A web app (or other shortcut) was pinned, changed or removed.
-        override fun onShortcutsChanged(packageName: String, shortcuts: MutableList<android.content.pm.ShortcutInfo>, user: UserHandle) = refreshApps(packageName)
+        override fun onShortcutsChanged(packageName: String, shortcuts: MutableList<android.content.pm.ShortcutInfo>, user: UserHandle) {
+            // Apps update their other shortcuts constantly (messaging, etc.); only pinned ones live here.
+            val pinned = shortcuts.filter { it.isPinned && it.isEnabled }.map { it.id }.toSet()
+            val have = repo.apps.filter { it.shortcutPkg == packageName }.mapNotNull { it.shortcutId }.toSet()
+            if (pinned != have) refreshApps(packageName)
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -153,6 +158,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun onStop() {
         super.onStop()
+        Updater.installPending(this)
         wasStopped = true
         coveredSinceLaunch = true
         arc.clearReveal()
@@ -253,6 +259,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private var coveredSinceLaunch = false
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         getSystemService(LauncherApps::class.java)?.unregisterCallback(appsCallback)
         super.onDestroy()
     }
@@ -503,7 +510,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val id = store.folderId(ring, slot) ?: return
         sheet.showFolder(
             name = store.folderName(id),
-            keys = store.folderApps(id),
+            keys = store.folderApps(id).filter { repo.get(it) != null },
             color = Retro.RING[ring],
             onSave = { name, keys ->
                 store.setFolderName(id, name)
@@ -630,6 +637,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun glucoseState(): String = when {
         !glucoseImpl.enabled -> "Off"
+        glucoseImpl.authFailed -> "Login rejected · tap to fix"
         glucoseImpl.lastError != null -> "Needs attention"
         glucoseImpl.value == null -> "Connecting"
         else -> "On"
@@ -640,7 +648,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         if (glucoseImpl.enabled) {
             android.app.AlertDialog.Builder(this, theme)
                 .setTitle("Dexcom glucose")
-                .setMessage("Signed in as ${store.dexcomUser}." + (glucoseImpl.lastError?.let { "\n\nLast problem: $it" } ?: ""))
+                .setMessage("Signed in as ${store.dexcomUser}." + (glucoseImpl.lastError?.let { "\n\nLast problem: $it" } ?: "") +
+                    (if (glucoseImpl.authFailed) "\n\nDexcom rejected the login, so it's paused to avoid locking the account. Sign out and connect again with the new password." else ""))
                 .setPositiveButton("Refresh now") { _, _ -> glucoseImpl.refresh { m -> report(m); toast(m) } }
                 .setNegativeButton("Sign out") { _, _ ->
                     glucoseImpl.stop()
@@ -678,7 +687,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 val pw = pass.text.toString()
                 if (u.isEmpty() || pw.isEmpty()) { report("Enter both the username and password."); return@setPositiveButton }
                 store.dexcomUser = u
-                store.dexcomPass = Secret.encrypt(pw)
+                store.dexcomPass = try { Secret.encrypt(pw) } catch (e: Exception) { null }
+                if (store.dexcomPass == null) { report("Couldn't store the password securely on this phone."); return@setPositiveButton }
+                glucoseImpl.credentialsChanged()
                 report("Connecting to Dexcom…")
                 glucoseImpl.refresh { msg ->
                     report(msg)
@@ -737,6 +748,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         Thread {
             val info = try { WebMeta.fetch(url) } catch (e: Exception) { WebMeta.Info(null, null, null) }
             runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
                 val dd = resources.displayMetrics.density
                 val box = android.widget.LinearLayout(this).apply {
                     orientation = android.widget.LinearLayout.VERTICAL

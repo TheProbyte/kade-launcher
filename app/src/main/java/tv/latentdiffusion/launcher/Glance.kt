@@ -77,6 +77,9 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
         private set
     var playing = false
         private set
+    /** When playback last stopped (0 = playing or never), so a paused track can stay on screen a while. */
+    var pausedAt = 0L
+        private set
     /** "Title · Artist", ready to draw. */
     var trackLine = ""
         private set
@@ -134,7 +137,8 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
                 if (best == null || l.time > best.time) best = l
             }
         } catch (e: SecurityException) { return }
-        val loc = best
+        // A last-known spot older than 2 hours may be somewhere you've left: ask for a fresh one.
+        val loc = best?.takeIf { System.currentTimeMillis() - it.time < 2L * 60 * 60 * 1000 }
         if (loc != null) {
             fetch(loc.latitude, loc.longitude)
         } else {
@@ -268,6 +272,8 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
         val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
         // Players report position changes often; only redraw when what's shown changes.
         if (nowPlaying == playing && title == trackTitle && artist == trackArtist) return
+        if (playing && !nowPlaying) pausedAt = System.currentTimeMillis()
+        if (nowPlaying) pausedAt = 0L
         playing = nowPlaying
         trackTitle = title
         trackArtist = artist

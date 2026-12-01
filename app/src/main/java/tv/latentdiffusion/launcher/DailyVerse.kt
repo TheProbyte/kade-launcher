@@ -135,6 +135,8 @@ object DailyVerse {
 
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
+    /** After a failed attempt (offline), wait before trying again instead of retrying every visit. */
+    @Volatile private var lastFail = 0L
 
     /** Gets today's verse if it isn't saved yet (in the background), then calls [done]. */
     fun refresh(store: Store, done: () -> Unit) {
@@ -142,12 +144,13 @@ object DailyVerse {
         if (mode == 0 || busy) return
         val day = dayNumber()
         if (store.verseDay == day && store.verseFor == mode && store.verseText != null) return
+        if (System.currentTimeMillis() - lastFail < 20L * 60 * 1000) return
         busy = true
         if (mode == 3) {
             Thread {
                 val v = fetchNiv()
                 busy = false
-                if (v == null) return@Thread
+                if (v == null) { lastFail = System.currentTimeMillis(); return@Thread }
                 main.post {
                     store.verseDay = day
                     store.verseFor = mode
@@ -169,7 +172,7 @@ object DailyVerse {
                 if (text.length <= 170) { found = ref to text; break }
             }
             busy = false
-            val f = found ?: return@Thread
+            val f = found ?: run { lastFail = System.currentTimeMillis(); return@Thread }
             main.post {
                 store.verseDay = day
                 store.verseFor = mode

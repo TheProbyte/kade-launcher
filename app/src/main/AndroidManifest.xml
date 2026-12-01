@@ -44,7 +44,7 @@
             android:resumeWhilePausing="true"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize|stateHidden"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|density|fontScale">
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />

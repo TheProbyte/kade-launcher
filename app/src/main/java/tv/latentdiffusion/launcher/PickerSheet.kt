@@ -250,7 +250,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             if (app != null && (mode == Mode.SEARCH || mode == Mode.HIDDEN)) {
                 selecting = true
                 toggle(app)
-                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                if (store.haptics != 0) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 true
             } else {
                 false
@@ -526,7 +526,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     }
 
     // Contacts are looked up off the main thread; results only land if the search hasn't changed since.
-    private val contactsWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val contactsWorker get() = CONTACTS_WORKER
     private var contactsGen = 0
 
     private val settingsShortcuts = listOf(
@@ -648,7 +648,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     private fun toggle(app: AppEntry) {
         if (mode == Mode.FOLDER && app.key !in selected && selected.size >= Store.MAX_SLOTS) {
-            performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
+            if (store.haptics != 0) performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
             return
         }
         if (!selected.add(app.key)) selected.remove(app.key)
@@ -749,6 +749,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     companion object {
         const val REQ_CONTACTS = 42
+        /** One background thread for contact lookups, shared across restarts (not one per sheet). */
+        private val CONTACTS_WORKER = java.util.concurrent.Executors.newSingleThreadExecutor()
     }
 
     private class AppCell(ctx: Context) : LinearLayout(ctx) {

@@ -157,7 +157,7 @@ class NightOverlay(ctx: Context, private val store: Store) : View(ctx) {
 
 /** A wrap-around row of color swatches; the first one is "automatic". */
 @SuppressLint("ViewConstructor")
-class SwatchRow(ctx: Context, private val colors: IntArray, private val onPick: (Int) -> Unit) : View(ctx) {
+class SwatchRow(ctx: Context, private val colors: IntArray, private val haptics: () -> Boolean = { true }, private val onPick: (Int) -> Unit) : View(ctx) {
     private val d = resources.displayMetrics.density
     private val size = 30f * d
     private val gap = 10f * d
@@ -216,7 +216,7 @@ class SwatchRow(ctx: Context, private val colors: IntArray, private val onPick: 
             if (kotlin.math.hypot(e.x - x, e.y - y) < size / 2f + gap / 2f) {
                 val v = if (k == 0) 0 else colors[k - 1]
                 selected = v
-                performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                if (haptics()) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                 onPick(v)
                 return true
             }

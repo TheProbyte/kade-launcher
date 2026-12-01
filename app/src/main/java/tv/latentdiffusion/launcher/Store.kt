@@ -74,7 +74,7 @@ class Store(ctx: Context) {
 
     /** Quick apps around the dot: 0 (off), 3 or 5. */
     var quickCount: Int
-        get() = int("quick_count", 5)
+        get() = int("quick_count", 5).let { if (it >= 5) 5 else if (it >= 3) 3 else 0 }
         set(v) = setInt("quick_count", v)
 
     /** How many sets of quick apps you can swipe between (1 or 2). */

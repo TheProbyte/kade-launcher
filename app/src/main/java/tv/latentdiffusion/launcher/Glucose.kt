@@ -79,7 +79,7 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
         get() {
             val v = value ?: return false
             if (!fresh) return false
-            return v < 55 || (v < low && trend in setOf("SingleDown", "DoubleDown", "6", "7"))
+            return v < 55 || (v < low && trend in FALLING)
         }
 
     /** What the home screen shows: "142 →", plus how old it is once it's stale. */
@@ -94,6 +94,10 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
     private var running = false
     @Volatile private var busy = false
     private val loop = Runnable { refresh() }
+    /** Dexcom rejected the login: stop asking (repeated failures can lock the account) until it's re-entered. */
+    @Volatile var authFailed = false
+        private set
+    private var failures = 0
 
     /**
      * The sensor sends a reading every 5 minutes; ask just after the next one should land
@@ -101,8 +105,13 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
      */
     private fun scheduleNext() {
         main.removeCallbacks(loop)
-        if (!running) return
+        if (!running || authFailed) return
         val now = System.currentTimeMillis()
+        if (failures > 0) {
+            // Offline or Dexcom down: back off (2, 4, 8… up to 15 minutes) instead of hammering it.
+            main.postDelayed(loop, minOf(15L * 60 * 1000, 60_000L shl minOf(failures, 4)))
+            return
+        }
         val wait = if (takenAt <= 0L) 5L * 60 * 1000 else {
             var next = takenAt + 5L * 60 * 1000 + 20_000L
             while (next - now < 15_000L) next += 5L * 60 * 1000
@@ -115,7 +124,7 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
     val enabled get() = store.dexcomUser != null && store.dexcomPass != null
 
     fun start() {
-        if (running) return
+        if (running || authFailed) return
         running = true
         main.removeCallbacks(loop)
         // Coming back to the home screen: fetch now only if a newer reading is probably waiting.
@@ -125,6 +134,13 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
     fun stop() {
         running = false
         main.removeCallbacks(loop)
+    }
+
+    /** A new login was entered: allowed to try again. */
+    fun credentialsChanged() {
+        authFailed = false
+        failures = 0
+        session = null
     }
 
     fun signOut() {
@@ -138,18 +154,21 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
 
     /** Fetches now (in the background). [report] hears a short status when given. */
     fun refresh(report: ((String) -> Unit)? = null) {
-        if (!enabled || busy) return
+        if (!enabled || busy || authFailed) return
         busy = true
         Thread {
             val msg = try {
                 fetch()
                 lastError = null
+                failures = 0
                 val v = value
                 if (v == null) "Signed in to Dexcom, but there's no reading from the last 24 hours. Check that Share is on in her Dexcom app."
                 else "Connected: $v mg/dL ${arrow(trend)}"
             } catch (e: Exception) {
                 lastError = e.message ?: "couldn't reach Dexcom"
+                failures++
                 if ((lastError ?: "").startsWith("wrong")) {
+                    authFailed = true
                     "Dexcom didn't accept that login. Try her Dexcom username instead of her email (or the other way round); " +
                         "a phone number needs +1 in front. Share must be on with at least one follower."
                 } else {
@@ -252,6 +271,7 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
         private const val BASE = "https://share2.dexcom.com/ShareWebServices/Services"
         private const val APP_ID = "d89443d2-327c-4a6f-89e5-496bbb0317db"
         private const val NULL_ID = "00000000-0000-0000-0000-000000000000"
+        private val FALLING = setOf("SingleDown", "DoubleDown", "6", "7")
 
         fun arrow(trend: String): String = when (trend) {
             "DoubleUp", "1" -> "⇈"

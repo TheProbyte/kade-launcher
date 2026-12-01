@@ -49,13 +49,18 @@ class AppEntry(
 }
 
 class AppRepo(private val ctx: Context, private val store: Store) {
+    companion object {
+        /** One background thread for icon work, shared across restarts (not one per screen). */
+        private val WORKER = java.util.concurrent.Executors.newSingleThreadExecutor()
+    }
+
     private val launcherApps = ctx.getSystemService(LauncherApps::class.java)
     private val byKey = HashMap<String, AppEntry>()
 
     var apps: List<AppEntry> = emptyList()
         private set
 
-    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val worker get() = WORKER
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var generation = 0
 
@@ -126,19 +131,25 @@ class AppRepo(private val ctx: Context, private val store: Store) {
      * Reloads in the background (after an install or update) and hands the new list over on the
      * main thread. Logos already made for apps that didn't change are kept.
      */
+    /** Packages changed since the last finished reload (kept if a newer reload replaces an older one). */
+    private val pendingChanged = HashSet<String>()
+
     fun reloadAsync(changed: Set<String>, done: () -> Unit) {
         val gen = ++generation
+        pendingChanged.addAll(changed)
+        val changedNow = HashSet(pendingChanged)
         val old = HashMap(byKey)
         worker.execute {
             val list = load()
             for (a in list) {
-                if (a.component.packageName in changed) continue
+                if (a.component.packageName in changedNow) continue
                 val prev = old[a.key] ?: continue
                 if (prev.autoGlyphTried) { a.autoGlyph = prev.autoGlyph; a.autoGlyphTried = true }
                 if (prev.lightIcon != null) a.lightIcon = prev.lightIcon
             }
             main.post {
                 if (gen != generation) return@post
+                pendingChanged.clear()
                 publish(list)
                 done()
                 prewarm(emptySet())
@@ -392,6 +403,23 @@ object Glyph {
     private val clip = android.graphics.Path()
 
     /** Draws [icon] into a circle of radius [r], clipped round (fixes square/squircle legacy icons). */
+    /**
+     * Icons are always laid out at one fixed size and moved/scaled with the canvas instead: changing
+     * a drawable's bounds every frame (bubbles rising, the revolver turning) makes Android
+     * re-render adaptive and vector icons from scratch each time.
+     */
+    private const val ICON_PX = 192
+
+    private fun drawFixed(c: Canvas, d: Drawable, cx: Float, cy: Float, half: Float) {
+        if (d.bounds.width() != ICON_PX || d.bounds.left != 0 || d.bounds.top != 0) d.setBounds(0, 0, ICON_PX, ICON_PX)
+        c.save()
+        c.translate(cx - half, cy - half)
+        val s = 2f * half / ICON_PX
+        c.scale(s, s)
+        d.draw(c)
+        c.restore()
+    }
+
     private fun drawIconRound(c: Canvas, icon: Drawable, cx: Float, cy: Float, r: Float, alpha: Float, filter: android.graphics.ColorFilter?) {
         val legacy = icon !is AdaptiveIconDrawable
         val k = if (legacy) r * 1.16f else r
@@ -399,13 +427,16 @@ object Glyph {
         clip.reset()
         clip.addCircle(cx, cy, r, android.graphics.Path.Direction.CW)
         c.clipPath(clip)
-        icon.setBounds((cx - k).toInt(), (cy - k).toInt(), (cx + k).toInt(), (cy + k).toInt())
         icon.alpha = (255 * alpha.coerceIn(0f, 1f)).toInt()
         icon.colorFilter = filter
-        icon.draw(c)
+        drawFixed(c, icon, cx, cy, k)
         icon.colorFilter = null
         c.restore()
     }
+
+    // Color filters made once per color pair, not every frame.
+    private val tintFilters = HashMap<Int, PorterDuffColorFilter>()
+    private val duoFilters = HashMap<Long, android.graphics.ColorFilter>()
 
     /**
      * Draws just the app's picture, sized to sit inside a disc of [discR]:
@@ -463,6 +494,13 @@ object Glyph {
         val invert = app.lightIcon ?: measureLight(icon).also { app.lightIcon = it }
         val lo = if (invert) light else dark
         val hi = if (invert) dark else light
+        val key = (lo.toLong() shl 32) or (hi.toLong() and 0xFFFFFFFFL)
+        duoFilters[key]?.let { return it }
+        if (duoFilters.size > 64) duoFilters.clear()
+        return makeDuotone(lo, hi).also { duoFilters[key] = it }
+    }
+
+    private fun makeDuotone(lo: Int, hi: Int): android.graphics.ColorFilter {
         fun ch(v: Int, shift: Int) = ((v shr shift) and 255).toFloat()
         val m = android.graphics.ColorMatrix()
         val rows = FloatArray(20)
@@ -510,21 +548,22 @@ object Glyph {
     }
 
     private val letterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val letterFm = Paint.FontMetrics()
 
     fun draw(c: Canvas, app: AppEntry, cx: Float, cy: Float, size: Float, color: Int) {
         val mono = app.mono
         if (mono != null) {
             // Monochrome layers are drawn on a 108-unit canvas with the glyph in the middle ~60%.
             val half = size * 0.85f
-            mono.setBounds((cx - half).toInt(), (cy - half).toInt(), (cx + half).toInt(), (cy + half).toInt())
-            mono.colorFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
-            mono.draw(c)
+            if (tintFilters.size > 64) tintFilters.clear()
+            mono.colorFilter = tintFilters.getOrPut(color) { PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN) }
+            drawFixed(c, mono, cx, cy, half)
         } else {
             letterPaint.typeface = Fonts.display
             letterPaint.textSize = size * 0.95f
             letterPaint.color = color
-            val fm = letterPaint.fontMetrics
-            c.drawText(app.letter, cx, cy - (fm.ascent + fm.descent) / 2f, letterPaint)
+            letterPaint.getFontMetrics(letterFm)
+            c.drawText(app.letter, cx, cy - (letterFm.ascent + letterFm.descent) / 2f, letterPaint)
         }
     }
 }

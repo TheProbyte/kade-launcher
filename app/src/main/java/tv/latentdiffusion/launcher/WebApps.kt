@@ -208,7 +208,9 @@ class WebAppActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url
                 if (u.scheme == "http" || u.scheme == "https") {
-                    if (sameSite(u)) return false
+                    // Same site, redirects and script-driven hops (sign-in with Google/Apple, payments)
+                    // stay in the app so they can come back; only links you tap to another site leave.
+                    if (sameSite(u) || request.isRedirect || !request.hasGesture()) return false
                     openOutside(u)
                     return true
                 }
@@ -217,6 +219,12 @@ class WebAppActivity : Activity() {
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            override fun onGeolocationPermissionsShowPrompt(origin: String, callback: android.webkit.GeolocationPermissions.Callback) {
+                // Only the web app's own site, and only if the launcher itself has location permission.
+                val ok = Uri.parse(origin).host?.let { h -> h == home.host || h.endsWith(".${home.host}") } == true
+                callback.invoke(origin, ok, false)
+            }
+
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
