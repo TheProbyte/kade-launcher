@@ -82,6 +82,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun notice(text: String)
         /** Opens today's verse in the Bible app (or bible.com). */
         fun openVerse()
+        fun openCamera()
+        /** Fetch fresh weather (for the forecast card) if what we have is old. */
+        fun refreshWeatherIfOld()
         fun deleteWebApp(app: AppEntry)
     }
 
@@ -317,6 +320,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val mButtons = Array(3) { RectF() }
     private var mDown = -1
     private var musicHold = false
+    // Hold the weather: the next 12 hours on a glass card.
+    private var wCardOpen = false
+    private val wCardP = Spring(0f, 380f, 0.8f)
+    private val wCardRect = RectF()
+    private var wCardTop = 0f
+    private var wCardPivot = 0f
+    private var weatherHold = false
+    // Flick down from the dot: camera.
+    private var armCamera = false
 
     // Glance tap targets (set while drawing)
     private val clockRect = RectF()
@@ -436,6 +448,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             when {
                 glucoseHold -> openGlucoseCard()
                 musicHold -> openMusicCard()
+                weatherHold -> openWeatherCard()
                 else -> host.openSettings()
             }
         }
@@ -618,6 +631,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             return true
         }
         if (mCardOpen) { onMusicTouch(e); return true }
+        if (wCardOpen) {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) { closeWeatherCard(); swallow = true }
+            return true
+        }
         if (swallow) {
             // The rest of a tap that only closed the app menu: ignore it entirely.
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) swallow = false
@@ -671,7 +688,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 // Holding the glucose opens its graph (sooner than Settings would).
                 glucoseHold = host.glucose.enabled && topFade.value < 0.05f && glucoseRect.contains(e.x, e.y)
                 musicHold = !glucoseHold && topFade.value < 0.05f && musicRect.contains(e.x, e.y) && host.glance.hasPlayer
-                postDelayed(bgRunnable, if (glucoseHold || musicHold) 420L else 600L)
+                weatherHold = !glucoseHold && !musicHold && topFade.value < 0.05f && weatherRect.contains(e.x, e.y)
+                postDelayed(bgRunnable, if (glucoseHold || musicHold || weatherHold) 420L else 600L)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -889,6 +907,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
         val screenAng = ang + tilt
         val newArm = newCat < 0 && fingerDist > 130f * d && screenAng > 66f && screenAng < 114f
+        // Straight down from the dot (a quick flick is enough): the camera.
+        val newCam = newCat < 0 && fingerDist > 70f * d && screenAng < -62f && screenAng > -118f
+        if (newCam != armCamera) {
+            armCamera = newCam
+            if (armCamera) buzz(TICK)
+        }
 
         if (newCat != cat) {
             if (cat >= 0) {
@@ -974,9 +998,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 else -> host.pickForSlot(c, j, false)
             }
         } else {
-            val tap = !movedOut && !arm && now - dragStartTime < 260L
+            val cam = armCamera
+            val tap = !movedOut && !arm && !cam && now - dragStartTime < 260L
             endDrag(now)
             if (arm) host.openSearch()
+            if (cam) { buzz(CONFIRM); host.openCamera() }
             if (tap) lastDotTap = now
         }
     }
@@ -997,6 +1023,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         dragging = false
         editArmed = false
         armSearch = false
+        armCamera = false
         bloom.to(0f)
         topFade.to(0f)
         press.to(0f)
@@ -1191,7 +1218,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** Back home (or the screen just turned on): the dot settles and the quick apps pop out one by one. */
     fun arrive() {
-        if (dragging || revealing || placing || menuOpen || folder != null || gCardOpen || mCardOpen) return
+        if (dragging || revealing || placing || menuOpen || folder != null || gCardOpen || mCardOpen || wCardOpen) return
         val now = SystemClock.uptimeMillis()
         puckArrive.snap(0.55f)
         puckArrive.to(1f, 0L, now)
@@ -1235,6 +1262,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val now = SystemClock.uptimeMillis()
         if (gCardOpen) closeGlucoseCard()
         if (mCardOpen) closeMusicCard()
+        if (wCardOpen) closeWeatherCard()
         if (placing) stopPlacing()
         if (menuOpen) closeMenu()
         if (folder != null) closeFolder()
@@ -1418,6 +1446,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = topArrive.step(dt, now) or moving
         moving = gCardP.step(dt, now) or moving
         moving = mCardP.step(dt, now) or moving
+        moving = wCardP.step(dt, now) or moving
         for (q in folderSelS) moving = q.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (q in arriveS) moving = q.step(dt, now) or moving
@@ -1473,6 +1502,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         drawMenu(canvas)
         drawGlucoseCard(canvas)
         drawMusicCard(canvas)
+        drawWeatherCard(canvas)
         if (drawReveal(canvas, now)) moving = true
         // Keep going while the hold ring fills, a bubble wobbles, the clock rolls or light sweeps the band.
         if (dragging && cat >= 0 && slot >= 0 && !editArmed && now - selSince[cat][slot] < HOLD_MS + 60L) moving = true
@@ -1666,7 +1696,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         urgentShown = false
         val arr = topArrive.value.coerceIn(0f, 1f)
         val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f)) *
-            (1f - 0.6f * gCardP.value.coerceIn(0f, 1f)) * (1f - 0.6f * mCardP.value.coerceIn(0f, 1f)) * arr
+            (1f - 0.6f * gCardP.value.coerceIn(0f, 1f)) * (1f - 0.6f * mCardP.value.coerceIn(0f, 1f)) *
+            (1f - 0.6f * wCardP.value.coerceIn(0f, 1f)) * arr
         if (a <= 0.01f) {
             clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty(); verseRect.setEmpty()
             return
@@ -1860,6 +1891,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val crumb = when {
             inFolder != null -> "${sNames[folderRing]} · ${inFolder.name}"
             cat >= 0 -> sNames[cat]
+            armCamera -> "camera"
             armSearch -> "search"
             else -> "choose a ring"
         }
@@ -1869,6 +1901,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             slotFold != null -> slotFold.name
             cat >= 0 && slot >= 0 -> slotApp?.label ?: "Empty"
             cat >= 0 -> sNames[cat]
+            armCamera -> "Camera"
             armSearch -> "Search"
             canceling -> "Cancel"
             else -> "· · ·"
@@ -1882,9 +1915,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             cat >= 0 && slot >= 0 && slotApp != null -> "let go to open · hold to change"
             cat >= 0 && slot >= 0 -> "let go to pick an app for this slot"
             cat >= 0 -> slotAppAt(cat, 0)?.let { "let go: ${it.label} · slide out · back to switch" } ?: "slide out to fill a slot · back to switch"
+            armCamera -> "let go to open the camera"
             armSearch -> "let go to search"
             canceling -> "let go to close"
-            else -> "slide to a ring"
+            else -> "slide to a ring · ↑ search · ↓ camera"
         }
         val color = if (inFolder != null) Retro.RING[folderRing] else if (cat >= 0) Retro.RING[cat] else Retro.INK
         // Crossfade: when the words change, the old ones drift up and fade while the new ones settle in.
@@ -2528,6 +2562,116 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         glintPaint.alpha = 255
         // The print only shows while you're holding, right under your thumb.
         drawFingerprint(c, gx, gy, 1f, Retro.withAlpha(Retro.INK, 0.85f * a))
+    }
+
+    // ---------------------------------------------------------------- weather card
+
+    private fun openWeatherCard() {
+        wCardTop = (if (weatherRect.isEmpty) topY + 130f * d else weatherRect.bottom) + 16f * d
+        wCardPivot = if (weatherRect.isEmpty) width / 2f else weatherRect.centerX()
+        wCardOpen = true
+        wCardP.snap(0f)
+        wCardP.to(1f)
+        host.refreshWeatherIfOld()
+        invalidate()
+    }
+
+    private fun closeWeatherCard() {
+        wCardOpen = false
+        wCardP.to(0f)
+        invalidate()
+    }
+
+    /** Hold the weather: the next 12 hours as a temperature line, with rain chances underneath. */
+    private fun drawWeatherCard(c: Canvas) {
+        val p = wCardP.value
+        if (p <= 0.01f) return
+        val a = p.coerceIn(0f, 1f)
+        val g = host.glance
+        fill.color = Retro.withAlpha(Retro.BG, 0.4f * a)
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+        val left = padX - 14f * d
+        val right = width - padX + 14f * d
+        val top = wCardTop
+        val h = 236f * d
+        wCardRect.set(left, top, right, top + h)
+        c.save()
+        val sc = 0.9f + 0.1f * p
+        c.scale(sc, sc, wCardPivot, wCardRect.top)
+        drawGlassPanel(c, wCardRect, 26f * d, a)
+        hintPaint.color = Retro.withAlpha(Retro.DIM, a)
+        c.drawText("NEXT 12 HOURS", left + 20f * d, top + 30f * d, hintPaint)
+        val hi = g.high
+        val lo = g.low
+        if (hi != null && lo != null) {
+            hintPaint.textAlign = Paint.Align.RIGHT
+            c.drawText("H $hi° · L $lo°", right - 20f * d, top + 30f * d, hintPaint)
+            hintPaint.textAlign = Paint.Align.LEFT
+        }
+        catPaint.textAlign = Paint.Align.LEFT
+        catPaint.color = Retro.withAlpha(Retro.INK, a)
+        c.drawText(g.weather ?: "–", left + 20f * d, top + 66f * d, catPaint)
+        catPaint.textAlign = Paint.Align.CENTER
+        val hours = g.hours.take(13)
+        if (hours.size < 2) {
+            datePaint.textAlign = Paint.Align.CENTER
+            datePaint.textSize = 14f * d
+            datePaint.color = Retro.withAlpha(Retro.DIM, a)
+            c.drawText("Getting the forecast…", wCardRect.centerX(), top + 140f * d, datePaint)
+            datePaint.textAlign = Paint.Align.LEFT
+            datePaint.textSize = 16f * d
+            c.restore()
+            return
+        }
+        val gx0 = left + 30f * d
+        val gx1 = right - 30f * d
+        val gy0 = top + 102f * d
+        val gy1 = top + 160f * d
+        var tMin = Int.MAX_VALUE
+        var tMax = Int.MIN_VALUE
+        for (hh in hours) { tMin = min(tMin, hh.temp); tMax = max(tMax, hh.temp) }
+        val span = max(4, tMax - tMin).toFloat()
+        fun xAt(i: Int) = gx0 + (gx1 - gx0) * i / (hours.size - 1).toFloat()
+        fun yAt(t: Int) = gy1 - (t - tMin) / span * (gy1 - gy0)
+        // The line draws itself left to right as the card opens.
+        val reveal = gx0 + (gx1 - gx0) * a
+        graphPath.reset()
+        for (i in hours.indices) {
+            val x = xAt(i)
+            if (x > reveal + 1f) break
+            val y = yAt(hours[i].temp)
+            if (i == 0) graphPath.moveTo(x, y) else graphPath.lineTo(x, y)
+        }
+        stroke.color = Retro.withAlpha(Retro.RING[1], 0.9f * a)
+        stroke.strokeWidth = 2f * d
+        c.drawPath(graphPath, stroke)
+        hintPaint.textAlign = Paint.Align.CENTER
+        for (i in hours.indices) {
+            val hh = hours[i]
+            val x = xAt(i)
+            if (x > reveal + 1f) break
+            val y = yAt(hh.temp)
+            fill.color = Retro.withAlpha(Retro.INK, a)
+            c.drawCircle(x, y, (if (i == 0) 3.5f else 2.5f) * d, fill)
+            if (i % 3 == 0) {
+                hintPaint.color = Retro.withAlpha(Retro.INK, a)
+                c.drawText("${hh.temp}°", x, y - 10f * d, hintPaint)
+                hintPaint.color = Retro.withAlpha(Retro.FAINT, a)
+                c.drawText(hh.label, x, top + h - 20f * d, hintPaint)
+            }
+            // Rain chance: a small bar under the line.
+            if (hh.rain >= 10) {
+                val bh = 22f * d * hh.rain / 100f
+                fill.color = Retro.withAlpha(Retro.RETRO_RING[2], 0.75f * a)
+                c.drawRoundRect(x - 3f * d, gy1 + 36f * d - bh, x + 3f * d, gy1 + 36f * d, 2f * d, 2f * d, fill)
+                if (i % 3 == 0) {
+                    hintPaint.color = Retro.withAlpha(Retro.RETRO_RING[2], a)
+                    c.drawText("${hh.rain}%", x, gy1 + 36f * d - bh - 4f * d, hintPaint)
+                }
+            }
+        }
+        hintPaint.textAlign = Paint.Align.LEFT
+        c.restore()
     }
 
     // ---------------------------------------------------------------- music card

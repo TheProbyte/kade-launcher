@@ -67,8 +67,66 @@ object DailyVerse {
     private fun translation(mode: Int) = if (mode == 2) "kjv" else "web"
 
     /** A bible.com link to the passage (opens in the Bible app if it's installed). */
-    fun link(usfm: String, mode: Int) =
-        if (mode == 2) "https://www.bible.com/bible/1/$usfm.KJV" else "https://www.bible.com/bible/206/$usfm.WEBUS"
+    fun link(usfm: String, mode: Int) = when (mode) {
+        2 -> "https://www.bible.com/bible/1/$usfm.KJV"
+        3 -> "https://www.bible.com/bible/111/$usfm.NIV"
+        else -> "https://www.bible.com/bible/206/$usfm.WEBUS"
+    }
+
+    /** "1 John 4:19" → "1JN.4.19", for bible.com links. */
+    private val books = mapOf(
+        "genesis" to "GEN", "exodus" to "EXO", "leviticus" to "LEV", "numbers" to "NUM", "deuteronomy" to "DEU",
+        "joshua" to "JOS", "judges" to "JDG", "ruth" to "RUT", "1 samuel" to "1SA", "2 samuel" to "2SA",
+        "1 kings" to "1KI", "2 kings" to "2KI", "1 chronicles" to "1CH", "2 chronicles" to "2CH", "ezra" to "EZR",
+        "nehemiah" to "NEH", "esther" to "EST", "job" to "JOB", "psalm" to "PSA", "psalms" to "PSA",
+        "proverbs" to "PRO", "ecclesiastes" to "ECC", "song of songs" to "SNG", "song of solomon" to "SNG",
+        "isaiah" to "ISA", "jeremiah" to "JER", "lamentations" to "LAM", "ezekiel" to "EZK", "daniel" to "DAN",
+        "hosea" to "HOS", "joel" to "JOL", "amos" to "AMO", "obadiah" to "OBA", "jonah" to "JON", "micah" to "MIC",
+        "nahum" to "NAM", "habakkuk" to "HAB", "zephaniah" to "ZEP", "haggai" to "HAG", "zechariah" to "ZEC",
+        "malachi" to "MAL", "matthew" to "MAT", "mark" to "MRK", "luke" to "LUK", "john" to "JHN", "acts" to "ACT",
+        "romans" to "ROM", "1 corinthians" to "1CO", "2 corinthians" to "2CO", "galatians" to "GAL",
+        "ephesians" to "EPH", "philippians" to "PHP", "colossians" to "COL", "1 thessalonians" to "1TH",
+        "2 thessalonians" to "2TH", "1 timothy" to "1TI", "2 timothy" to "2TI", "titus" to "TIT", "philemon" to "PHM",
+        "hebrews" to "HEB", "james" to "JAS", "1 peter" to "1PE", "2 peter" to "2PE", "1 john" to "1JN",
+        "2 john" to "2JN", "3 john" to "3JN", "jude" to "JUD", "revelation" to "REV",
+    )
+
+    private fun usfmOf(reference: String): String? {
+        val m = Regex("^(.+?)\\s+(\\d+):(\\d+(?:-\\d+)?)").find(reference.trim()) ?: return null
+        val book = books[m.groupValues[1].lowercase()] ?: return null
+        return "$book.${m.groupValues[2]}.${m.groupValues[3]}"
+    }
+
+    /**
+     * NIV can't be looked up verse by verse for free, so it comes from OurManna's verse of the day
+     * (which shares it in NIV). If today's is long, a few of their other short ones are tried.
+     */
+    private fun fetchNiv(): Triple<String, String, String?>? {
+        var fallback: Triple<String, String, String?>? = null
+        for (k in 0 until 6) {
+            val order = if (k == 0) "daily" else "random"
+            val v = try { ourManna(order) } catch (e: Exception) { null } ?: continue
+            if (fallback == null) fallback = v
+            if (v.first.length <= 170) return v
+        }
+        return fallback
+    }
+
+    private fun ourManna(order: String): Triple<String, String, String?>? {
+        val c = URL("https://beta.ourmanna.com/api/v1/get?format=json&order=$order").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 10000
+            c.readTimeout = 10000
+            if (c.responseCode !in 200..299) return null
+            val d = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONObject("verse").getJSONObject("details")
+            val text = d.optString("text").replace(Regex("\\s+"), " ").trim()
+            val ref = d.optString("reference").trim()
+            if (text.isEmpty() || ref.isEmpty()) return null
+            return Triple(text, ref, usfmOf(ref))
+        } finally {
+            c.disconnect()
+        }
+    }
 
     private fun dayNumber(): Int {
         val c = Calendar.getInstance()
@@ -85,6 +143,22 @@ object DailyVerse {
         val day = dayNumber()
         if (store.verseDay == day && store.verseFor == mode && store.verseText != null) return
         busy = true
+        if (mode == 3) {
+            Thread {
+                val v = fetchNiv()
+                busy = false
+                if (v == null) return@Thread
+                main.post {
+                    store.verseDay = day
+                    store.verseFor = mode
+                    store.verseText = v.first
+                    store.verseRef = "${v.second} · NIV"
+                    store.verseUsfm = v.third
+                    done()
+                }
+            }.start()
+            return
+        }
         Thread {
             // Walk the list in a scattered order (so neighbouring days aren't the same book) and
             // skip any verse that turns out too long for a quiet line on the home screen.

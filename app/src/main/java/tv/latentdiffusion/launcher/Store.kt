@@ -135,6 +135,10 @@ class Store(ctx: Context) {
     var weatherCache: String?
         get() = prefs.getString("weather_cache", null)
         set(v) = put("weather_cache", v)
+    /** The last full weather response (hourly forecast for the weather card). */
+    var weatherJson: String?
+        get() = prefs.getString("weather_json", null)
+        set(v) = put("weather_json", v)
     var weatherTime: Long
         get() = prefs.getLong("weather_time", 0L)
         set(v) = prefs.edit().putLong("weather_time", v).apply()
@@ -267,7 +271,7 @@ class Store(ctx: Context) {
     fun exportJson(): org.json.JSONObject {
         val out = org.json.JSONObject()
         for ((k, v) in prefs.all) {
-            if (k.startsWith("dexcom_") || k == "weather_cache" || k == "weather_time") continue
+            if (k.startsWith("dexcom_") || k in setOf("weather_cache", "weather_time", "weather_json", "verse_text", "verse_day")) continue
             val o = org.json.JSONObject()
             when (v) {
                 is Boolean -> o.put("t", "b").put("v", v)
@@ -314,9 +318,9 @@ class Store(ctx: Context) {
         get() = prefs.getString("web_apps", "[]") ?: "[]"
         set(v) = prefs.edit().putString("web_apps", v).apply()
 
-    // Daily verse: 0 off, 1 World English Bible, 2 King James. Today's verse is kept here.
+    // Daily verse: 0 off, 1 World English Bible, 2 King James, 3 NIV. Today's verse is kept here.
     var verseMode: Int
-        get() = int("verse_mode", 1)
+        get() = int("verse_mode", 3)
         set(v) = setInt("verse_mode", v)
     var verseDay: Int
         get() = int("verse_day", 0)

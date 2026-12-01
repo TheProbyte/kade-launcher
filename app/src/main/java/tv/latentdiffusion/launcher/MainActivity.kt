@@ -712,9 +712,19 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
+    override fun openCamera() {
+        if (!startSafely(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))) toast("No camera app found.")
+    }
+
+    override fun refreshWeatherIfOld() {
+        if (glanceImpl.weatherAge > 20L * 60 * 1000 || glanceImpl.hours.isEmpty()) glanceImpl.refreshWeather(true)
+    }
+
     override fun openVerse() {
-        val usfm = store.verseUsfm ?: return
-        if (!startSafely(Intent(Intent.ACTION_VIEW, Uri.parse(DailyVerse.link(usfm, store.verseMode))))) toast("No browser or Bible app found.")
+        val usfm = store.verseUsfm
+        val url = if (usfm != null) DailyVerse.link(usfm, store.verseMode)
+            else "https://www.bible.com/search/bible?q=" + Uri.encode((store.verseRef ?: "").substringBefore(" ·"))
+        if (!startSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)))) toast("No browser or Bible app found.")
     }
 
     // ---------------------------------------------------------------- web apps

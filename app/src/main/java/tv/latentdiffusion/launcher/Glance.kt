@@ -55,6 +55,19 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
     // Weather
     var weather: String? = null
         private set
+
+    /** The next hours (for the weather card): label like "9PM", temperature, rain chance %, condition. */
+    class Hour(val label: String, val temp: Int, val rain: Int, val word: String)
+    var hours: List<Hour> = emptyList()
+        private set
+    var high: Int? = null
+        private set
+    var low: Int? = null
+        private set
+    var nowWord: String = ""
+        private set
+    /** When the weather was last fetched (ms). */
+    val weatherAge get() = System.currentTimeMillis() - store.weatherTime
     private var fetching = false
 
     // Media
@@ -106,6 +119,7 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
 
     private fun loadCachedWeather() {
         weather = if (store.showWeather) store.weatherCache else null
+        if (hours.isEmpty()) parseForecast(store.weatherJson)
     }
 
     fun refreshWeather(force: Boolean) {
@@ -138,7 +152,9 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
         val fahrenheit = Locale.getDefault().country in setOf("US", "LR", "MM")
         val url = String.format(
             Locale.US,
-            "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f&current=temperature_2m,weather_code&temperature_unit=%s",
+            "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f&current=temperature_2m,weather_code" +
+                "&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=13" +
+                "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto&temperature_unit=%s",
             lat, lon, if (fahrenheit) "fahrenheit" else "celsius",
         )
         Thread {
@@ -153,8 +169,10 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
                 val text = "$t° ${word(cur.optInt("weather_code", -1))}"
                 main.post {
                     store.weatherCache = text
+                    store.weatherJson = body
                     store.weatherTime = System.currentTimeMillis()
                     weather = text
+                    parseForecast(body)
                     onChange()
                 }
             } catch (e: Exception) {
@@ -163,6 +181,36 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
                 fetching = false
             }
         }.start()
+    }
+
+    /** Reads the hourly forecast and today's high/low out of the saved weather response. */
+    private fun parseForecast(body: String?) {
+        if (body == null) return
+        try {
+            val j = JSONObject(body)
+            nowWord = word(j.optJSONObject("current")?.optInt("weather_code", -1) ?: -1)
+            val h = j.getJSONObject("hourly")
+            val times = h.getJSONArray("time")
+            val temps = h.getJSONArray("temperature_2m")
+            val codes = h.optJSONArray("weather_code")
+            val rain = h.optJSONArray("precipitation_probability")
+            val out = ArrayList<Hour>()
+            for (i in 0 until times.length()) {
+                val hour = times.getString(i).substringAfter('T').substringBefore(':').toIntOrNull() ?: continue
+                val label = when {
+                    i == 0 -> "NOW"
+                    hour == 0 -> "12AM"
+                    hour == 12 -> "12PM"
+                    hour < 12 -> "${hour}AM"
+                    else -> "${hour - 12}PM"
+                }
+                out.add(Hour(label, Math.round(temps.getDouble(i)).toInt(), rain?.optInt(i, 0) ?: 0, word(codes?.optInt(i, -1) ?: -1)))
+            }
+            hours = out
+            val d = j.optJSONObject("daily")
+            high = d?.optJSONArray("temperature_2m_max")?.optDouble(0)?.takeIf { !it.isNaN() }?.let { Math.round(it).toInt() }
+            low = d?.optJSONArray("temperature_2m_min")?.optDouble(0)?.takeIf { !it.isNaN() }?.let { Math.round(it).toInt() }
+        } catch (e: Exception) { }
     }
 
     private fun word(code: Int) = when (code) {

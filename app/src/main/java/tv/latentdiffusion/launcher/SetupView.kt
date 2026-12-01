@@ -312,8 +312,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         link({ "Tapping weather opens: " + (actions.appLabel(store.weatherApp) ?: "ask me") }) { saveNames(); actions.pickWeatherApp() }
         choice("Battery", { if (store.showBattery) "On" else "Off" }) { store.showBattery = !store.showBattery }
-        choice("Daily verse", { arrayOf("Off", "World English Bible", "King James")[store.verseMode.coerceIn(0, 2)] }) {
-            store.verseMode = (store.verseMode + 1) % 3
+        choice("Daily verse", { arrayOf("Off", "World English Bible", "King James", "NIV")[store.verseMode.coerceIn(0, 3)] }) {
+            // NIV → WEB → KJV → off → NIV
+            store.verseMode = when (store.verseMode) { 3 -> 1; 1 -> 2; 2 -> 0; else -> 3 }
         }
         choice("Glucose (Dexcom)", { actions.glucoseState() }) { actions.setupGlucose { status.text = it; refreshAll() } }
         lowRow = choice("Glucose low line", { "${store.glucoseLow} mg/dL" }) {
