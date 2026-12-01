@@ -243,7 +243,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 lookEditor.isOpen -> lookEditor.hide()
                 calendar.isOpen && !sheet.isOpen && !setup.isShowing -> { if (!calendar.back()) calendar.close() }
                 sheet.isOpen -> sheet.hide()
-                setup.isShowing && store.setupDone -> setup.hide()
+                setup.isShowing && store.setupDone -> { if (!setup.back()) setup.hide() }
                 else -> arc.reset()
             }
         }
@@ -684,6 +684,17 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun appWidgets(spots: List<WidgetLayer.Spot>) = widgetLayer.sync(spots)
+
+    override fun homeAction(key: String) {
+        when (key) {
+            "look" -> openLookEditor()
+            "widgets" -> openWidgetEditor()
+            "photo" -> pickPhoto()
+            "settings" -> openSettings()
+            "toggled:night" -> night.update()
+            "toggled:weather", "toggled:lock" -> arc.invalidate()
+        }
+    }
 
     // ---------------------------------------------------------------- home pieces: buttons, steps, widgets, words
 

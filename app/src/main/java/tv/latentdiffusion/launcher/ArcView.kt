@@ -68,6 +68,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun pieceAction(action: String)
         /** Where the real Android widgets go now. */
         fun appWidgets(spots: List<WidgetLayer.Spot>)
+        /** From the home hold menu: "look", "widgets", "photo", "settings", or "toggled:night|weather|lock". */
+        fun homeAction(key: String)
         /** The countdown you've pinned (soonest first), or null. */
         fun countdown(): Countdowns.Line?
         /** Tapping the countdown: the calendar, on that day. */
@@ -514,7 +516,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 glucoseHold -> openGlucoseCard()
                 musicHold -> openMusicCard()
                 weatherHold -> openWeatherCard()
-                else -> host.openSettings()
+                else -> {
+                    // The home menu springs out of your finger; keep holding and slide to pick.
+                    bgTracking = false
+                    homeMenu.open(bgDownX, bgDownY)
+                }
             }
         }
     }
@@ -691,6 +697,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sync()
         if (placing) { onPlacingTouch(e); return true }
         if (editingWidgets) { editor.onTouch(e); return true }
+        if (homeMenu.onTouch(e)) return true
         if (gCardOpen) {
             // Any touch closes the glucose card; the rest of that touch does nothing else.
             if (e.actionMasked == MotionEvent.ACTION_DOWN) { closeGlucoseCard(); swallow = true }
@@ -1377,6 +1384,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (wCardOpen) closeWeatherCard()
         if (placing) stopPlacing()
         if (menuOpen) closeMenu()
+        if (homeMenu.isOpen) homeMenu.close()
         if (folder != null) closeFolder()
         if (dragging) endDrag(now)
         if (revealing) { revealing = false; revealFade.to(0f) }
@@ -1631,6 +1639,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         drawFinger(canvas)
         drawPuck(canvas)
         drawMenu(canvas)
+        if (!snapshotting && homeMenu.draw(canvas, raw, now)) moving = true
         drawGlucoseCard(canvas)
         drawMusicCard(canvas)
         drawWeatherCard(canvas)
@@ -2072,7 +2081,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.drawText("TAP A SMALL CIRCLE TO ADD A QUICK APP", padX, y, hintPaint)
             c.drawText("HOLD THE DOT · DRAG TO A RING", padX, y + 20f * d, hintPaint)
             c.drawText("SWIPE UP ANYWHERE TO SEARCH", padX, y + 40f * d, hintPaint)
-            c.drawText("HOLD ANYWHERE ELSE FOR SETTINGS", padX, y + 60f * d, hintPaint)
+            c.drawText("HOLD ANYWHERE ELSE FOR THE MENU", padX, y + 60f * d, hintPaint)
         }
         textBottom = max(topEnd, y) - 26f * d
         clearTextShadows()
@@ -2170,6 +2179,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         override fun removed(p: HomeWidgets.Piece, index: Int) = host.widgetRemoved(p, index)
     }
     private val editor = PieceEditor(this, pieces, editorEnv)
+
+    private val menuEnv = object : HomeMenu.Env {
+        override val store: Store get() = host.prefs
+        override fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float) = drawGlassPanel(c, r, rad, a)
+        override fun buzz(kind: Int) = this@ArcView.buzz(kind)
+        override fun action(key: String) { if (key == "dot") startPlacing() else host.homeAction(key) }
+        override fun toggled(key: String) { invalidate(); host.homeAction("toggled:$key") }
+        override fun safeTop(): Float = editorEnv.safeTop()
+    }
+    private val homeMenu = HomeMenu(this, menuEnv)
 
     /** Editing the home widgets (Settings → Home widgets): drag, size and style the pieces. */
     var editingWidgets = false

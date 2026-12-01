@@ -1,25 +1,41 @@
 package tv.latentdiffusion.launcher
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.max
 
-/** First-launch screen, and later the Settings screen (hold anywhere on the home screen). */
+/**
+ * First launch: name your rings. After that, Settings: a hub of glass tiles with a search bar on
+ * top; each tile slides in its own page of switches, pills and sliders that change things as you
+ * touch them. Searching finds any setting and jumps straight to it, lit up.
+ */
 @SuppressLint("ViewConstructor")
-class SetupView(ctx: Context, private val store: Store, private val actions: Actions) : ScrollView(ctx) {
+class SetupView(ctx: Context, private val store: Store, private val actions: Actions) : FrameLayout(ctx) {
 
     interface Actions {
         fun onDone()
@@ -64,343 +80,714 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
     /** The backdrop photo and its blur, when there is one: Settings sits on the same frosted glass. */
     var glassSource: (() -> Pair<android.graphics.Bitmap, android.graphics.Bitmap>?)? = null
-    private val cards = ArrayList<LinearLayout>()
-    private val nameDots = ArrayList<GradientDrawable>()
-    private val stripeViews = ArrayList<View>()
-    private val swatchRows = ArrayList<View>()
-    private val lookRows = ArrayList<View>()
-    private val dividers = ArrayList<View>()
-    private val underlines = ArrayList<View>()
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
-
-    private val content = LinearLayout(ctx)
-    private val title = TextView(ctx)
-    private val body = TextView(ctx)
-    private val fieldRows = ArrayList<View>()
-    private val fields = Array(Store.MAX_RINGS) { EditText(ctx) }
-    private val start = TextView(ctx)
-    private val extras = LinearLayout(ctx)
-    private val status = TextView(ctx)
     private val refreshers = ArrayList<() -> Unit>()
+    private val cards = ArrayList<View>()
+    private var topInset = dp(32)
+    private var bottomInset = dp(24)
+    private var onGlass = false
+
+    // ---------------------------------------------------------------- first launch
+
+    private val welcome = ScrollView(ctx)
+    private val welcomeCol = LinearLayout(ctx)
+    private val welcomeFields = Array(Store.MAX_RINGS) { EditText(ctx) }
+    private val welcomeRows = ArrayList<View>()
+    private val start = TextView(ctx)
+    private val stripeViews = ArrayList<View>()
+
+    // ---------------------------------------------------------------- the hub
+
+    private val hub = ScrollView(ctx)
+    private val hubCol = LinearLayout(ctx)
+    private val search = EditText(ctx)
+    private val results = LinearLayout(ctx)
+    private val tiles = LinearLayout(ctx)
+    private val hubStatus = TextView(ctx)
+
+    // ---------------------------------------------------------------- pages
+
+    private inner class Page(val index: Int, val title: String, val blurb: String) {
+        val scroll = ScrollView(context)
+        val col = LinearLayout(context)
+        val status = TextView(context)
+    }
+
+    private class Item(val page: Int, val title: String, val hay: String, val view: View)
+
+    private val pages = ArrayList<Page>()
+    private val items = ArrayList<Item>()
+    private var current: Page? = null
+    private var building: Page? = null
+    private var card: LinearLayout? = null
+
+    private val ringFields = Array(Store.MAX_RINGS) { EditText(ctx) }
+    private val ringFieldRows = ArrayList<View>()
+    private val swatchRows = ArrayList<View>()
+    private val nameDots = ArrayList<GradientDrawable>()
 
     init {
-        setBackgroundColor(Retro.BG)
-        isFillViewport = true
-        isVerticalScrollBarEnabled = false
         visibility = GONE
-
-        content.orientation = LinearLayout.VERTICAL
-        content.setPadding(dp(32), dp(96), dp(32), dp(40))
-
-        val stripe = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        Retro.STRIPE.forEach { c ->
-            val v = View(ctx).apply { setBackgroundColor(c) }
-            stripeViews.add(v)
-            stripe.addView(v, LinearLayout.LayoutParams(dp(34), dp(8)))
+        setBackgroundColor(Retro.BG)
+        buildWelcome()
+        buildHub()
+        buildPages()
+        addView(welcome, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(hub, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        for (p in pages) {
+            p.scroll.visibility = GONE
+            addView(p.scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
-        content.addView(stripe)
-
-        title.typeface = Fonts.display
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f)
-        title.setTextColor(Retro.INK)
-        title.setLineSpacing(0f, 0.95f)
-        content.addView(title, lp().apply { topMargin = dp(24) })
-
-        body.typeface = Fonts.body
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        body.setTextColor(Retro.DIM)
-        body.setLineSpacing(0f, 1.25f)
-        content.addView(body, lp().apply { topMargin = dp(16) })
-
-        for (i in 0 until Store.MAX_RINGS) {
-            val group = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val dotBg = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Retro.RING[i]) }
-            nameDots.add(dotBg)
-            val dot = View(ctx).apply { background = dotBg }
-            row.addView(dot, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(14) })
-            val f = fields[i]
-            f.typeface = Fonts.display
-            f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
-            f.setTextColor(Retro.INK)
-            f.setHintTextColor(Retro.FAINT)
-            f.hint = Retro.DEFAULT_NAMES[i]
-            f.isSingleLine = true
-            f.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-            f.imeOptions = EditorInfo.IME_ACTION_NEXT
-            f.background = null
-            f.setPadding(0, dp(8), 0, dp(8))
-            row.addView(f, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            group.addView(row)
-            group.addView(View(ctx).apply { setBackgroundColor(Retro.GUIDE); underlines.add(this) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply { marginStart = dp(28) })
-            fieldRows.add(group)
-            content.addView(group, lp().apply { topMargin = dp(if (i == 0) 28 else 10) })
-        }
-
-        buildExtras()
-        content.addView(extras, lp().apply { topMargin = dp(32) })
-
-        content.addView(View(ctx), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(32) })
-
-        start.typeface = Fonts.bodyMedium
-        start.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        start.setTextColor(Retro.BG)
-        start.background = GradientDrawable().apply { setColor(Retro.RING[0]); cornerRadius = 30f * d }
-        start.setPadding(dp(28), dp(16), dp(28), dp(16))
-        start.setOnClickListener { finish() }
-        content.addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
         setOnApplyWindowInsetsListener { _, insets ->
             val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
-            val bars = insets.getInsets(WindowInsets.Type.systemBars()).bottom
-            content.setPadding(dp(32), dp(96), dp(32), maxOf(ime, bars) + dp(32))
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            topInset = max(bars.top, insets.getInsets(WindowInsets.Type.displayCutout()).top)
+            bottomInset = max(ime, bars.bottom)
+            pad()
             insets
         }
     }
 
+    private fun pad() {
+        welcomeCol.setPadding(dp(32), topInset + dp(64), dp(32), bottomInset + dp(32))
+        hubCol.setPadding(dp(22), topInset + dp(40), dp(22), bottomInset + dp(28))
+        for (p in pages) p.col.setPadding(dp(22), topInset + dp(14), dp(22), bottomInset + dp(40))
+    }
+
     private fun lp() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-    private var card: LinearLayout? = null
+    private fun tick() {
+        if (store.haptics != 0) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+    }
 
-    /** Starts a new rounded card of settings under a small heading. */
-    private fun section(text: String) {
-        extras.addView(TextView(context).apply {
-            this.text = text
-            typeface = Fonts.bodyMedium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            letterSpacing = 0.16f
+    private fun stripe(): View {
+        val s = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        Retro.STRIPE.forEach { c ->
+            val v = View(context).apply { setBackgroundColor(c) }
+            stripeViews.add(v)
+            s.addView(v, LinearLayout.LayoutParams(dp(30), dp(7)))
+        }
+        return s
+    }
+
+    private fun nameField(f: EditText, i: Int) {
+        f.typeface = Fonts.display
+        f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+        f.setTextColor(Retro.INK)
+        f.setHintTextColor(Retro.FAINT)
+        f.hint = Retro.DEFAULT_NAMES[i]
+        f.isSingleLine = true
+        f.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        f.imeOptions = EditorInfo.IME_ACTION_NEXT
+        f.background = null
+        f.setPadding(0, dp(6), 0, dp(6))
+    }
+
+    private fun nameRow(f: EditText, i: Int): View {
+        val group = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val dotBg = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Retro.RING[i]) }
+        nameDots.add(dotBg)
+        row.addView(View(context).apply { background = dotBg }, LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(14) })
+        nameField(f, i)
+        row.addView(f, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        group.addView(row)
+        group.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.14f)) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply { marginStart = dp(27) })
+        return group
+    }
+
+    private fun buildWelcome() {
+        welcome.isFillViewport = true
+        welcome.isVerticalScrollBarEnabled = false
+        welcomeCol.orientation = LinearLayout.VERTICAL
+        welcomeCol.addView(stripe())
+        welcomeCol.addView(TextView(context).apply {
+            text = "Name your\nthree rings."
+            typeface = Fonts.display
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f)
+            setTextColor(Retro.INK)
+            setLineSpacing(0f, 0.95f)
+        }, lp().apply { topMargin = dp(24) })
+        welcomeCol.addView(TextView(context).apply {
+            text = "Apps start empty. The first time you drag to a slot, you pick what lives there. " +
+                "Hold on a filled slot to swap it. Hold anywhere on the home screen for the menu and Settings."
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTextColor(Retro.DIM)
-            setPadding(dp(6), dp(26), 0, dp(10))
+            setLineSpacing(0f, 1.25f)
+        }, lp().apply { topMargin = dp(16) })
+        for (i in 0 until Store.MAX_RINGS) {
+            val r = nameRow(welcomeFields[i], i)
+            welcomeRows.add(r)
+            welcomeCol.addView(r, lp().apply { topMargin = dp(if (i == 0) 28 else 10) })
+        }
+        welcomeCol.addView(View(context), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(32) })
+        start.text = "Start  →"
+        start.typeface = Fonts.bodyMedium
+        start.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        start.setTextColor(Retro.BG)
+        start.setPadding(dp(28), dp(16), dp(28), dp(16))
+        start.setOnClickListener { finish() }
+        welcomeCol.addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        welcome.addView(welcomeCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    // ================================================================ hub
+
+    private val tileInfo = arrayOf(
+        Triple("Home screen", "Widgets, layout, the verse, night mode", 0),
+        Triple("Wallpaper & look", "Your photo, its look, rain on the glass, fonts", 1),
+        Triple("Rings & dot", "Names, colors, slots and the quick apps", 2),
+        Triple("Apps & icons", "Icon style, hidden apps and web apps", 3),
+        Triple("Info", "Weather, battery, glucose and music", 4),
+        Triple("Gestures & feel", "Swipes, taps, vibration and speed", 5),
+        Triple("Backup & updates", "Save, restore and update Bloom", 6),
+    )
+
+    private fun buildHub() {
+        hub.isVerticalScrollBarEnabled = false
+        hub.isFillViewport = true
+        hubCol.orientation = LinearLayout.VERTICAL
+        hubCol.addView(stripe(), lp().apply { leftMargin = dp(6) })
+        val head = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        head.addView(TextView(context).apply {
+            text = "Settings"
+            typeface = Fonts.display
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f)
+            setTextColor(Retro.INK)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(TextView(context).apply {
+            text = "Done"
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextColor(Retro.RING[1])
+            setPadding(dp(14), dp(10), dp(6), dp(12))
+            setOnClickListener { tick(); hide() }
         })
+        hubCol.addView(head, lp().apply { topMargin = dp(14); leftMargin = dp(4) })
+
+        // Search
+        val bar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(10), 0)
+        }
+        cards.add(bar)
+        bar.addView(SearchGlyph(context), LinearLayout.LayoutParams(dp(18), dp(18)))
+        search.hint = "Search settings"
+        search.typeface = Fonts.body
+        search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        search.setTextColor(Retro.INK)
+        search.setHintTextColor(Retro.FAINT)
+        search.background = null
+        search.isSingleLine = true
+        search.imeOptions = EditorInfo.IME_ACTION_SEARCH
+        search.setPadding(dp(10), dp(12), dp(4), dp(12))
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = showResults(s?.toString() ?: "")
+        })
+        bar.addView(search, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val clear = TextView(context).apply {
+            text = "×"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextColor(Retro.DIM)
+            setPadding(dp(10), 0, dp(6), dp(2))
+            visibility = GONE
+            setOnClickListener { search.setText("") }
+        }
+        bar.addView(clear)
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) { clear.visibility = if (s.isNullOrEmpty()) GONE else VISIBLE }
+        })
+        hubCol.addView(bar, lp().apply { topMargin = dp(18) })
+
+        results.orientation = LinearLayout.VERTICAL
+        results.visibility = GONE
+        hubCol.addView(results, lp().apply { topMargin = dp(12) })
+
+        // Tiles, two by two.
+        tiles.orientation = LinearLayout.VERTICAL
+        var row: LinearLayout? = null
+        tileInfo.forEachIndexed { i, (name, blurb, icon) ->
+            if (i % 2 == 0) {
+                val r = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+                row = r
+                tiles.addView(r, lp().apply { topMargin = dp(10) })
+            }
+            row!!.addView(tile(name, blurb, icon) { openPage(i, null) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                if (i % 2 == 0) rightMargin = dp(10)
+            })
+        }
+        if (tileInfo.size % 2 == 1) row?.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        hubCol.addView(tiles, lp().apply { topMargin = dp(6) })
+
+        hubStatus.typeface = Fonts.body
+        hubStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        hubStatus.setTextColor(Retro.DIM)
+        hubStatus.setPadding(dp(6), dp(22), dp(6), 0)
+        hubCol.addView(hubStatus, lp())
+        hub.addView(hubCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun tile(name: String, blurb: String, icon: Int, onTap: () -> Unit): View {
+        val t = LinearLayout(context)
+        t.orientation = LinearLayout.VERTICAL
+        t.setPadding(dp(16), dp(16), dp(14), dp(16))
+        t.minimumHeight = dp(132)
+        cards.add(t)
+        t.addView(TileGlyph(context, icon), LinearLayout.LayoutParams(dp(30), dp(30)))
+        t.addView(TextView(context).apply {
+            text = name
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Retro.INK)
+        }, lp().apply { topMargin = dp(14) })
+        t.addView(TextView(context).apply {
+            text = blurb
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Retro.DIM)
+            maxLines = 3
+        }, lp().apply { topMargin = dp(3) })
+        t.isClickable = true
+        t.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(90L).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(OvershootInterpolator(2.5f)).start()
+            }
+            false
+        }
+        t.setOnClickListener { tick(); onTap() }
+        return t
+    }
+
+    private fun showResults(q: String) {
+        val query = q.trim().lowercase()
+        results.removeAllViews()
+        if (query.isEmpty()) {
+            results.visibility = GONE
+            tiles.visibility = VISIBLE
+            return
+        }
+        tiles.visibility = GONE
+        results.visibility = VISIBLE
+        val words = query.split(' ').filter { it.isNotBlank() }
+        val found = items.filter { item -> words.all { item.hay.contains(it) } }.take(24)
+        if (found.isEmpty()) {
+            results.addView(TextView(context).apply {
+                text = "Nothing matches “$q”."
+                typeface = Fonts.body
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextColor(Retro.DIM)
+                setPadding(dp(6), dp(10), 0, 0)
+            })
+            return
+        }
+        for (item in found) {
+            val r = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = GradientDrawable().apply {
+                    cornerRadius = 16f * d
+                    setColor(Retro.withAlpha(Retro.INK, 0.06f))
+                    setStroke(dp(1), Retro.withAlpha(Retro.INK, 0.1f))
+                }
+                setOnClickListener { tick(); openPage(item.page, item.view) }
+            }
+            r.addView(TextView(context).apply {
+                text = item.title
+                typeface = Fonts.body
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTextColor(Retro.INK)
+            })
+            r.addView(TextView(context).apply {
+                text = "in ${pages[item.page].title}"
+                typeface = Fonts.body
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(Retro.DIM)
+            })
+            results.addView(r, lp().apply { topMargin = dp(8) })
+        }
+    }
+
+    // ================================================================ pages
+
+    private fun page(i: Int): Page {
+        val (name, blurb, _) = tileInfo[i]
+        val p = Page(i, name, blurb)
+        p.scroll.isVerticalScrollBarEnabled = false
+        p.scroll.isFillViewport = true
+        p.col.orientation = LinearLayout.VERTICAL
+        val back = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), dp(12), dp(8))
+            setOnClickListener { tick(); closePage() }
+        }
+        back.addView(TextView(context).apply {
+            text = "‹"
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            setTextColor(Retro.INK)
+            setPadding(0, 0, dp(8), dp(4))
+        })
+        back.addView(TextView(context).apply {
+            text = "Settings"
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Retro.DIM)
+        })
+        p.col.addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        p.col.addView(TextView(context).apply {
+            text = name
+            typeface = Fonts.display
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
+            setTextColor(Retro.INK)
+        }, lp().apply { topMargin = dp(4); leftMargin = dp(4) })
+        p.status.typeface = Fonts.body
+        p.status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        p.status.setTextColor(Retro.DIM)
+        p.status.setPadding(dp(6), dp(16), dp(6), 0)
+        p.scroll.addView(p.col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        pages.add(p)
+        building = p
+        card = null
+        return p
+    }
+
+    /** A rounded group of rows, under an optional small heading. */
+    private fun group(heading: String? = null) {
+        val p = building ?: return
+        if (heading != null) p.col.addView(Controls.label(context, heading).apply { setPadding(dp(8), dp(22), 0, dp(8)) })
         val c = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { setColor(Retro.SHEET); cornerRadius = 22f * d }
             setPadding(dp(18), dp(4), dp(18), dp(4))
         }
-        extras.addView(c, lp())
         cards.add(c)
+        p.col.addView(c, lp().apply { if (heading == null) topMargin = dp(18) })
         card = c
     }
 
-    private fun addRow(v: View) {
-        val c = card ?: extras
-        if (c.childCount > 0 && c !== extras) {
-            c.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.GUIDE, 0.7f)); dividers.add(this) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-        }
+    private fun addRow(v: View, title: String, keywords: String = ""): View {
+        val c = card ?: run { group(); card!! }
+        if (c.childCount > 0) c.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
         c.addView(v, lp())
+        val p = building
+        if (p != null) items.add(Item(p.index, title, "$title $keywords ${p.title}".lowercase(), v))
+        return v
     }
 
-    /** A row like "Rings ........ 4" that changes when tapped. */
-    private fun choice(label: String, value: () -> String, styleValue: ((TextView) -> Unit)? = null, onTap: () -> Unit): View {
+    private fun titleView(title: String) = TextView(context).apply {
+        text = title
+        typeface = Fonts.body
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+        setTextColor(Retro.INK)
+    }
+
+    private fun subView() = TextView(context).apply {
+        typeface = Fonts.body
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        setTextColor(Retro.DIM)
+        setPadding(0, dp(2), 0, 0)
+    }
+
+    /** A setting that's on or off: the whole row flips it. */
+    private fun switchRow(title: String, sub: (() -> String?)? = null, keywords: String = "", get: () -> Boolean, set: (Boolean) -> Unit): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(56)
-            setPadding(0, dp(12), 0, dp(12))
-            isClickable = true
+            minimumHeight = dp(58)
+            setPadding(0, dp(10), 0, dp(10))
         }
-        val l = TextView(context).apply {
-            text = label
-            typeface = Fonts.body
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            setTextColor(Retro.INK)
-            setPadding(0, 0, dp(12), 0)
-        }
-        val v = TextView(context).apply {
-            typeface = Fonts.bodyMedium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTextColor(Retro.RING[1])
-        }
-        row.addView(l, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(v)
+        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(titleView(title))
+        val s = subView()
+        texts.addView(s)
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(12) })
+        val sw = Switch(context)
+        row.addView(sw, LinearLayout.LayoutParams(dp(48), dp(28)))
         refreshers.add {
-            v.text = value()
-            styleValue?.invoke(v)
-            Unit
+            sw.set(get(), false)
+            val st = sub?.invoke()
+            s.text = st ?: ""
+            s.visibility = if (st.isNullOrEmpty()) GONE else VISIBLE
         }
         row.setOnClickListener {
-            onTap()
-            refreshAll()
-            actions.settingsChanged()
+            tick()
+            val v = !get()
+            set(v)
+            sw.set(get(), true)
+            changed()
         }
-        addRow(row)
-        return row
+        return addRow(row, title, keywords)
     }
 
-    private fun link(text: () -> String, onTap: () -> Unit): View {
+    /** A setting with a few choices, shown as pills. */
+    private fun pillRow(title: String, options: List<String>, keywords: String = "", faces: ((Int) -> Typeface)? = null,
+                        sub: (() -> String?)? = null, get: () -> Int, set: (Int) -> Unit): View {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(14), 0, dp(14))
+        }
+        box.addView(titleView(title))
+        val s = subView()
+        box.addView(s)
+        val pills = PillRow(options, faces) { i ->
+            tick()
+            set(i)
+            changed()
+        }
+        box.addView(pills, lp().apply { topMargin = dp(10) })
+        refreshers.add {
+            pills.select(get())
+            val st = sub?.invoke()
+            s.text = st ?: ""
+            s.visibility = if (st.isNullOrEmpty()) GONE else VISIBLE
+        }
+        return addRow(box, title, keywords + " " + options.joinToString(" "))
+    }
+
+    /** A number on a slider. */
+    private fun sliderRow(title: String, min: Int, max: Int, step: Int, keywords: String = "", format: (Int) -> String,
+                          get: () -> Int, set: (Int) -> Unit): View {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(14), 0, dp(8))
+        }
+        val head = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(titleView(title), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val value = TextView(context).apply {
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Retro.RING[1])
+        }
+        head.addView(value)
+        box.addView(head)
+        val n = (max - min) / step
+        val slider = GlassSlider(context, 0, n, (get() - min) / step, ::tick, {}) { v, final ->
+            val real = min + v * step
+            value.text = format(real)
+            if (final) { set(real); changed() }
+        }
+        box.addView(slider, lp().apply { height = dp(38) })
+        refreshers.add {
+            value.text = format(get())
+            slider.set((get() - min) / step)
+        }
+        return addRow(box, title, keywords)
+    }
+
+    /** Opens something, or does it. */
+    private fun linkRow(title: () -> String, sub: (() -> String?)? = null, keywords: String = "", onTap: () -> Unit): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(56)
-            setPadding(0, dp(12), 0, dp(12))
-            isClickable = true
-            setOnClickListener { onTap() }
+            minimumHeight = dp(58)
+            setPadding(0, dp(10), 0, dp(10))
         }
-        val t = TextView(context).apply {
-            typeface = Fonts.body
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            setTextColor(Retro.INK)
-        }
-        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val t = titleView("")
+        texts.addView(t)
+        val s = subView()
+        texts.addView(s)
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(TextView(context).apply {
-            this.text = "›"
+            text = "›"
             typeface = Fonts.body
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             setTextColor(Retro.FAINT)
         })
-        refreshers.add { t.text = text() }
-        addRow(row)
-        return row
+        refreshers.add {
+            t.text = title()
+            val st = sub?.invoke()
+            s.text = st ?: ""
+            s.visibility = if (st.isNullOrEmpty()) GONE else VISIBLE
+        }
+        row.setOnClickListener { tick(); onTap() }
+        return addRow(row, title(), keywords)
     }
 
-    private lateinit var photoRow: View
+    /** Something changed: show it everywhere, and let the home screen know. */
+    private fun changed() {
+        refreshAll()
+        actions.settingsChanged()
+    }
+
+    private fun report(): (String) -> Unit = { msg -> setStatus(msg) }
+
+    private lateinit var photoRows: List<View>
     private lateinit var grainRow: View
+    private lateinit var glucoseRows: List<View>
 
-    private fun buildExtras() {
-        extras.orientation = LinearLayout.VERTICAL
+    private fun buildPages() {
+        // ---- Home screen
+        page(0)
+        group()
+        linkRow({ "Arrange home widgets" }, { "Move, size and style the clock, date, verse and more" }, "widgets layout move clock date position") {
+            actions.openWidgetEditor()
+        }
+        pillRow("Built-in layout", listOf("Tidy", "Classic"), "tidy classic",
+            sub = { if (HomeWidgets.load(store) != null) "You've arranged your own, so this is used only if you go back" else null },
+            get = { store.homeLayout.coerceIn(0, 1) }, set = { store.homeLayout = it })
+        group("ON THE HOME SCREEN")
+        switchRow("Status bar", { "Time, battery and signal along the top" }, "status bar notifications icons top",
+            get = { !store.hideStatusBar }, set = { store.hideStatusBar = !it })
+        pillRow("Night mode", listOf("Off", "After sunset", "Always"), "night dark warm dim evening",
+            sub = { "Warmer and dimmer, easy on the eyes" }, get = { store.nightMode.coerceIn(0, 2) }, set = { store.nightMode = it })
+        pillRow("Daily verse", listOf("Off", "World English", "King James", "NIV"), "verse bible scripture",
+            get = { store.verseMode.coerceIn(0, 3) }, set = { store.verseMode = it })
+        pages.last().col.addView(pages.last().status)
 
-        section("RINGS")
-        choice("Rings", { "${store.ringCount}" }) { store.ringCount = if (store.ringCount >= Store.MAX_RINGS) 3 else store.ringCount + 1 }
-        choice("Slots per ring", { "${store.slotCount}" }) { store.slotCount = if (store.slotCount >= Store.MAX_SLOTS) 5 else store.slotCount + 1 }
-        choice("Quick apps by the dot", { if (store.quickCount == 0) "Off" else "${store.quickCount}" }) {
-            store.quickCount = when (store.quickCount) { 5 -> 3; 3 -> 0; else -> 5 }
-        }
-        choice("Quick app sets (swipe to switch)", { "${store.quickSets}" }) { store.quickSets = if (store.quickSets == 2) 1 else 2 }
-        choice("Ring size", { arrayOf("Small", "Medium", "Large")[store.ringSize.coerceIn(0, 2)] }) { store.ringSize = (store.ringSize + 1) % 3 }
-        choice("Ring style", { arrayOf("Glass", "Solid", "Outline", "Soft glass", "Glass pane", "Discs only")[store.ringStyle.coerceIn(0, 5)] }) {
-            store.ringStyle = (store.ringStyle + 1) % 6
-        }
-        choice("Ring colors", { if (store.ringPalette == 1) (if (actions.photoColorsReady()) "From photo" else "From photo (pick a photo)") else "Retro" }) {
-            store.ringPalette = 1 - store.ringPalette.coerceIn(0, 1)
-            actions.ringColorsChanged()
-        }
-        for (i in 0 until Store.MAX_RINGS) addSwatchRow(i)
-        choice("Lock layout (no accidental swaps)", { if (store.lockLayout) "On" else "Off" }) { store.lockLayout = !store.lockLayout }
-        link({ "Fill empty slots with my most-used apps" }) { actions.fillRings { status.text = it; refreshAll() } }
-        link({ "Move the dot" }) { saveNames(); hide(); actions.moveDot() }
-        link({ "Reset the dot's position" }) { store.resetAnchor(); actions.settingsChanged(); status.text = "Dot moved back to the right edge." }
-
-        section("LOOK")
-        link({ "Home widgets: move and style the clock, date, verse…" }) { actions.openWidgetEditor() }
-        choice("Icon shape", { if (store.iconFit == 0) "Inside discs" else "Fill circle" }) { store.iconFit = 1 - store.iconFit.coerceIn(0, 1) }
-        choice("Icons", { Glyph.styleNames[store.iconStyle.coerceIn(0, 3)] }) { store.iconStyle = (store.iconStyle + 1) % 4 }
-        choice("Icon color", { if (store.iconTint) "Ring color" else "Cream" }) { store.iconTint = !store.iconTint }
-        choice("App font", { Fonts.clockNames[store.appFont.coerceIn(0, Fonts.clockNames.size - 1)] },
-            styleValue = { it.typeface = Fonts.clock(store.appFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
-            store.appFont = (store.appFont + 1) % Fonts.clockNames.size
-            actions.appFontChanged()
-        }
-        choice("Clock font", { Fonts.clockNames[store.clockFont.coerceIn(0, Fonts.clockNames.size - 1)] },
-            styleValue = { it.typeface = Fonts.clock(store.clockFont); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }) {
-            store.clockFont = (store.clockFont + 1) % Fonts.clockNames.size
-        }
-        choice("Status bar on home", { if (store.hideStatusBar) "Hidden" else "Shown" }) { store.hideStatusBar = !store.hideStatusBar }
-        choice("Night mode (warmer, dimmer)", { arrayOf("Off", "After sunset", "Always")[store.nightMode.coerceIn(0, 2)] }) {
-            store.nightMode = (store.nightMode + 1) % 3
-        }
-
-        section("WALLPAPER")
-        choice("Backdrop", { arrayOf("None", "Film grain", "Photo")[store.backdrop.coerceIn(0, 2)] }) {
-            when (store.backdrop) {
-                0 -> store.backdrop = 1
-                1 -> actions.pickPhoto() // becomes "Photo" once you pick one
-                else -> store.backdrop = 0
+        // ---- Wallpaper & look
+        page(1)
+        group()
+        pillRow("Backdrop", listOf("None", "Film grain", "Photo"), "background wallpaper image",
+            get = { store.backdrop.coerceIn(0, 2) }) { v ->
+            // Photo becomes the backdrop once you pick one.
+            if (v == 2) {
+                if (store.backdrop != 2) actions.pickPhoto()
+            } else {
+                store.backdrop = v
             }
+            Unit
         }
-        photoRow = link({ "Change backdrop photo" }) { actions.pickPhoto() }
-        lookRows.add(link({ "Edit the look live (dim, blur, color, weather, text…)" }) { actions.openLookEditor() })
-        grainRow = choice("Grain", { arrayOf("Off", "Light", "Medium", "Heavy")[store.bdGrain.coerceIn(0, 3)] }) {
-            store.bdGrain = (store.bdGrain + 1) % 4
-            actions.lookChanged(false)
+        val change = linkRow({ "Change the photo" }, null, "picture image wallpaper") { actions.pickPhoto() }
+        val live = linkRow({ "Edit the look live" }, { "Dim, blur, color, grain, shade and weather, as you go" }, "dim blur grain vignette tone shade") {
+            actions.openLookEditor()
         }
-        link({ if (actions.liveWallpaperOn()) "Smooth home wallpaper: on" else "Turn on smooth home wallpaper (no zoom going home)" }) {
-            actions.setupLiveWallpaper { status.text = it }
-        }
+        grainRow = pillRow("Grain", listOf("Off", "Light", "Medium", "Heavy"), "film noise texture",
+            get = { store.bdGrain.coerceIn(0, 3) }) { v -> store.bdGrain = v; actions.lookChanged(false) }
+        val rain = switchRow("Weather on the glass", { "Rain, fog and sunset glow on your photo" }, "rain drops fog sunset weather glass",
+            get = { store.weatherGlass }, set = { store.weatherGlass = it })
+        val behind = switchRow("Clock behind the subject", { "The clock tucks behind whoever's in your photo" }, "subject person depth clock behind",
+            get = { store.clockBehind }) { v -> store.clockBehind = v; actions.clockBehindChanged() }
+        photoRows = listOf(change, live, rain, behind)
+        linkRow({ if (actions.liveWallpaperOn()) "Smooth home wallpaper: on" else "Turn on the smooth home wallpaper" },
+            { "No zoom when you swipe home" }, "live wallpaper zoom smooth") { actions.setupLiveWallpaper(report()) }
+        group("LETTERS")
+        pillRow("App font", Fonts.clockNames.toList(), "typeface text letters", faces = { Fonts.clock(it) },
+            get = { store.appFont.coerceIn(0, Fonts.clockNames.size - 1) }) { v -> store.appFont = v; actions.appFontChanged() }
+        pillRow("Clock font", Fonts.clockNames.toList(), "time typeface digits", faces = { Fonts.clock(it) },
+            get = { store.clockFont.coerceIn(0, Fonts.clockNames.size - 1) }, set = { store.clockFont = it })
+        pages.last().col.addView(pages.last().status)
 
-        section("HOME SCREEN INFO")
-        choice("Weather", { if (!store.showWeather) "Off" else if (actions.weatherReady()) "On" else "Needs location" }) {
-            if (store.showWeather && actions.weatherReady()) store.showWeather = false
-            else { store.showWeather = true; actions.requestWeather { status.text = it } }
-        }
-        link({ "Tapping weather opens: " + (actions.appLabel(store.weatherApp) ?: "ask me") }) { saveNames(); actions.pickWeatherApp() }
-        choice("Battery", { if (store.showBattery) "On" else "Off" }) { store.showBattery = !store.showBattery }
-        choice("Daily verse", { arrayOf("Off", "World English Bible", "King James", "NIV")[store.verseMode.coerceIn(0, 3)] }) {
-            // NIV → WEB → KJV → off → NIV
-            store.verseMode = when (store.verseMode) { 3 -> 1; 1 -> 2; 2 -> 0; else -> 3 }
-        }
-        choice("Glucose (Dexcom)", { actions.glucoseState() }) { actions.setupGlucose { status.text = it; refreshAll() } }
-        lowRow = choice("Glucose low line", { "${store.glucoseLow} mg/dL" }) {
-            store.glucoseLow = LOWS[(LOWS.indexOf(store.glucoseLow) + 1).mod(LOWS.size)]
-        }
-        highRow = choice("Glucose high line", { "${store.glucoseHigh} mg/dL" }) {
-            store.glucoseHigh = HIGHS[(HIGHS.indexOf(store.glucoseHigh) + 1).mod(HIGHS.size)]
-        }
-        choice("Now playing", { if (!store.showMusic) "Off" else if (actions.musicReady()) "On" else "Needs access" }) {
-            if (store.showMusic && actions.musicReady()) store.showMusic = false
-            else { store.showMusic = true; actions.requestMusic { status.text = it } }
-        }
-
-        section("GESTURES")
-        choice("Swipe down for notifications", { if (store.swipeDownShade) "On" else "Off" }) { store.swipeDownShade = !store.swipeDownShade }
-        choice("Double-tap to lock", { if (!store.doubleTapLock) "Off" else if (actions.lockReady()) "On" else "Needs access" }) {
-            if (store.doubleTapLock && actions.lockReady()) store.doubleTapLock = false
-            else { store.doubleTapLock = true; actions.requestLock { status.text = it } }
-        }
-        choice("Double-tap the dot: last app", { if (store.doubleTapDot) "On" else "Off" }) { store.doubleTapDot = !store.doubleTapDot }
-
-        section("FEEL")
-        choice("Vibration", { arrayOf("Off", "Light", "Strong")[store.haptics.coerceIn(0, 2)] }) { store.haptics = (store.haptics + 1) % 3 }
-        // "Instant" (4) is gone: Android always animates an app opening now, so it was the same as Fade.
-        choice("Opening apps", { OPEN_NAMES[if (store.openAnim == 4) 2 else store.openAnim.coerceIn(0, OPEN_NAMES.size - 1)] }) {
-            store.openAnim = when (store.openAnim) { 0 -> 1; 1 -> 2; 2, 4 -> 3; 3 -> 5; else -> 0 }
-        }
-        choice("Animation", { arrayOf("Calm", "Normal", "Snappy")[store.animSpeed.coerceIn(0, 2)] }) { store.animSpeed = (store.animSpeed + 1) % 3 }
-
-        section("APPS & UPDATES")
-        link({ "Hidden apps (${store.hidden.size})" }) { saveNames(); hide(); actions.openHidden() }
-        link({ "Web apps (${actions.webAppCount()}) · tap one to delete" }) { saveNames(); hide(); actions.manageWebApps() }
-        link({ "Check for updates" }) { actions.checkUpdates { status.text = it } }
-        link({ "Match home wallpaper to the launcher" }) { actions.matchWallpaper { status.text = it } }
-
-        section("BACKUP")
-        link({ "Save my layout to a file" }) { saveNames(); actions.exportBackup { status.text = it } }
-        link({ "Restore from a file" }) { actions.importBackup { status.text = it } }
-
-        card = null
-        status.typeface = Fonts.body
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        status.setTextColor(Retro.DIM)
-        status.setPadding(0, dp(8), 0, 0)
-        extras.addView(status)
-    }
-
-    fun refreshAll() {
-        refreshers.forEach { it() }
+        // ---- Rings & dot
+        page(2)
+        group("NAMES")
         for (i in 0 until Store.MAX_RINGS) {
-            fieldRows[i].visibility = if (i < store.ringCount) VISIBLE else GONE
-            swatchRows.getOrNull(i)?.visibility = if (i < store.ringCount) VISIBLE else GONE
-            nameDots[i].setColor(Retro.RING[i])
+            val r = nameRow(ringFields[i], i)
+            r.setPadding(0, dp(6), 0, dp(6))
+            ringFieldRows.add(r)
+            addRow(r, "Ring ${i + 1} name", "rename ring name category")
         }
-        for (k in stripeViews.indices) stripeViews[k].setBackgroundColor(Retro.STRIPE[k])
-        photoRow.visibility = if (store.backdrop == 2) VISIBLE else GONE
-        for (v in lookRows) v.visibility = if (store.backdrop == 2) VISIBLE else GONE
-        grainRow.visibility = if (store.backdrop == 1) VISIBLE else GONE // with a photo it's in the live editor
-        val g = actions.glucoseOn()
-        lowRow.visibility = if (g) VISIBLE else GONE
-        highRow.visibility = if (g) VISIBLE else GONE
-        start.background = GradientDrawable().apply { setColor(Retro.RING[0]); cornerRadius = 30f * d }
+        group("RINGS")
+        pillRow("Rings", (3..Store.MAX_RINGS).map { "$it" }, "how many categories",
+            get = { store.ringCount - 3 }, set = { store.ringCount = it + 3 })
+        pillRow("Slots per ring", (5..Store.MAX_SLOTS).map { "$it" }, "apps per ring",
+            get = { store.slotCount - 5 }, set = { store.slotCount = it + 5 })
+        pillRow("Ring size", listOf("Small", "Medium", "Large"), "bigger smaller", get = { store.ringSize.coerceIn(0, 2) }, set = { store.ringSize = it })
+        pillRow("Ring style", listOf("Glass", "Solid", "Outline", "Soft glass", "Glass pane", "Discs only"), "look appearance",
+            get = { store.ringStyle.coerceIn(0, 5) }, set = { store.ringStyle = it })
+        group("COLORS")
+        pillRow("Ring colors", listOf("Retro", "From photo"), "palette colours",
+            sub = { if (store.ringPalette == 1 && !actions.photoColorsReady()) "Pick a photo first" else null },
+            get = { store.ringPalette.coerceIn(0, 1) }) { v -> store.ringPalette = v; actions.ringColorsChanged() }
+        for (i in 0 until Store.MAX_RINGS) addSwatchRow(i)
+        group("THE DOT")
+        pillRow("Quick apps by the dot", listOf("Off", "3", "5"), "shortcuts favorites",
+            get = { when (store.quickCount) { 0 -> 0; 3 -> 1; else -> 2 } }, set = { store.quickCount = intArrayOf(0, 3, 5)[it] })
+        pillRow("Quick app sets", listOf("One", "Two"), "swipe switch second set",
+            sub = { if (store.quickSets == 2) "Swipe the quick arc up or down to switch" else null },
+            get = { store.quickSets.coerceIn(1, 2) - 1 }, set = { store.quickSets = it + 1 })
+        switchRow("Lock layout", { "No accidental swaps" }, "lock protect accidental", get = { store.lockLayout }, set = { store.lockLayout = it })
+        linkRow({ "Fill empty slots with my most-used apps" }, null, "auto fill usage") { actions.fillRings(report()) }
+        linkRow({ "Move the dot" }, null, "position anchor drag") { saveNames(); hide(); actions.moveDot() }
+        linkRow({ "Reset the dot's position" }, null, "anchor default") {
+            store.resetAnchor()
+            actions.settingsChanged()
+            setStatus("The dot's back at the right edge.")
+        }
+        pages.last().col.addView(pages.last().status)
+
+        // ---- Apps & icons
+        page(3)
+        group()
+        pillRow("Icons", Glyph.styleNames.toList(), "themed duotone color letters icon pack",
+            get = { store.iconStyle.coerceIn(0, 3) }, set = { store.iconStyle = it })
+        pillRow("Icon shape", listOf("Inside discs", "Fill the circle"), "round size", get = { store.iconFit.coerceIn(0, 1) }, set = { store.iconFit = it })
+        pillRow("Icon color", listOf("Cream", "Ring color"), "tint", get = { if (store.iconTint) 1 else 0 }, set = { store.iconTint = it == 1 })
+        group("APPS")
+        linkRow({ "Hidden apps (${store.hidden.size})" }, { "Hold an app in the list to change its icon" }, "hide unhide") {
+            saveNames(); hide(); actions.openHidden()
+        }
+        linkRow({ "Web apps (${actions.webAppCount()})" }, { "Tap one to delete it" }, "websites shortcuts pwa") {
+            saveNames(); hide(); actions.manageWebApps()
+        }
+        pages.last().col.addView(pages.last().status)
+
+        // ---- Info
+        page(4)
+        group("WEATHER")
+        switchRow("Weather", { if (store.showWeather && !actions.weatherReady()) "Needs your location" else null }, "temperature forecast",
+            get = { store.showWeather && actions.weatherReady() }) { v ->
+            if (!v) store.showWeather = false else { store.showWeather = true; actions.requestWeather(report()) }
+        }
+        linkRow({ "Tapping weather opens" }, { actions.appLabel(store.weatherApp) ?: "Ask me" }, "weather app") {
+            saveNames(); actions.pickWeatherApp()
+        }
+        group("STATUS")
+        switchRow("Battery", null, "charge power", get = { store.showBattery }, set = { store.showBattery = it })
+        linkRow({ "Glucose (Dexcom)" }, { actions.glucoseState() }, "diabetes cgm sugar blood") { actions.setupGlucose(report()) }
+        val low = sliderRow("Glucose low line", 60, 90, 5, "low alert", { "$it mg/dL" }, get = { store.glucoseLow }, set = { store.glucoseLow = it })
+        val high = sliderRow("Glucose high line", 140, 260, 10, "high alert", { "$it mg/dL" }, get = { store.glucoseHigh }, set = { store.glucoseHigh = it })
+        glucoseRows = listOf(low, high)
+        group("MUSIC")
+        switchRow("Now playing", { if (store.showMusic && !actions.musicReady()) "Needs notification access" else null }, "music song media",
+            get = { store.showMusic && actions.musicReady() }) { v ->
+            if (!v) store.showMusic = false else { store.showMusic = true; actions.requestMusic(report()) }
+        }
+        pages.last().col.addView(pages.last().status)
+
+        // ---- Gestures & feel
+        page(5)
+        group("GESTURES")
+        switchRow("Swipe down for notifications", null, "shade pull down", get = { store.swipeDownShade }, set = { store.swipeDownShade = it })
+        switchRow("Double-tap to lock", { if (store.doubleTapLock && !actions.lockReady()) "Needs accessibility access" else null }, "screen off sleep",
+            get = { store.doubleTapLock && actions.lockReady() }) { v ->
+            if (!v) store.doubleTapLock = false else { store.doubleTapLock = true; actions.requestLock(report()) }
+        }
+        switchRow("Double-tap the dot for the last app", null, "recent previous switch", get = { store.doubleTapDot }, set = { store.doubleTapDot = it })
+        group("FEEL")
+        pillRow("Vibration", listOf("Off", "Light", "Strong"), "haptics buzz", get = { store.haptics.coerceIn(0, 2) }, set = { store.haptics = it })
+        val openVals = intArrayOf(0, 1, 2, 3, 5)
+        pillRow("Opening apps", listOf("Color + name", "Color", "Fade", "Zoom from icon", "Glass zoom"), "launch animation",
+            get = { openVals.indexOf(if (store.openAnim == 4) 2 else store.openAnim).coerceAtLeast(0) }, set = { store.openAnim = openVals[it] })
+        pillRow("Animation", listOf("Calm", "Normal", "Snappy"), "speed motion", get = { store.animSpeed.coerceIn(0, 2) }, set = { store.animSpeed = it })
+        pages.last().col.addView(pages.last().status)
+
+        // ---- Backup & updates
+        page(6)
+        group()
+        linkRow({ "Check for updates" }, { "Version ${Updater.versionName(context)}" }, "update version new") { actions.checkUpdates(report()) }
+        linkRow({ "Match home wallpaper to the launcher" }, null, "wallpaper sync") { actions.matchWallpaper(report()) }
+        group("BACKUP")
+        linkRow({ "Save my layout to a file" }, null, "export backup") { saveNames(); actions.exportBackup(report()) }
+        linkRow({ "Restore from a file" }, null, "import restore") { actions.importBackup(report()) }
+        pages.last().col.addView(pages.last().status)
+        building = null
+        card = null
     }
 
-    private lateinit var lowRow: View
-    private lateinit var highRow: View
-
-    /** One ring: its name in its color, and swatches to pick a color (the first one follows the theme). */
     private fun addSwatchRow(i: Int) {
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -418,14 +805,96 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         box.addView(sw, lp().apply { topMargin = dp(4) })
         refreshers.add {
-            label.text = "${store.name(i)} ring color"
+            label.text = "${store.name(i)} ring"
             label.setTextColor(Retro.RING[i])
             sw.selected = store.ringColor(i)
             sw.autoColor = actions.autoRingColor(i)
-            Unit
         }
         swatchRows.add(box)
-        addRow(box)
+        addRow(box, "Ring ${i + 1} color", "colour swatch ${store.name(i)}")
+    }
+
+    // ================================================================ moving between pages
+
+    private fun openPage(i: Int, highlight: View?) {
+        val p = pages.getOrNull(i) ?: return
+        hideKeyboard()
+        current?.scroll?.visibility = GONE
+        current = p
+        refreshAll()
+        p.scroll.scrollTo(0, 0)
+        p.status.text = ""
+        p.scroll.visibility = VISIBLE
+        val w = width.toFloat().coerceAtLeast(1f)
+        p.scroll.translationX = w * 0.6f
+        p.scroll.alpha = 0f
+        p.scroll.animate().translationX(0f).alpha(1f).setDuration(300L).setInterpolator(DecelerateInterpolator(2.2f)).withEndAction {
+            if (highlight != null) reveal(p, highlight)
+        }.start()
+        hub.animate().translationX(-w * 0.25f).alpha(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
+    }
+
+    private fun closePage() {
+        val p = current ?: return
+        current = null
+        hideKeyboard()
+        val w = width.toFloat().coerceAtLeast(1f)
+        p.scroll.animate().translationX(w * 0.6f).alpha(0f).setDuration(240L).setInterpolator(DecelerateInterpolator(2f))
+            .withEndAction { if (current !== p) p.scroll.visibility = GONE }.start()
+        hub.visibility = VISIBLE
+        hub.animate().translationX(0f).alpha(1f).setDuration(280L).setInterpolator(DecelerateInterpolator(2f)).start()
+    }
+
+    /** Scrolls to a setting you searched for and makes it glow for a moment. */
+    private fun reveal(p: Page, v: View) {
+        val r = Rect()
+        v.getDrawingRect(r)
+        try { p.col.offsetDescendantRectToMyCoords(v, r) } catch (e: Exception) { return }
+        p.scroll.smoothScrollTo(0, max(0, r.top - dp(140)))
+        val glow = GradientDrawable().apply { cornerRadius = 14f * d }
+        val before = v.background
+        v.background = glow
+        val anim = ValueAnimator.ofFloat(0f, 1f, 0f, 0.7f, 0f)
+        anim.duration = 1500L
+        anim.startDelay = 180L
+        anim.addUpdateListener { glow.setColor(Retro.withAlpha(Retro.RING[1], 0.26f * (it.animatedValue as Float))) }
+        anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) { v.background = before }
+        })
+        anim.start()
+    }
+
+    /** Back: out of a search, then out of a page. False when there's nothing left to go back from. */
+    fun back(): Boolean {
+        if (!isShowing || !store.setupDone) return false
+        if (current != null) { closePage(); return true }
+        if (search.text.isNotEmpty()) { search.setText(""); hideKeyboard(); return true }
+        return false
+    }
+
+    private fun hideKeyboard() {
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+        search.clearFocus()
+    }
+
+    // ================================================================ showing
+
+    fun refreshAll() {
+        refreshers.forEach { it() }
+        for (i in 0 until Store.MAX_RINGS) {
+            val on = i < store.ringCount
+            welcomeRows.getOrNull(i)?.visibility = if (on) VISIBLE else GONE
+            ringFieldRows.getOrNull(i)?.visibility = if (on) VISIBLE else GONE
+            swatchRows.getOrNull(i)?.visibility = if (on) VISIBLE else GONE
+        }
+        nameDots.forEachIndexed { k, dot -> dot.setColor(Retro.RING[k % Store.MAX_RINGS]) }
+        for (k in stripeViews.indices) stripeViews[k].setBackgroundColor(Retro.STRIPE[k % Retro.STRIPE.size])
+        val photo = store.backdrop == 2
+        for (v in photoRows) v.visibility = if (photo) VISIBLE else GONE
+        grainRow.visibility = if (store.backdrop == 1) VISIBLE else GONE // with a photo it's in the live editor
+        val g = actions.glucoseOn()
+        for (v in glucoseRows) v.visibility = if (g) VISIBLE else GONE
+        start.background = GradientDrawable().apply { setColor(Retro.RING[0]); cornerRadius = 30f * d }
     }
 
     /** The backdrop photo or its look changed: redo the frosted glass behind Settings. */
@@ -437,44 +906,38 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     /** Settings sits on the same frosted glass as the app list when there's a backdrop photo. */
     private fun applyLook() {
         val src = glassSource?.invoke()
-        if (src != null) {
-            background = GlassDrawable(this, src.first, src.second, 0f, d)
-            for (c in cards) c.background = GradientDrawable().apply {
+        onGlass = src != null
+        background = if (src != null) GlassDrawable(this, src.first, src.second, 0f, d) else GradientDrawable().apply { setColor(Retro.BG) }
+        for (c in cards) c.background = GradientDrawable().apply {
+            cornerRadius = 22f * d
+            if (onGlass) {
                 setColor(Retro.withAlpha(Retro.INK, 0.06f))
                 setStroke(dp(1), Retro.withAlpha(Retro.INK, 0.1f))
-                cornerRadius = 22f * d
+            } else {
+                setColor(Retro.SHEET)
             }
-            // On glass, lines are a faint cream hairline instead of the brown used on the dark sheet.
-            for (v in dividers) v.setBackgroundColor(Retro.withAlpha(Retro.INK, 0.09f))
-            for (v in underlines) v.setBackgroundColor(Retro.withAlpha(Retro.INK, 0.16f))
-        } else {
-            setBackgroundColor(Retro.BG)
-            for (c in cards) c.background = GradientDrawable().apply { setColor(Retro.SHEET); cornerRadius = 22f * d }
-            for (v in dividers) v.setBackgroundColor(Retro.withAlpha(Retro.GUIDE, 0.7f))
-            for (v in underlines) v.setBackgroundColor(Retro.GUIDE)
         }
     }
 
     val isShowing get() = visibility == VISIBLE
 
     fun show(first: Boolean) {
-        title.text = if (first) "Name your\nthree rings." else "Settings"
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (first) 44f else 40f)
-        body.text = if (first) {
-            "Apps start empty. The first time you drag to a slot, you pick what lives there. " +
-                "Hold on a filled slot to swap it. Hold anywhere on the home screen for settings."
-        } else {
-            "RING NAMES"
+        welcome.visibility = if (first) VISIBLE else GONE
+        hub.visibility = if (first) GONE else VISIBLE
+        hub.translationX = 0f
+        hub.alpha = 1f
+        current?.scroll?.visibility = GONE
+        current = null
+        search.setText("")
+        for (i in 0 until Store.MAX_RINGS) {
+            welcomeFields[i].setText(store.rawName(i))
+            ringFields[i].setText(store.rawName(i))
         }
-        start.text = if (first) "Start  →" else "Done"
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (first) 15f else 12f)
-        body.letterSpacing = if (first) 0f else 0.16f
-        for (i in 0 until Store.MAX_RINGS) fields[i].setText(store.rawName(i))
-        extras.visibility = if (first) GONE else VISIBLE
-        status.text = "Version ${Updater.versionName(context)}"
+        hubStatus.text = "Version ${Updater.versionName(context)} · hold the home screen for the quick menu"
         applyLook()
         refreshAll()
-        scrollTo(0, 0)
+        hub.scrollTo(0, 0)
+        welcome.scrollTo(0, 0)
         visibility = VISIBLE
         alpha = 0f
         translationY = 24f * d
@@ -484,23 +947,24 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     fun hide() {
         // Leaving Settings any way (Done, back, home) keeps the ring names you typed.
         if (store.setupDone) saveNames()
-        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
-        animate().alpha(0f).translationY(-16f * d).setDuration(240L).withEndAction { visibility = GONE }.start()
+        hideKeyboard()
+        animate().alpha(0f).translationY(-16f * d).setDuration(240L).withEndAction {
+            visibility = GONE
+            current?.scroll?.visibility = GONE
+            current = null
+            hub.translationX = 0f
+            hub.alpha = 1f
+        }.start()
     }
 
     fun setStatus(text: String) {
-        status.text = text
+        (current?.status ?: hubStatus).text = text
         refreshAll()
     }
 
     private fun saveNames() {
-        for (i in 0 until Store.MAX_RINGS) store.setName(i, fields[i].text?.toString() ?: "")
-    }
-
-    companion object {
-        private val LOWS = intArrayOf(60, 65, 70, 75, 80, 85, 90)
-        private val HIGHS = intArrayOf(140, 160, 180, 200, 220, 250)
-        private val OPEN_NAMES = arrayOf("Color + name", "Color", "Fade", "Zoom from icon", "Instant", "Glass zoom")
+        val src = if (store.setupDone) ringFields else welcomeFields
+        for (i in 0 until Store.MAX_RINGS) store.setName(i, src[i].text?.toString() ?: "")
     }
 
     private fun finish() {
@@ -509,4 +973,152 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         hide()
         actions.onDone()
     }
+
+    // ================================================================ small views
+
+    /** On/off: a pill track with a knob that springs across. */
+    private inner class Switch(ctx: Context) : View(ctx) {
+        private var on = false
+        private var pos = 0f
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var anim: ValueAnimator? = null
+
+        fun set(v: Boolean, animate: Boolean) {
+            val target = if (v) 1f else 0f
+            if (v == on && (pos == target || anim?.isRunning == true)) return
+            on = v
+            anim?.cancel()
+            if (!animate) { pos = target; invalidate(); return }
+            anim = ValueAnimator.ofFloat(pos, target).apply {
+                duration = 260L
+                interpolator = OvershootInterpolator(1.8f)
+                addUpdateListener { pos = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = h / 2f
+            val t = pos.coerceIn(0f, 1f)
+            p.color = Retro.blend(Retro.withAlpha(Retro.INK, 0.2f), Retro.RING[1], t)
+            c.drawRoundRect(0f, 0f, w, h, r, r, p)
+            p.color = Retro.blend(Retro.INK, Retro.BG, t * 0.15f)
+            val kx = r + (w - 2f * r) * pos.coerceIn(-0.1f, 1.1f)
+            c.drawCircle(kx, r, r - 3f * d, p)
+        }
+    }
+
+    /** Pills in a sideways-scrolling row; the chosen one is filled. */
+    private inner class PillRow(options: List<String>, private val faces: ((Int) -> Typeface)?, private val onPick: (Int) -> Unit) : HorizontalScrollView(context) {
+        private val row = LinearLayout(context)
+        private val views = ArrayList<TextView>()
+        private var cur = -1
+
+        init {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+            row.orientation = LinearLayout.HORIZONTAL
+            options.forEachIndexed { i, o ->
+                val t = TextView(context)
+                t.text = o
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                t.setPadding(dp(14), dp(7), dp(14), dp(7))
+                t.setOnClickListener {
+                    if (cur == i) return@setOnClickListener
+                    select(i)
+                    t.animate().scaleX(1.06f).scaleY(1.06f).setDuration(90L).withEndAction {
+                        t.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+                    }.start()
+                    onPick(i)
+                }
+                views.add(t)
+                row.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+            }
+            addView(row)
+        }
+
+        fun select(i: Int) {
+            cur = i
+            for ((k, t) in views.withIndex()) {
+                Controls.paintPill(t, k == i)
+                faces?.let { t.typeface = it(k) }
+            }
+        }
+    }
+
+    /** The magnifier in the search bar. */
+    private inner class SearchGlyph(ctx: Context) : View(ctx) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+        override fun onDraw(c: Canvas) {
+            p.color = Retro.DIM
+            p.strokeWidth = 1.8f * d
+            val r = width * 0.32f
+            c.drawCircle(width * 0.42f, height * 0.42f, r, p)
+            c.drawLine(width * 0.42f + r * 0.7f, height * 0.42f + r * 0.7f, width * 0.92f, height * 0.92f, p)
+        }
+    }
+
+    /** A small line drawing on each tile. */
+    private inner class TileGlyph(ctx: Context, private val kind: Int) : View(ctx) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val accent = Retro.RING[kind % Retro.RING.size]
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 1.8f * d
+            p.color = accent
+            when (kind) {
+                0 -> { // home: a little screen with a clock line
+                    c.drawRoundRect(w * 0.2f, h * 0.06f, w * 0.8f, h * 0.94f, 5f * d, 5f * d, p)
+                    c.drawLine(w * 0.32f, h * 0.28f, w * 0.62f, h * 0.28f, p)
+                    c.drawLine(w * 0.32f, h * 0.4f, w * 0.52f, h * 0.4f, p)
+                }
+                1 -> { // wallpaper: a hill and a sun in a frame
+                    c.drawRoundRect(w * 0.06f, h * 0.16f, w * 0.94f, h * 0.84f, 5f * d, 5f * d, p)
+                    val path = android.graphics.Path()
+                    path.moveTo(w * 0.12f, h * 0.76f); path.lineTo(w * 0.4f, h * 0.46f); path.lineTo(w * 0.6f, h * 0.64f)
+                    path.lineTo(w * 0.72f, h * 0.54f); path.lineTo(w * 0.88f, h * 0.76f)
+                    c.drawPath(path, p)
+                    p.style = Paint.Style.FILL
+                    c.drawCircle(w * 0.7f, h * 0.34f, 2.6f * d, p)
+                }
+                2 -> { // rings: arcs around a dot
+                    for (k in 1..3) c.drawArc(w * 0.5f - k * 4.5f * d, h * 0.5f - k * 4.5f * d, w * 0.5f + k * 4.5f * d, h * 0.5f + k * 4.5f * d,
+                        140f, 120f, false, p)
+                    p.style = Paint.Style.FILL
+                    c.drawCircle(w * 0.5f, h * 0.5f, 2.6f * d, p)
+                }
+                3 -> { // apps: a grid of rounded squares
+                    val s = w * 0.32f
+                    val g = w * 0.1f
+                    for (k in 0..3) {
+                        val x = w * 0.14f + (k % 2) * (s + g)
+                        val y = h * 0.14f + (k / 2) * (s + g)
+                        c.drawRoundRect(x, y, x + s, y + s, 3.5f * d, 3.5f * d, p)
+                    }
+                }
+                4 -> { // info: a drop and a line
+                    c.drawCircle(w * 0.5f, h * 0.5f, w * 0.38f, p)
+                    c.drawLine(w * 0.5f, h * 0.44f, w * 0.5f, h * 0.7f, p)
+                    p.style = Paint.Style.FILL
+                    c.drawCircle(w * 0.5f, h * 0.31f, 1.8f * d, p)
+                }
+                5 -> { // gestures: a finger swipe
+                    c.drawLine(w * 0.18f, h * 0.72f, w * 0.82f, h * 0.28f, p)
+                    c.drawLine(w * 0.82f, h * 0.28f, w * 0.58f, h * 0.28f, p)
+                    c.drawLine(w * 0.82f, h * 0.28f, w * 0.82f, h * 0.52f, p)
+                }
+                else -> { // backup: a box with an arrow
+                    c.drawRoundRect(w * 0.14f, h * 0.44f, w * 0.86f, h * 0.9f, 4f * d, 4f * d, p)
+                    c.drawLine(w * 0.5f, h * 0.1f, w * 0.5f, h * 0.66f, p)
+                    c.drawLine(w * 0.36f, h * 0.24f, w * 0.5f, h * 0.1f, p)
+                    c.drawLine(w * 0.64f, h * 0.24f, w * 0.5f, h * 0.1f, p)
+                }
+            }
+        }
+    }
+
 }
