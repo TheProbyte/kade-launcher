@@ -80,6 +80,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val wallpaperIsBackdrop: Boolean
         /** A short message at the bottom of the screen. */
         fun notice(text: String)
+        /** Opens today's verse in the Bible app (or bible.com). */
+        fun openVerse()
         fun deleteWebApp(app: AppEntry)
     }
 
@@ -132,6 +134,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var sShowBattery = true
     private var sShowMusic = true
     private var sAnyFilled = false
+    private var sVerse: String? = null
+    private var sVerseRef: String? = null
     private val sNames = Array(maxRings) { "" }
     private val sSlot = Array(maxRings) { arrayOfNulls<AppEntry>(maxSlots) }
     private val sFolder = Array(maxRings) { arrayOfNulls<FolderInfo>(maxSlots) }
@@ -162,6 +166,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sShowBattery = p.showBattery
         sShowMusic = p.showMusic
         sAnyFilled = p.anySlotFilled()
+        if (p.verseMode != 0 && p.verseFor == p.verseMode) {
+            sVerse = p.verseText
+            sVerseRef = p.verseRef?.uppercase()
+        } else {
+            sVerse = null
+            sVerseRef = null
+        }
         for (r in 0 until maxRings) {
             sNames[r] = p.name(r)
             for (j in 0 until maxSlots) {
@@ -313,6 +324,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val weatherRect = RectF()
     private val musicRect = RectF()
     private val glucoseRect = RectF()
+    private val verseRect = RectF()
+    // Today's verse, laid out once (rebuilt only when the text, width or font changes).
+    private val versePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private var verseLayout: android.text.StaticLayout? = null
+    private var verseLaidOut = ""
+    private var verseLaidW = 0
     private val tetherDrop = android.graphics.Path()
     private var lastTapTime = 0L
     private var lastTapX = 0f
@@ -744,6 +761,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 musicRect.contains(x, y) -> { buzz(TICK); host.openPlayer(); return }
                 glucoseRect.contains(x, y) -> { buzz(TICK); host.openGlucoseApp(); return }
                 dateRect.contains(x, y) -> { buzz(TICK); host.openCalendar(); return }
+                verseRect.contains(x, y) -> { buzz(TICK); host.openVerse(); return }
             }
         }
         if (sDoubleTapLock && now - lastTapTime < 320L && hypot(x - lastTapX, y - lastTapY) < 60f * d) {
@@ -1650,7 +1668,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f)) *
             (1f - 0.6f * gCardP.value.coerceIn(0f, 1f)) * (1f - 0.6f * mCardP.value.coerceIn(0f, 1f)) * arr
         if (a <= 0.01f) {
-            clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty()
+            clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty(); verseRect.setEmpty()
             return
         }
         refreshTime()
@@ -1776,6 +1794,37 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             y += 34f * d
         } else {
             musicRect.setEmpty()
+        }
+
+        // Today's verse: one quiet line or two in italics, its reference small underneath. Tap: read it.
+        val verse = sVerse
+        if (verse != null) {
+            val w = ((width - 2 * padX) * 0.84f).toInt()
+            versePaint.textSize = 15f * d
+            versePaint.typeface = android.graphics.Typeface.create(Fonts.display, android.graphics.Typeface.ITALIC)
+            if (verseLayout == null || verse != verseLaidOut || w != verseLaidW) {
+                verseLayout = android.text.StaticLayout.Builder.obtain(verse, 0, verse.length, versePaint, w)
+                    .setLineSpacing(3f * d, 1f)
+                    .setMaxLines(3)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+                verseLaidOut = verse
+                verseLaidW = w
+            }
+            val lay = verseLayout!!
+            val vy = y - 4f * d
+            versePaint.color = Retro.withAlpha(Retro.INK, a * 0.78f)
+            c.save()
+            c.translate(padX, vy)
+            lay.draw(c)
+            c.restore()
+            val refY = vy + lay.height + 18f * d
+            hintPaint.color = Retro.withAlpha(Retro.DIM, a)
+            c.drawText(sVerseRef ?: "", padX, refY, hintPaint)
+            verseRect.set(padX - 8f * d, vy - 8f * d, padX + w + 8f * d, refY + 10f * d)
+            y = refY + 36f * d
+        } else {
+            verseRect.setEmpty()
         }
 
         if (!sAnyFilled) {

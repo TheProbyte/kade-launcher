@@ -314,6 +314,26 @@ class Store(ctx: Context) {
         get() = prefs.getString("web_apps", "[]") ?: "[]"
         set(v) = prefs.edit().putString("web_apps", v).apply()
 
+    // Daily verse: 0 off, 1 World English Bible, 2 King James. Today's verse is kept here.
+    var verseMode: Int
+        get() = int("verse_mode", 1)
+        set(v) = setInt("verse_mode", v)
+    var verseDay: Int
+        get() = int("verse_day", 0)
+        set(v) = setInt("verse_day", v)
+    var verseFor: Int
+        get() = int("verse_for", 0)
+        set(v) = setInt("verse_for", v)
+    var verseText: String?
+        get() = prefs.getString("verse_text", null)
+        set(v) = put("verse_text", v)
+    var verseRef: String?
+        get() = prefs.getString("verse_ref", null)
+        set(v) = put("verse_ref", v)
+    var verseUsfm: String?
+        get() = prefs.getString("verse_usfm", null)
+        set(v) = put("verse_usfm", v)
+
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden_apps", emptySet())?.toSet() ?: emptySet()
         set(v) = prefs.edit().putStringSet("hidden_apps", HashSet(v)).apply()

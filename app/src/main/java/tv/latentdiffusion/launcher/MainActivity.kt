@@ -176,6 +176,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         }
         night.update()
         checkWallpaper()
+        DailyVerse.refresh(store) { arc.invalidate() }
         applyStatusBar()
         glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)
@@ -711,6 +712,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
+    override fun openVerse() {
+        val usfm = store.verseUsfm ?: return
+        if (!startSafely(Intent(Intent.ACTION_VIEW, Uri.parse(DailyVerse.link(usfm, store.verseMode))))) toast("No browser or Bible app found.")
+    }
+
     // ---------------------------------------------------------------- web apps
 
     /** Looks the site up (its app name and icon), then asks what to call it and adds it. */
@@ -831,6 +837,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun settingsChanged() {
         Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
+        DailyVerse.refresh(store) { arc.invalidate() }
         night.update()
         matchWallpaperOnce()
         applyStatusBar()
