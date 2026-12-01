@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's own backup: your layout, settings and backdrop photo come back on a new phone. -->
+<full-backup-content>
+    <include domain="sharedpref" path="kade_launcher.xml" />
+    <include domain="file" path="backdrop.jpg" />
+</full-backup-content>

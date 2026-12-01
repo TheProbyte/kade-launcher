@@ -28,11 +28,11 @@ class AppEntry(
     val letter: String = label.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 
     /** A one-color logo mask made from the real icon, for apps that don't ship a themed icon. */
-    var autoGlyph: android.graphics.Bitmap? = null
-    var autoGlyphTried = false
+    @Volatile var autoGlyph: android.graphics.Bitmap? = null
+    @Volatile var autoGlyphTried = false
 
     /** True when the icon is mostly light, so the duotone flips to keep a dark background. */
-    var lightIcon: Boolean? = null
+    @Volatile var lightIcon: Boolean? = null
 }
 
 class AppRepo(private val ctx: Context) {
@@ -42,14 +42,18 @@ class AppRepo(private val ctx: Context) {
     var apps: List<AppEntry> = emptyList()
         private set
 
-    fun reload() {
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var generation = 0
+
+    private fun load(): List<AppEntry> {
         val user = Process.myUserHandle()
         val raw = try {
             launcherApps.getActivityList(null, user)
         } catch (e: Exception) {
             emptyList()
         }
-        val list = raw
+        return raw
             .filter { it.componentName.packageName != ctx.packageName }
             .map { info ->
                 val icon = try { info.getIcon(0) } catch (e: Exception) { null }
@@ -57,9 +61,48 @@ class AppRepo(private val ctx: Context) {
                 AppEntry(info.componentName.flattenToString(), info.label.toString(), info.componentName, user, mono, icon?.mutate())
             }
             .sortedBy { it.label.lowercase() }
+    }
+
+    private fun publish(list: List<AppEntry>) {
         apps = list
         byKey.clear()
         list.forEach { byKey[it.key] = it }
+    }
+
+    /** Loads the app list right away (first start only). */
+    fun reload() = publish(load())
+
+    /**
+     * Reloads in the background (after an install or update) and hands the new list over on the
+     * main thread. Logos already made for apps that didn't change are kept.
+     */
+    fun reloadAsync(changed: Set<String>, done: () -> Unit) {
+        val gen = ++generation
+        val old = HashMap(byKey)
+        worker.execute {
+            val list = load()
+            for (a in list) {
+                if (a.component.packageName in changed) continue
+                val prev = old[a.key] ?: continue
+                if (prev.autoGlyphTried) { a.autoGlyph = prev.autoGlyph; a.autoGlyphTried = true }
+                if (prev.lightIcon != null) a.lightIcon = prev.lightIcon
+            }
+            main.post {
+                if (gen != generation) return@post
+                publish(list)
+                done()
+                prewarm(emptySet())
+            }
+        }
+    }
+
+    /**
+     * Makes every app's logo mask and light/dark check ahead of time, in the background, so the
+     * first time a ring opens nothing stutters. Apps on the home screen go first.
+     */
+    fun prewarm(first: Set<String>) {
+        val list = apps.sortedBy { if (it.key in first) 0 else 1 }
+        worker.execute { for (a in list) Glyph.prepare(a) }
     }
 
     fun get(key: String?): AppEntry? = if (key == null) null else byKey[key]
@@ -94,11 +137,25 @@ object Glyph {
     /** The logo of [app] as a one-color shape (made once, then cached). */
     fun autoGlyph(app: AppEntry): android.graphics.Bitmap? {
         if (!app.autoGlyphTried) {
-            app.autoGlyphTried = true
             app.autoGlyph = try { makeGlyph(app.icon) } catch (e: Exception) { null }
+            app.autoGlyphTried = true
         }
         return app.autoGlyph
     }
+
+    /** Background work: everything the icon styles need, made before it's first drawn. */
+    fun prepare(app: AppEntry) {
+        try {
+            if (!app.autoGlyphTried && app.mono == null) {
+                app.autoGlyph = makeGlyph(app.icon)
+                app.autoGlyphTried = true
+            }
+            if (app.lightIcon == null) app.icon?.let { app.lightIcon = measureLight(it) }
+        } catch (e: Exception) { }
+    }
+
+    /** A private copy of a drawable, so a background thread never fights the screen over its bounds. */
+    private fun copyOf(d: Drawable): Drawable = d.constantState?.newDrawable()?.mutate() ?: d
 
     /** Draws a mask centered at (cx, cy), scaled so every logo comes out the same size. */
     fun drawMask(c: Canvas, mask: android.graphics.Bitmap, cx: Float, cy: Float, discR: Float, color: Int) {
@@ -137,12 +194,11 @@ object Glyph {
         if (!done) {
             val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
             val cv = Canvas(b)
-            val old = icon.bounds
-            icon.setBounds(0, 0, n, n)
-            icon.colorFilter = null
-            icon.alpha = 255
-            icon.draw(cv)
-            icon.bounds = old
+            val ic = copyOf(icon)
+            ic.setBounds(0, 0, n, n)
+            ic.colorFilter = null
+            ic.alpha = 255
+            ic.draw(cv)
             val px = IntArray(n * n)
             b.getPixels(px, 0, n, 0, 0, n, n)
             // Background = median color on a ring just inside the edge.
@@ -285,12 +341,11 @@ object Glyph {
         val n = 24
         val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = Canvas(b)
-        val old = icon.bounds
-        icon.setBounds(0, 0, n, n)
-        icon.colorFilter = null
-        icon.alpha = 255
-        icon.draw(cv)
-        icon.bounds = old
+        val ic = copyOf(icon)
+        ic.setBounds(0, 0, n, n)
+        ic.colorFilter = null
+        ic.alpha = 255
+        ic.draw(cv)
         val px = IntArray(n * n)
         b.getPixels(px, 0, n, 0, 0, n, n)
         var sum = 0.0

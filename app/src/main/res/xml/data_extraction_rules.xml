@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ backup and phone-to-phone transfer: layout, settings and backdrop photo. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="kade_launcher.xml" />
+        <include domain="file" path="backdrop.jpg" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="kade_launcher.xml" />
+        <include domain="file" path="backdrop.jpg" />
+    </device-transfer>
+</data-extraction-rules>

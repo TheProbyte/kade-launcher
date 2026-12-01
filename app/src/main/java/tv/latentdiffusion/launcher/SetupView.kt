@@ -42,7 +42,20 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun lockReady(): Boolean
         fun musicReady(): Boolean
         fun weatherReady(): Boolean
+        fun ringColorsChanged()
+        /** The color a ring gets when you haven't picked one (retro, or from the photo). */
+        fun autoRingColor(ring: Int): Int
+        fun photoColorsReady(): Boolean
+        fun exportBackup(report: (String) -> Unit)
+        fun importBackup(report: (String) -> Unit)
     }
+
+    /** The backdrop photo and its blur, when there is one: Settings sits on the same frosted glass. */
+    var glassSource: (() -> Pair<android.graphics.Bitmap, android.graphics.Bitmap>?)? = null
+    private val cards = ArrayList<LinearLayout>()
+    private val nameDots = ArrayList<GradientDrawable>()
+    private val stripeViews = ArrayList<View>()
+    private val swatchRows = ArrayList<View>()
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -68,7 +81,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
         val stripe = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         Retro.STRIPE.forEach { c ->
-            stripe.addView(View(ctx).apply { setBackgroundColor(c) }, LinearLayout.LayoutParams(dp(34), dp(8)))
+            val v = View(ctx).apply { setBackgroundColor(c) }
+            stripeViews.add(v)
+            stripe.addView(v, LinearLayout.LayoutParams(dp(34), dp(8)))
         }
         content.addView(stripe)
 
@@ -87,9 +102,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         for (i in 0 until Store.MAX_RINGS) {
             val group = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val dot = View(ctx).apply {
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Retro.RING[i]) }
-            }
+            val dotBg = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Retro.RING[i]) }
+            nameDots.add(dotBg)
+            val dot = View(ctx).apply { background = dotBg }
             row.addView(dot, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(14) })
             val f = fields[i]
             f.typeface = Fonts.display
@@ -153,6 +168,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             setPadding(dp(18), dp(4), dp(18), dp(4))
         }
         extras.addView(c, lp())
+        cards.add(c)
         card = c
     }
 
@@ -244,6 +260,11 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         choice("Ring style", { arrayOf("Glass", "Solid", "Outline", "Soft glass", "Glass pane", "Discs only")[store.ringStyle.coerceIn(0, 5)] }) {
             store.ringStyle = (store.ringStyle + 1) % 6
         }
+        choice("Ring colors", { if (store.ringPalette == 1) (if (actions.photoColorsReady()) "From photo" else "From photo (pick a photo)") else "Retro" }) {
+            store.ringPalette = 1 - store.ringPalette.coerceIn(0, 1)
+            actions.ringColorsChanged()
+        }
+        for (i in 0 until Store.MAX_RINGS) addSwatchRow(i)
         choice("Lock layout (no accidental swaps)", { if (store.lockLayout) "On" else "Off" }) { store.lockLayout = !store.lockLayout }
         link({ "Fill empty slots with my most-used apps" }) { actions.fillRings { status.text = it; refreshAll() } }
         link({ "Move the dot" }) { saveNames(); hide(); actions.moveDot() }
@@ -271,6 +292,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         photoRow = link({ "Change backdrop photo" }) { actions.pickPhoto() }
         choice("Status bar on home", { if (store.hideStatusBar) "Hidden" else "Shown" }) { store.hideStatusBar = !store.hideStatusBar }
+        choice("Night mode (warmer, dimmer)", { arrayOf("Off", "After sunset", "Always")[store.nightMode.coerceIn(0, 2)] }) {
+            store.nightMode = (store.nightMode + 1) % 3
+        }
 
         section("HOME SCREEN INFO")
         choice("Weather", { if (!store.showWeather) "Off" else if (actions.weatherReady()) "On" else "Needs location" }) {
@@ -280,6 +304,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         link({ "Tapping weather opens: " + (actions.appLabel(store.weatherApp) ?: "ask me") }) { saveNames(); actions.pickWeatherApp() }
         choice("Battery", { if (store.showBattery) "On" else "Off" }) { store.showBattery = !store.showBattery }
         choice("Glucose (Dexcom)", { actions.glucoseState() }) { actions.setupGlucose { status.text = it; refreshAll() } }
+        lowRow = choice("Glucose low line", { "${store.glucoseLow} mg/dL" }) {
+            store.glucoseLow = LOWS[(LOWS.indexOf(store.glucoseLow) + 1).mod(LOWS.size)]
+        }
+        highRow = choice("Glucose high line", { "${store.glucoseHigh} mg/dL" }) {
+            store.glucoseHigh = HIGHS[(HIGHS.indexOf(store.glucoseHigh) + 1).mod(HIGHS.size)]
+        }
         choice("Now playing", { if (!store.showMusic) "Off" else if (actions.musicReady()) "On" else "Needs access" }) {
             if (store.showMusic && actions.musicReady()) store.showMusic = false
             else { store.showMusic = true; actions.requestMusic { status.text = it } }
@@ -291,11 +321,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             if (store.doubleTapLock && actions.lockReady()) store.doubleTapLock = false
             else { store.doubleTapLock = true; actions.requestLock { status.text = it } }
         }
+        choice("Double-tap the dot: last app", { if (store.doubleTapDot) "On" else "Off" }) { store.doubleTapDot = !store.doubleTapDot }
 
         section("FEEL")
         choice("Vibration", { arrayOf("Off", "Light", "Strong")[store.haptics.coerceIn(0, 2)] }) { store.haptics = (store.haptics + 1) % 3 }
-        choice("Opening apps", { arrayOf("Color + name", "Color", "Fade", "Zoom from icon", "Instant")[store.openAnim.coerceIn(0, 4)] }) {
-            store.openAnim = (store.openAnim + 1) % 5
+        choice("Opening apps", { OPEN_NAMES[store.openAnim.coerceIn(0, OPEN_NAMES.size - 1)] }) {
+            store.openAnim = (store.openAnim + 1) % OPEN_NAMES.size
         }
         choice("Animation", { arrayOf("Calm", "Normal", "Snappy")[store.animSpeed.coerceIn(0, 2)] }) { store.animSpeed = (store.animSpeed + 1) % 3 }
 
@@ -303,6 +334,10 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         link({ "Hidden apps (${store.hidden.size})" }) { saveNames(); hide(); actions.openHidden() }
         link({ "Check for updates" }) { actions.checkUpdates { status.text = it } }
         link({ "Match home wallpaper to the launcher" }) { actions.matchWallpaper { status.text = it } }
+
+        section("BACKUP")
+        link({ "Save my layout to a file" }) { saveNames(); actions.exportBackup { status.text = it } }
+        link({ "Restore from a file" }) { actions.importBackup { status.text = it } }
 
         card = null
         status.typeface = Fonts.body
@@ -314,8 +349,64 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
     fun refreshAll() {
         refreshers.forEach { it() }
-        for (i in 0 until Store.MAX_RINGS) fieldRows[i].visibility = if (i < store.ringCount) VISIBLE else GONE
+        for (i in 0 until Store.MAX_RINGS) {
+            fieldRows[i].visibility = if (i < store.ringCount) VISIBLE else GONE
+            swatchRows.getOrNull(i)?.visibility = if (i < store.ringCount) VISIBLE else GONE
+            nameDots[i].setColor(Retro.RING[i])
+        }
+        for (k in stripeViews.indices) stripeViews[k].setBackgroundColor(Retro.STRIPE[k])
         photoRow.visibility = if (store.backdrop == 2) VISIBLE else GONE
+        val g = actions.glucoseOn()
+        lowRow.visibility = if (g) VISIBLE else GONE
+        highRow.visibility = if (g) VISIBLE else GONE
+        start.background = GradientDrawable().apply { setColor(Retro.RING[0]); cornerRadius = 30f * d }
+    }
+
+    private lateinit var lowRow: View
+    private lateinit var highRow: View
+
+    /** One ring: its name in its color, and swatches to pick a color (the first one follows the theme). */
+    private fun addSwatchRow(i: Int) {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(10))
+        }
+        val label = TextView(context).apply {
+            typeface = Fonts.body
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        box.addView(label)
+        val sw = SwatchRow(context, Retro.SWATCHES) { color ->
+            store.setRingColor(i, color)
+            actions.ringColorsChanged()
+            refreshAll()
+        }
+        box.addView(sw, lp().apply { topMargin = dp(4) })
+        refreshers.add {
+            label.text = "${store.name(i)} ring color"
+            label.setTextColor(Retro.RING[i])
+            sw.selected = store.ringColor(i)
+            sw.autoColor = actions.autoRingColor(i)
+            Unit
+        }
+        swatchRows.add(box)
+        addRow(box)
+    }
+
+    /** Settings sits on the same frosted glass as the app list when there's a backdrop photo. */
+    private fun applyLook() {
+        val src = glassSource?.invoke()
+        if (src != null) {
+            background = GlassDrawable(this, src.first, src.second, 0f, d)
+            for (c in cards) c.background = GradientDrawable().apply {
+                setColor(Retro.withAlpha(Retro.INK, 0.06f))
+                setStroke(dp(1), Retro.withAlpha(Retro.INK, 0.1f))
+                cornerRadius = 22f * d
+            }
+        } else {
+            setBackgroundColor(Retro.BG)
+            for (c in cards) c.background = GradientDrawable().apply { setColor(Retro.SHEET); cornerRadius = 22f * d }
+        }
     }
 
     val isShowing get() = visibility == VISIBLE
@@ -335,6 +426,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         for (i in 0 until Store.MAX_RINGS) fields[i].setText(store.rawName(i))
         extras.visibility = if (first) GONE else VISIBLE
         status.text = "Version ${Updater.versionName(context)}"
+        applyLook()
         refreshAll()
         scrollTo(0, 0)
         visibility = VISIBLE
@@ -355,6 +447,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
     private fun saveNames() {
         for (i in 0 until Store.MAX_RINGS) store.setName(i, fields[i].text?.toString() ?: "")
+    }
+
+    companion object {
+        private val LOWS = intArrayOf(60, 65, 70, 75, 80, 85, 90)
+        private val HIGHS = intArrayOf(140, 160, 180, 200, 220, 250)
+        private val OPEN_NAMES = arrayOf("Color + name", "Color", "Fade", "Zoom from icon", "Instant", "Glass zoom")
     }
 
     private fun finish() {

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.ActivityOptions
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.ContentUris
@@ -53,16 +54,36 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override val glucose: Glucose get() = glucoseImpl
 
     private val timeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) = arc.invalidate()
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_TIME_TICK) arc.invalidate() else arc.timeChanged()
+            night.update()
+        }
     }
 
     private val appsCallback = object : LauncherApps.Callback() {
-        override fun onPackageRemoved(packageName: String?, user: UserHandle?) = refreshApps()
-        override fun onPackageAdded(packageName: String?, user: UserHandle?) = refreshApps()
-        override fun onPackageChanged(packageName: String?, user: UserHandle?) = refreshApps()
-        override fun onPackagesAvailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps()
-        override fun onPackagesUnavailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps()
+        override fun onPackageRemoved(packageName: String?, user: UserHandle?) = refreshApps(packageName)
+        override fun onPackageAdded(packageName: String?, user: UserHandle?) = refreshApps(packageName)
+        override fun onPackageChanged(packageName: String?, user: UserHandle?) = refreshApps(packageName)
+        override fun onPackagesAvailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps(*(packageNames ?: emptyArray()))
+        override fun onPackagesUnavailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps(*(packageNames ?: emptyArray()))
     }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingPackages = HashSet<String>()
+    /** Installs and updates often arrive as a burst of callbacks: reload once, a moment after the last. */
+    private val reloadRunnable = Runnable {
+        val changed = HashSet(pendingPackages)
+        pendingPackages.clear()
+        repo.reloadAsync(changed) {
+            sheet.refresh()
+            arc.dataChanged()
+        }
+    }
+    private lateinit var night: NightOverlay
+    private var wasStopped = false
+    private var photoColors: IntArray? = null
+    private var urgentBuzzedFor = 0L
+    private var pendingReport: ((String) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,9 +94,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
         repo = AppRepo(this)
         repo.reload()
+        repo.prewarm(store.placedKeys())
+        applyRingColors()
         loadBackdrop()
         glanceImpl = Glance(this, store) { if (::arc.isInitialized) arc.invalidate() }
-        glucoseImpl = Glucose(store) { if (::arc.isInitialized) arc.invalidate() }
+        glucoseImpl = Glucose(store) { onGlucose() }
 
         val root = FrameLayout(this)
         arc = ArcView(this, this)
@@ -86,10 +109,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             if (store.backdrop == 2 && p != null && b != null) p to b else null
         }
         setup = SetupView(this, store, this)
+        setup.glassSource = sheet.glassSource
+        night = NightOverlay(this, store)
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))
         root.addView(setup, FrameLayout.LayoutParams(match, match))
         root.addView(sheet, FrameLayout.LayoutParams(match, match))
+        root.addView(night, FrameLayout.LayoutParams(match, match))
         setContentView(root)
 
         if (!store.setupDone) setup.show(first = true)
@@ -120,6 +146,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun onStop() {
         super.onStop()
+        wasStopped = true
         arc.clearReveal()
         glanceImpl.stop()
         glucoseImpl.stop()
@@ -129,6 +156,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun onResume() {
         super.onResume()
         arc.onReturned()
+        if (wasStopped) {
+            wasStopped = false
+            if (!sheet.isOpen && !setup.isShowing) arc.arrive()
+        }
+        night.update()
         applyStatusBar()
         glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)
@@ -182,10 +214,35 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         }
     }
 
-    private fun refreshApps() {
-        repo.reload()
-        sheet.refresh()
+    private fun refreshApps(vararg packages: String?) {
+        packages.forEach { if (it != null) pendingPackages.add(it) }
+        mainHandler.removeCallbacks(reloadRunnable)
+        mainHandler.postDelayed(reloadRunnable, 400L)
+    }
+
+    /** Ring colors: your picks first, then colors from the photo (if chosen), then the retro set. */
+    private fun applyRingColors() {
+        val photo = if (store.ringPalette == 1) photoColors else null
+        val colors = IntArray(Store.MAX_RINGS) { i ->
+            store.ringColor(i).takeIf { it != 0 } ?: photo?.getOrNull(i) ?: Retro.RETRO_RING[i]
+        }
+        Retro.applyRingColors(colors)
+        if (::arc.isInitialized) arc.invalidate()
+    }
+
+    private fun onGlucose() {
+        if (!::arc.isInitialized) return
         arc.invalidate()
+        // Urgently low while you're on the home screen: one gentle double buzz per new reading.
+        val g = glucoseImpl
+        if (g.urgent && g.takenAt != urgentBuzzedFor && hasWindowFocus() && store.haptics != 0) {
+            urgentBuzzedFor = g.takenAt
+            try {
+                getSystemService(android.os.Vibrator::class.java)?.vibrate(
+                    android.os.VibrationEffect.createWaveform(longArrayOf(0, 70, 140, 70), intArrayOf(0, 120, 0, 120), -1),
+                )
+            } catch (e: Exception) { }
+        }
     }
 
     private fun startSafely(i: Intent): Boolean = try {
@@ -213,12 +270,16 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             null
         }
         backdropBlur = null
-        val src = backdrop ?: return
+        val src = backdrop ?: run { photoColors = null; applyRingColors(); return }
         Thread {
             val b = Blur.make(src)
+            val colors = try { PhotoPalette.extract(src) } catch (e: Exception) { null }
             runOnUiThread {
                 if (backdrop === src) {
                     backdropBlur = b
+                    photoColors = colors
+                    applyRingColors()
+                    if (::setup.isInitialized && setup.isShowing) setup.refreshAll()
                     if (::arc.isInitialized) arc.invalidate()
                 }
             }
@@ -240,6 +301,10 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     @Deprecated("Activity result API is fine for a single photo pick")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_EXPORT -> { data?.data?.let { writeBackup(it) }; return }
+            REQ_IMPORT -> { data?.data?.let { readBackup(it) }; return }
+        }
         if (requestCode != REQ_PHOTO) return
         val uri: Uri = data?.data ?: return
         Thread {
@@ -301,7 +366,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun openApp(app: AppEntry, bounds: Rect) {
         store.pushRecent(app.key)
+        store.bumpLaunch(app.key)
         val opts = when (store.openAnim) {
+            5 -> ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, 0)
             3 -> if (bounds.isEmpty) ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, 0)
                  else ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height())
             4 -> ActivityOptions.makeCustomAnimation(this, 0, 0)
@@ -457,6 +524,29 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         glanceImpl.openPlayer()
     }
 
+    override fun lastApp(): AppEntry? {
+        // With usage access we know the app you were really in, even if you got there another way.
+        val ops = getSystemService(AppOpsManager::class.java)
+        val allowed = ops?.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
+        val usm = getSystemService(UsageStatsManager::class.java)
+        if (allowed && usm != null) {
+            try {
+                val byPkg = repo.apps.associateBy { it.component.packageName }
+                val end = System.currentTimeMillis()
+                val events = usm.queryEvents(end - 6L * 3600 * 1000, end)
+                val e = UsageEvents.Event()
+                var last: AppEntry? = null
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(e)
+                    if (e.eventType != UsageEvents.Event.ACTIVITY_RESUMED || e.packageName == packageName) continue
+                    byPkg[e.packageName]?.let { last = it }
+                }
+                if (last != null) return last
+            } catch (e: Exception) { }
+        }
+        return store.recents().asSequence().mapNotNull { repo.get(it) }.firstOrNull()
+    }
+
     override fun openAppInfo(app: AppEntry) {
         startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + app.component.packageName)))
     }
@@ -493,6 +583,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun settingsChanged() {
         Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
+        night.update()
         applyStatusBar()
         if (!store.showMusic) glanceImpl.stopMedia() else glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)
@@ -576,6 +667,88 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun weatherReady(): Boolean = glanceImpl.hasLocation()
 
+    override fun ringColorsChanged() {
+        applyRingColors()
+        sheet.refresh()
+    }
+
+    override fun photoColorsReady(): Boolean = photoColors != null
+
+    override fun autoRingColor(ring: Int): Int =
+        (if (store.ringPalette == 1) photoColors?.getOrNull(ring) else null) ?: Retro.RETRO_RING[ring]
+
+    // ---------------------------------------------------------------- backup to a file
+
+    override fun exportBackup(report: (String) -> Unit) {
+        pendingReport = report
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "kade-launcher-backup.json"), REQ_EXPORT)
+        } catch (e: Exception) {
+            report("Couldn't open the file picker.")
+        }
+    }
+
+    override fun importBackup(report: (String) -> Unit) {
+        pendingReport = report
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*"), REQ_IMPORT)
+        } catch (e: Exception) {
+            report("Couldn't open the file picker.")
+        }
+    }
+
+    private fun writeBackup(uri: Uri) {
+        val prefsJson = store.exportJson()
+        Thread {
+            val msg = try {
+                val root = org.json.JSONObject()
+                    .put("app", "kade-launcher")
+                    .put("format", 1)
+                    .put("savedAt", System.currentTimeMillis())
+                    .put("prefs", prefsJson)
+                if (backdropFile.exists() && backdropFile.length() < 8L * 1024 * 1024) {
+                    root.put("backdrop", android.util.Base64.encodeToString(backdropFile.readBytes(), android.util.Base64.NO_WRAP))
+                }
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(root.toString().toByteArray()) }
+                    ?: throw IllegalStateException("no stream")
+                "Saved. Your rings, slots, folders, colors, settings and photo are in that file (not the Dexcom login)."
+            } catch (e: Exception) {
+                "Couldn't save the backup."
+            }
+            runOnUiThread { pendingReport?.invoke(msg); setup.setStatus(msg) }
+        }.start()
+    }
+
+    private fun readBackup(uri: Uri) {
+        Thread {
+            val root = try {
+                contentResolver.openInputStream(uri)?.use { org.json.JSONObject(it.readBytes().toString(Charsets.UTF_8)) }
+            } catch (e: Exception) { null }
+            val prefs = root?.optJSONObject("prefs")
+            if (root == null || prefs == null || root.optString("app") != "kade-launcher") {
+                runOnUiThread { setup.setStatus("That file isn't a Kade Launcher backup.") }
+                return@Thread
+            }
+            val photo = root.optString("backdrop", "")
+            if (photo.isNotEmpty()) {
+                try { backdropFile.writeBytes(android.util.Base64.decode(photo, android.util.Base64.DEFAULT)) } catch (e: Exception) { }
+            }
+            runOnUiThread {
+                val n = store.importJson(prefs)
+                Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
+                Fonts.init(this, store.appFont)
+                Toast.makeText(this, "Restored $n settings.", Toast.LENGTH_SHORT).show()
+                reopenSettings = true
+                recreate()
+            }
+        }.start()
+    }
+
     override fun fillRings(report: (String) -> Unit) {
         val ops = getSystemService(AppOpsManager::class.java)
         val mode = ops?.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
@@ -613,5 +786,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         private var reopenSettings = false
         private const val REQ_PHOTO = 41
         private const val REQ_LOCATION = 43
+        private const val REQ_EXPORT = 44
+        private const val REQ_IMPORT = 45
     }
 }

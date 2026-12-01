@@ -6,6 +6,12 @@ import android.content.Context
 class Store(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("kade_launcher", Context.MODE_PRIVATE)
 
+    /** Goes up by one on every change, so views can keep a cheap snapshot and refresh it only when needed. */
+    var version = 0
+        private set
+    private val changeListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> version++ }
+    init { prefs.registerOnSharedPreferenceChangeListener(changeListener) }
+
     private fun bool(key: String, def: Boolean) = prefs.getBoolean(key, def)
     private fun setBool(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
     private fun int(key: String, def: Int) = prefs.getInt(key, def)
@@ -81,7 +87,7 @@ class Store(ctx: Context) {
         get() = int("anim_speed", 1)
         set(v) = setInt("anim_speed", v)
 
-    /** How apps open: 0 color + name, 1 color, 2 fade, 3 zoom from icon, 4 instant. */
+    /** How apps open: 0 color + name, 1 color, 2 fade, 3 zoom from icon, 4 instant, 5 glass zoom. */
     var openAnim: Int
         get() = int("open_anim", 0)
         set(v) = setInt("open_anim", v)
@@ -142,6 +148,10 @@ class Store(ctx: Context) {
     var doubleTapLock: Boolean
         get() = bool("double_tap_lock", true)
         set(v) = setBool("double_tap_lock", v)
+    /** Double-tap the dot to jump back to the last app. */
+    var doubleTapDot: Boolean
+        get() = bool("double_tap_dot", true)
+        set(v) = setBool("double_tap_dot", v)
     var lockLayout: Boolean
         get() = bool("lock_layout", false)
         set(v) = setBool("lock_layout", v)
@@ -208,6 +218,86 @@ class Store(ctx: Context) {
     fun anySlotFilled(): Boolean =
         (0 until ringCount).any { r -> (0 until slotCount).any { j -> slot(r, j) != null } } ||
             (0 until MAX_QUICK).any { quick(it) != null }
+
+    /** How many times each app was opened from here (ranks search results). */
+    fun launchCount(key: String): Int = int("uses_$key", 0)
+    fun bumpLaunch(key: String) = setInt("uses_$key", launchCount(key) + 1)
+    fun launchCounts(): Map<String, Int> = prefs.all.filterKeys { it.startsWith("uses_") }
+        .mapNotNull { (k, v) -> (v as? Int)?.let { k.removePrefix("uses_") to it } }.toMap()
+
+    // Glucose lines (mg/dL)
+    var glucoseLow: Int
+        get() = int("glucose_low", 70)
+        set(v) = setInt("glucose_low", v)
+    var glucoseHigh: Int
+        get() = int("glucose_high", 180)
+        set(v) = setInt("glucose_high", v)
+
+    /** 0 off, 1 after sunset, 2 always. */
+    var nightMode: Int
+        get() = int("night_mode", 0)
+        set(v) = setInt("night_mode", v)
+    /** Last known rough location (from the weather), for sunset times. NaN = unknown. */
+    var lastLat: Float
+        get() = prefs.getFloat("last_lat", Float.NaN)
+        set(v) = prefs.edit().putFloat("last_lat", v).apply()
+    var lastLon: Float
+        get() = prefs.getFloat("last_lon", Float.NaN)
+        set(v) = prefs.edit().putFloat("last_lon", v).apply()
+
+    /** Ring colors: 0 retro palette, 1 picked from the backdrop photo. */
+    var ringPalette: Int
+        get() = int("ring_palette", 0)
+        set(v) = setInt("ring_palette", v)
+    /** A color you picked for one ring (0 = automatic). */
+    fun ringColor(ring: Int): Int = int("ring_color_$ring", 0)
+    fun setRingColor(ring: Int, color: Int) = if (color == 0) prefs.edit().remove("ring_color_$ring").apply() else setInt("ring_color_$ring", color)
+
+    /** Everything except the Dexcom login, as JSON (for backing up to a file). */
+    fun exportJson(): org.json.JSONObject {
+        val out = org.json.JSONObject()
+        for ((k, v) in prefs.all) {
+            if (k.startsWith("dexcom_") || k == "weather_cache" || k == "weather_time") continue
+            val o = org.json.JSONObject()
+            when (v) {
+                is Boolean -> o.put("t", "b").put("v", v)
+                is Int -> o.put("t", "i").put("v", v)
+                is Long -> o.put("t", "l").put("v", v)
+                is Float -> o.put("t", "f").put("v", v.toDouble())
+                is String -> o.put("t", "s").put("v", v)
+                is Set<*> -> o.put("t", "set").put("v", org.json.JSONArray(v.map { it.toString() }))
+                else -> continue
+            }
+            out.put(k, o)
+        }
+        return out
+    }
+
+    /** Replaces the layout and settings with a backup (keeps the Dexcom login). Returns how many values were restored. */
+    fun importJson(json: org.json.JSONObject): Int {
+        val e = prefs.edit()
+        for (k in prefs.all.keys) if (!k.startsWith("dexcom_")) e.remove(k)
+        var n = 0
+        for (k in json.keys()) {
+            if (k.startsWith("dexcom_")) continue
+            val o = json.optJSONObject(k) ?: continue
+            when (o.optString("t")) {
+                "b" -> e.putBoolean(k, o.optBoolean("v"))
+                "i" -> e.putInt(k, o.optInt("v"))
+                "l" -> e.putLong(k, o.optLong("v"))
+                "f" -> e.putFloat(k, o.optDouble("v").toFloat())
+                "s" -> e.putString(k, o.optString("v"))
+                "set" -> {
+                    val a = o.optJSONArray("v") ?: continue
+                    e.putStringSet(k, (0 until a.length()).map { a.optString(it) }.toHashSet())
+                }
+                else -> continue
+            }
+            n++
+        }
+        e.commit()
+        return n
+    }
 
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden_apps", emptySet())?.toSet() ?: emptySet()

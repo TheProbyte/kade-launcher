@@ -66,15 +66,50 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
     var lastError: String? = null
         private set
 
+    /** Readings from the last three hours, oldest first: (time ms, mg/dL). */
+    @Volatile var history: List<Pair<Long, Int>> = emptyList()
+        private set
+
+    val low get() = store.glucoseLow
+    val high get() = store.glucoseHigh
+    val fresh get() = value != null && System.currentTimeMillis() - takenAt < 15L * 60 * 1000
+
+    /** Urgently low: under 55, or under the low line and still dropping. */
+    val urgent: Boolean
+        get() {
+            val v = value ?: return false
+            if (!fresh) return false
+            return v < 55 || (v < low && trend in setOf("SingleDown", "DoubleDown", "6", "7"))
+        }
+
+    /** What the home screen shows: "142 →", plus how old it is once it's stale. */
+    fun label(stale: Boolean, ageMin: Int): String {
+        val v = value ?: return "– –"
+        val base = "$v ${arrow(trend)}".trim()
+        return if (stale) "$base  ${ageMin}m" else base
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var session: String? = null
     private var running = false
     @Volatile private var busy = false
-    private val loop = object : Runnable {
-        override fun run() {
-            refresh()
-            if (running) main.postDelayed(this, 5L * 60 * 1000)
+    private val loop = Runnable { refresh() }
+
+    /**
+     * The sensor sends a reading every 5 minutes; ask just after the next one should land
+     * instead of on a fixed clock, so the number is never up to 5 minutes behind.
+     */
+    private fun scheduleNext() {
+        main.removeCallbacks(loop)
+        if (!running) return
+        val now = System.currentTimeMillis()
+        val wait = if (takenAt <= 0L) 5L * 60 * 1000 else {
+            var next = takenAt + 5L * 60 * 1000 + 20_000L
+            while (next - now < 15_000L) next += 5L * 60 * 1000
+            // A reading that's late keeps us checking each minute until it shows up, then we line up again.
+            if (now - takenAt > 6L * 60 * 1000) minOf(next - now, 60_000L) else next - now
         }
+        main.postDelayed(loop, wait.coerceIn(15_000L, 6L * 60 * 1000))
     }
 
     val enabled get() = store.dexcomUser != null && store.dexcomPass != null
@@ -83,7 +118,8 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
         if (running) return
         running = true
         main.removeCallbacks(loop)
-        main.post(loop)
+        // Coming back to the home screen: fetch now only if a newer reading is probably waiting.
+        if (System.currentTimeMillis() - takenAt > 5L * 60 * 1000 + 20_000L || value == null) main.post(loop) else scheduleNext()
     }
 
     fun stop() {
@@ -125,6 +161,7 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
             main.post {
                 onChange()
                 report?.invoke(msg)
+                scheduleNext()
             }
         }.start()
     }
@@ -152,19 +189,33 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
         session = s
     }
 
-    private fun readLatest() {
-        val q = "?sessionId=" + URLEncoder.encode(session, "UTF-8") + "&minutes=1440&maxCount=1"
+    private fun read(minutes: Int, count: Int): JSONArray {
+        val q = "?sessionId=" + URLEncoder.encode(session, "UTF-8") + "&minutes=$minutes&maxCount=$count"
         val body = try {
             post("Publisher/ReadPublisherLatestGlucoseValues$q", "{}")
         } catch (e: IllegalStateException) {
             if ((e.message ?: "").contains("Session", ignoreCase = true)) throw SessionExpired() else throw e
         }
-        val arr = JSONArray(body)
+        return JSONArray(body)
+    }
+
+    private fun timeOf(r: JSONObject) = Regex("\\d+").find(r.optString("WT"))?.value?.toLongOrNull() ?: System.currentTimeMillis()
+
+    private fun readLatest() {
+        // The last three hours in one go: the newest is the number on screen, the rest feed the graph.
+        var arr = read(180, 40)
+        val points = ArrayList<Pair<Long, Int>>()
+        for (k in 0 until arr.length()) {
+            val r = arr.getJSONObject(k)
+            points.add(timeOf(r) to r.optInt("Value"))
+        }
+        history = points.sortedBy { it.first }
+        if (arr.length() == 0) arr = read(1440, 1)
         if (arr.length() == 0) { value = null; return }
         val r = arr.getJSONObject(0)
         value = r.getInt("Value")
         trend = r.opt("Trend")?.toString() ?: ""
-        takenAt = Regex("\\d+").find(r.optString("WT"))?.value?.toLongOrNull() ?: System.currentTimeMillis()
+        takenAt = timeOf(r)
     }
 
     private fun post(path: String, json: String): String {

@@ -32,14 +32,22 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
         private set
     var charging = false
         private set
+    /** "84%", made once when the level changes rather than on every frame. */
+    var batteryText = ""
+        private set
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
             if (i == null) return
             val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-            batteryPct = if (level >= 0 && scale > 0) level * 100 / scale else -1
+            val pct = if (level >= 0 && scale > 0) level * 100 / scale else -1
             val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-            charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+            val chg = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+            // This fires for every small voltage or temperature change; only redraw when what we show changes.
+            if (pct == batteryPct && chg == charging) return
+            batteryPct = pct
+            charging = chg
+            batteryText = "$pct%"
             onChange()
         }
     }
@@ -55,6 +63,9 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
     var trackArtist: String? = null
         private set
     var playing = false
+        private set
+    /** "Title · Artist", ready to draw. */
+    var trackLine = ""
         private set
     private var controller: MediaController? = null
     private val listenerComp = ComponentName(ctx, MediaListener::class.java)
@@ -121,6 +132,8 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
     }
 
     private fun fetch(lat: Double, lon: Double) {
+        store.lastLat = lat.toFloat()
+        store.lastLon = lon.toFloat()
         fetching = true
         val fahrenheit = Locale.getDefault().country in setOf("US", "LR", "MM")
         val url = String.format(
@@ -201,10 +214,16 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
 
     private fun update() {
         val c = controller
-        playing = store.showMusic && c?.playbackState?.state == PlaybackState.STATE_PLAYING
+        val nowPlaying = store.showMusic && c?.playbackState?.state == PlaybackState.STATE_PLAYING
         val md = c?.metadata
-        trackTitle = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
-        trackArtist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+        val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+        // Players report position changes often; only redraw when what's shown changes.
+        if (nowPlaying == playing && title == trackTitle && artist == trackArtist) return
+        playing = nowPlaying
+        trackTitle = title
+        trackArtist = artist
+        trackLine = if (title.isNullOrBlank()) "" else if (artist.isNullOrBlank()) title else "$title · $artist"
         onChange()
     }
 

@@ -18,13 +18,16 @@ android {
     }
 
     // A fixed key so each new build installs over the old one (keeps your slots).
-    // This is a personal sideload key, not a Play Store key.
+    // If the repo has signing secrets (see README → "Private signing key"), the build uses that
+    // private key; otherwise it falls back to the shared key committed here.
+    fun env(name: String) = System.getenv(name)?.takeIf { it.isNotBlank() }
     signingConfigs {
         create("kade") {
-            storeFile = file("app-signing.keystore")
-            storePassword = "kadelauncher"
-            keyAlias = "kade"
-            keyPassword = "kadelauncher"
+            val own = env("KADE_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+            storeFile = own ?: file("app-signing.keystore")
+            storePassword = if (own != null) env("KADE_KEYSTORE_PASSWORD") else "kadelauncher"
+            keyAlias = if (own != null) env("KADE_KEY_ALIAS") ?: "kade" else "kade"
+            keyPassword = if (own != null) env("KADE_KEY_PASSWORD") ?: env("KADE_KEYSTORE_PASSWORD") else "kadelauncher"
         }
     }
 

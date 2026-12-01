@@ -40,7 +40,23 @@ jobs:
           fetch spacemono SpaceMono.ttf
           ls -la app/src/main/assets/fonts
 
+      - name: Use the private signing key (if the repo has one)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/kade-release.keystore"
+            echo "KADE_KEYSTORE=$RUNNER_TEMP/kade-release.keystore" >> "$GITHUB_ENV"
+            echo "Signing with the private key from repo secrets."
+          else
+            echo "No KEYSTORE_B64 secret: signing with the committed key."
+          fi
+
       - name: Build
+        env:
+          KADE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KADE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KADE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease

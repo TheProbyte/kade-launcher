@@ -22,8 +22,28 @@ object Retro {
         Color.parseColor("#C9553F"), // brick
         Color.parseColor("#9AA04A"), // avocado
     )
+    /** The original retro colors, before any photo or custom colors are applied. */
+    val RETRO_RING = RING.copyOf()
     val QUICK = Color.parseColor("#F3E7D3")
     val STRIPE = intArrayOf(Color.parseColor("#8A4B2A"), RING[0], RING[1], RING[2])
+
+    /** Colors to pick from for a ring, all warm-leaning so they sit well together on dark glass. */
+    val SWATCHES = intArrayOf(
+        Color.parseColor("#E2702F"), Color.parseColor("#E8B53A"), Color.parseColor("#3E9E94"),
+        Color.parseColor("#C9553F"), Color.parseColor("#9AA04A"), Color.parseColor("#D9826A"),
+        Color.parseColor("#C98BB0"), Color.parseColor("#7F86C9"), Color.parseColor("#5FA8D3"),
+        Color.parseColor("#6DBE8B"), Color.parseColor("#E0C9A6"), Color.parseColor("#B07B4F"),
+    )
+
+    /** Swaps in new ring colors (and the stripe that follows them). */
+    fun applyRingColors(colors: IntArray) {
+        for (i in RING.indices) RING[i] = colors.getOrElse(i) { RETRO_RING[i] }
+        val hsv = FloatArray(3)
+        Color.colorToHSV(RING[0], hsv)
+        hsv[2] *= 0.61f
+        STRIPE[0] = Color.HSVToColor(hsv)
+        STRIPE[1] = RING[0]; STRIPE[2] = RING[1]; STRIPE[3] = RING[2]
+    }
     val DEFAULT_NAMES = arrayOf("Make", "People", "Everyday", "Watch", "Tools")
 
     fun withAlpha(color: Int, alpha: Float): Int {

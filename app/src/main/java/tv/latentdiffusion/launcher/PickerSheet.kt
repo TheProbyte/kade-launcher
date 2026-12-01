@@ -163,8 +163,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         })
         search.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
+                val q = search.text.toString()
+                val timer = if (mode == Mode.SEARCH) SearchSmarts.timerSeconds(q) else null
                 val first = filtered.firstOrNull()
-                if (first != null) choose(first) else if (mode == Mode.SEARCH) webSearch(search.text.toString())
+                if (timer != null) startTimer(timer)
+                else if (first != null) choose(first) else if (mode == Mode.SEARCH) webSearch(q)
                 true
             } else {
                 false
@@ -479,7 +482,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         hide()
     }
 
-    private fun extraRow(kickerText: String, label: String, color: Int, onTap: () -> Unit) {
+    private fun extraRow(kickerText: String, label: String, color: Int, into: LinearLayout = extrasBox, onTap: () -> Unit) {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), dp(10), dp(4), dp(10))
@@ -501,8 +504,26 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
         })
-        extrasBox.addView(row)
+        into.addView(row)
     }
+
+    private fun startTimer(secs: Int) {
+        val i = Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
+            .putExtra(android.provider.AlarmClock.EXTRA_LENGTH, secs)
+            .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(i)
+            android.widget.Toast.makeText(context, "Timer set: ${SearchSmarts.describeSeconds(secs)}", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "No clock app could set a timer.", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        hide()
+    }
+
+    // Contacts are looked up off the main thread; results only land if the search hasn't changed since.
+    private val contactsWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var contactsGen = 0
 
     private val settingsShortcuts = listOf(
         Triple(listOf("wifi", "wi-fi", "internet", "network"), "Wi-Fi", Settings.ACTION_WIFI_SETTINGS),
@@ -522,8 +543,18 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     private fun buildExtras(q: String) {
         extrasBox.removeAllViews()
+        val gen = ++contactsGen
         if (mode != Mode.SEARCH || q.isBlank()) { extrasBox.visibility = GONE; return }
         val needle = q.trim().lowercase()
+        SearchSmarts.timerSeconds(needle)?.let { secs ->
+            extraRow("TIMER · TAP TO START", SearchSmarts.describeSeconds(secs), Retro.RING[0]) { startTimer(secs) }
+        }
+        SearchSmarts.convert(needle)?.let { text ->
+            extraRow("CONVERT · TAP TO COPY", text, Retro.RING[2]) {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("result", text.substringAfter("= ")))
+                hide()
+            }
+        }
         Calc.eval(needle)?.let { v ->
             val text = Calc.format(v)
             extraRow("MATH · TAP TO COPY", "= $text", Retro.RING[1]) {
@@ -531,33 +562,42 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                 hide()
             }
         }
+        val contactsBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         if (needle.length >= 2) {
             settingsShortcuts.filter { (keys, _, _) -> keys.any { it.startsWith(needle) || needle.startsWith(it) } }.take(2).forEach { (_, label, act) ->
                 extraRow("SETTINGS", label, Retro.RING[2]) { openIntent(Intent(act)) }
             }
+            extrasBox.addView(contactsBox)
             val act = context as? Activity
             if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
-                try {
-                    val uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(q.trim()))
-                    context.contentResolver.query(
-                        uri,
-                        arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.LOOKUP_KEY, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
-                        null, null, null,
-                    )?.use { c ->
-                        var n = 0
-                        while (c.moveToNext() && n < 3) {
-                            val id = c.getLong(0)
-                            val lookup = c.getString(1)
-                            val name = c.getString(2) ?: continue
-                            extraRow("CONTACT", name, Retro.RING[0]) {
+                val resolver = context.contentResolver
+                val query = q.trim()
+                contactsWorker.execute {
+                    val found = ArrayList<Triple<Long, String, String>>()
+                    try {
+                        val uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(query))
+                        resolver.query(
+                            uri,
+                            arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.LOOKUP_KEY, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                            null, null, null,
+                        )?.use { c ->
+                            while (c.moveToNext() && found.size < 3) {
+                                val name = c.getString(2) ?: continue
+                                found.add(Triple(c.getLong(0), c.getString(1) ?: "", name))
+                            }
+                        }
+                    } catch (e: Exception) { }
+                    post {
+                        if (gen != contactsGen) return@post
+                        for ((id, lookup, name) in found) {
+                            extraRow("CONTACT", name, Retro.RING[0], contactsBox) {
                                 openIntent(Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.getLookupUri(id, lookup)))
                             }
-                            n++
                         }
                     }
-                } catch (e: Exception) { }
+                }
             } else if (act != null && !store.contactsDeclined) {
-                extraRow("CONTACTS", "Search your contacts too · tap to allow", Retro.RING[0]) {
+                extraRow("CONTACTS", "Search your contacts too · tap to allow", Retro.RING[0], contactsBox) {
                     act.requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
                 }
             }
@@ -662,9 +702,12 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             else -> repo.apps.filter { it.key !in hidden }
         }
         filtered = if (needle.isEmpty()) base else {
-            val starts = base.filter { it.label.lowercase().startsWith(needle) }
-            val contains = base.filter { !it.label.lowercase().startsWith(needle) && it.label.lowercase().contains(needle) }
-            starts + contains
+            // Fuzzy: "yts" finds YT Studio. Apps you open a lot float up among similar matches.
+            val uses = if (mode == Mode.SEARCH) store.launchCounts() else emptyMap()
+            base.map { it to SearchSmarts.score(it.label, needle) }
+                .filter { it.second >= 0 }
+                .sortedByDescending { it.second + SearchSmarts.useBonus(uses[it.first.key] ?: 0) }
+                .map { it.first }
         }
         adapter.notifyDataSetChanged()
         buildRecents(q)

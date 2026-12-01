@@ -32,22 +32,15 @@ class GlassDrawable(
     private val density: Float,
 ) : Drawable() {
 
-    private val glass = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply {
-            setSaturation(0.55f)
-            postConcat(ColorMatrix(floatArrayOf(
-                0.62f, 0f, 0f, 0f, 18f,
-                0f, 0.62f, 0f, 0f, 16f,
-                0f, 0f, 0.62f, 0f, 13f,
-                0f, 0f, 0f, 1f, 0f,
-            )))
-        })
-    }
+    private val glass = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { colorFilter = SHEET_FILTER }
     private val veil = Paint(Paint.ANTI_ALIAS_FLAG)
     private val grain = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = noise(); alpha = 34 }
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val path = Path()
     private val m = Matrix()
+    private val rect = RectF()
+    private val shader = BitmapShader(blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    private var rimTop = Int.MIN_VALUE
 
     override fun draw(c: Canvas) {
         val b = bounds
@@ -62,24 +55,28 @@ class GlassDrawable(
         m.setTranslate(-sx * f, -sy * f)
         m.postScale(s / f, s / f)
         m.postTranslate(-view.left.toFloat(), -view.top.toFloat())
-        val sh = BitmapShader(blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val sh = shader
         sh.setLocalMatrix(m)
         glass.shader = sh
 
         val r = topRadius
         path.reset()
-        path.addRoundRect(RectF(b), floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
+        rect.set(b)
+        path.addRoundRect(rect, floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
         c.drawPath(path, glass)
-        veil.color = Retro.withAlpha(Retro.BG, 0.38f)
+        veil.color = Retro.withAlpha(Retro.BG, VEIL)
         c.drawPath(path, veil)
         c.drawPath(path, grain)
         veil.color = Retro.withAlpha(Retro.INK, 0.05f)
         c.drawPath(path, veil)
         rim.strokeWidth = 1.3f * density
-        rim.shader = LinearGradient(
-            0f, b.top.toFloat(), 0f, b.top + 90f * density,
-            intArrayOf(Retro.withAlpha(Color.WHITE, 0.45f), Color.TRANSPARENT), null, Shader.TileMode.CLAMP,
-        )
+        if (rimTop != b.top) {
+            rimTop = b.top
+            rim.shader = LinearGradient(
+                0f, b.top.toFloat(), 0f, b.top + 90f * density,
+                intArrayOf(Retro.withAlpha(Color.WHITE, 0.45f), Color.TRANSPARENT), null, Shader.TileMode.CLAMP,
+            )
+        }
         c.drawPath(path, rim)
     }
 
@@ -89,6 +86,20 @@ class GlassDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
     companion object {
+        /** How much dark veil sits over the blurred photo; the same everywhere glass is used. */
+        const val VEIL = 0.38f
+
+        /** The frosted-glass color treatment shared by the app list, Settings, the hold menu and cards. */
+        val SHEET_FILTER = ColorMatrixColorFilter(ColorMatrix().apply {
+            setSaturation(0.55f)
+            postConcat(ColorMatrix(floatArrayOf(
+                0.62f, 0f, 0f, 0f, 18f,
+                0f, 0.62f, 0f, 0f, 16f,
+                0f, 0f, 0.62f, 0f, 13f,
+                0f, 0f, 0f, 1f, 0f,
+            )))
+        })
+
         private var noiseShader: BitmapShader? = null
         fun noise(): BitmapShader {
             noiseShader?.let { return it }
