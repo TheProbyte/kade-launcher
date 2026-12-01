@@ -197,7 +197,21 @@ class LookEditor(
             }
             1 -> {
                 content.addView(pills("Layout", listOf("Tidy", "Classic"), { store.homeLayout }) { store.homeLayout = it; listener.homeChanged() })
-                content.addView(pills("Shade behind text", listOf("Auto", "Soft", "Strong", "Off"), { store.textShade }) { store.textShade = it; listener.homeChanged() })
+                // Auto works it out from the photo; Custom is yours to set.
+                content.addView(pills("Shade behind text", listOf("Auto", "Custom", "Off"), {
+                    when (store.textShade) { 0 -> 0; 3 -> 2; else -> 1 }
+                }) {
+                    store.textShade = when (it) { 0 -> 0; 2 -> 3; else -> 1 }
+                    listener.homeChanged()
+                    buildContent()
+                })
+                if (store.textShade == 1 || store.textShade == 2) {
+                    if (store.textShade == 2) { store.textShade = 1; store.shadeOpacity = 48 }
+                    content.addView(slider("Shade opacity", 5, 80, { store.shadeOpacity }, { "$it%" }) { v, _ ->
+                        store.shadeOpacity = v
+                        listener.homeChanged()
+                    })
+                }
                 content.addView(pills("Clock behind the subject", listOf("Off", "On"), { if (store.clockBehind) 1 else 0 }) {
                     store.clockBehind = it == 1; listener.clockBehindChanged()
                 })

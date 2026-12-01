@@ -54,6 +54,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var iconMenu: IconMenu
     private lateinit var calendar: CalendarPage
     private lateinit var lookEditor: LookEditor
+    private lateinit var widgetBar: WidgetBar
     /** The app whose new icon picture is being picked. */
     private var iconTarget: String? = null
     @Volatile private var backdropBlur: Bitmap? = null
@@ -160,6 +161,16 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             }
         })
         root.addView(lookEditor, FrameLayout.LayoutParams(match, match))
+        widgetBar = WidgetBar(this, store, { sheet.glassSource?.invoke() }, object : WidgetBar.Listener {
+            override fun changed() = arc.invalidate()
+            override fun reset() {
+                HomeWidgets.clear(store)
+                arc.editingWidgets = true // starts again from the built-in layout
+                widgetBar.select(-1)
+            }
+            override fun done() = closeWidgetEditor()
+        })
+        root.addView(widgetBar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
         iconMenu = IconMenu(this, store)
         root.addView(iconMenu, FrameLayout.LayoutParams(match, match))
         sheet.onAppMenu = { app, fromList -> openIconMenu(app, fromList) }
@@ -173,6 +184,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
             when {
+                widgetBar.isOpen -> closeWidgetEditor()
                 iconMenu.isOpen -> iconMenu.hide()
                 lookEditor.isOpen -> lookEditor.hide()
                 calendar.isOpen && !sheet.isOpen && !setup.isShowing -> { if (!calendar.back()) calendar.close() }
@@ -264,6 +276,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         if (late && arc.isOpening) return
         // Home pressed (or swiped) while already home: close whatever is open.
         if (calendar.isOpen) calendar.close()
+        if (widgetBar.isOpen) closeWidgetEditor()
         if (iconMenu.isOpen) iconMenu.hide()
         if (lookEditor.isOpen) lookEditor.hide()
         if (sheet.isOpen) sheet.hide()
@@ -566,6 +579,23 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openCountdown(day: java.time.LocalDate) = calendar.openTo(day)
 
     override fun clockBehindChanged() = updateSubject(true)
+
+    override fun openWidgetEditor() {
+        setup.hide()
+        arc.editingWidgets = true
+        widgetBar.show()
+    }
+
+    private fun closeWidgetEditor() {
+        arc.editingWidgets = false
+        widgetBar.hide()
+    }
+
+    override fun widgetSelected(id: Int) = widgetBar.select(id)
+
+    override fun widgetDragging(on: Boolean) = widgetBar.dragging(on)
+
+    override fun widgetsChanged() {}
 
     override fun openLookEditor() {
         setup.hide()

@@ -57,6 +57,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun clockBehindChanged()
         /** Opens the live look editor over the home screen (Settings steps aside). */
         fun openLookEditor()
+        /** Arrange the home screen's widgets, live (Settings steps aside). */
+        fun openWidgetEditor()
         fun photoIsTall(): Boolean?
     }
 
@@ -285,6 +287,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         link({ "Reset the dot's position" }) { store.resetAnchor(); actions.settingsChanged(); status.text = "Dot moved back to the right edge." }
 
         section("LOOK")
+        link({ "Home widgets: move and style the clock, date, verse…" }) { actions.openWidgetEditor() }
         choice("Icon shape", { if (store.iconFit == 0) "Inside discs" else "Fill circle" }) { store.iconFit = 1 - store.iconFit.coerceIn(0, 1) }
         choice("Icons", { Glyph.styleNames[store.iconStyle.coerceIn(0, 3)] }) { store.iconStyle = (store.iconStyle + 1) % 4 }
         choice("Icon color", { if (store.iconTint) "Ring color" else "Cream" }) { store.iconTint = !store.iconTint }

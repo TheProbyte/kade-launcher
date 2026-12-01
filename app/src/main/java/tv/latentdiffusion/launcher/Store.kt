@@ -445,6 +445,14 @@ class Store(ctx: Context) {
     var homeLayout: Int
         get() = int("home_layout", 0)
         set(v) = setInt("home_layout", v)
+    /** Your home widget layout (JSON; empty = the built-in layout). */
+    var homeWidgetsJson: String
+        get() = prefs.getString("home_widgets", "") ?: ""
+        set(v) = prefs.edit().putString("home_widgets", v).apply()
+    /** Custom shade behind text, as an opacity percent. */
+    var shadeOpacity: Int
+        get() = int("shade_opacity", 35)
+        set(v) = setInt("shade_opacity", v)
     /** Shade busier days darker in the calendar. */
     var calShade: Boolean
         get() = bool("cal_shade", false)
