@@ -1091,6 +1091,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val invM = android.graphics.Matrix()
     private val alignM = android.graphics.Matrix()
     private val glassBase = android.graphics.Matrix()
+    private val glassBase0 = android.graphics.Matrix()
+    // Holding the dot leans you into the photo: it zooms in a touch, glass and all.
+    private var bgZoom = 1f
+    private var bgPx = 0f
+    private var bgPy = 0f
+    private var glassZoomApplied = -1f
     private val fmCache = Paint.FontMetrics()
     private val graphPath = android.graphics.Path()
     private val holdPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
@@ -1160,7 +1166,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 moving = slotSel[i][j].step(dt, now) or moving
             }
         }
+        bgZoom = if (sBackdrop == 2 && !placing) 1f + BG_ZOOM * bloom.value.coerceIn(0f, 1f) else 1f
+        bgPx = (ax + width / 2f) / 2f
+        bgPy = (ay + height / 2f) / 2f
         photoGlass = computePhotoGlass()
+        if (photoGlass) zoomGlass()
         val rs = sRingStyle
         glassOn = photoGlass && (rs == 0 || rs == 3 || rs == 4 || rs == 5)
 
@@ -1218,7 +1228,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 val sy = (bmp.height - sh) / 2f
                 srcRect.set(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt())
                 dstRect.set(0f, 0f, vw, vh)
+                c.save()
+                if (bgZoom != 1f) c.scale(bgZoom, bgZoom, bgPx, bgPy)
                 c.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                c.restore()
                 fill.color = Retro.withAlpha(Retro.BG, 0.55f)
                 c.drawRect(0f, 0f, vw, vh, fill)
             }
@@ -1745,8 +1758,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val sx = (photo.width - vw / s) / 2f
         val sy = (photo.height - vh / s) / 2f
         val f = g.width.toFloat() / photo.width
-        glassBase.setTranslate(-sx * f, -sy * f)
-        glassBase.postScale(s / f, s / f)
+        glassBase0.setTranslate(-sx * f, -sy * f)
+        glassBase0.postScale(s / f, s / f)
+        glassBase.set(glassBase0)
+        glassZoomApplied = -1f
         val shader = BitmapShader(g, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         shader.setLocalMatrix(glassBase)
         glassShader = shader
@@ -1756,6 +1771,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         band.setLocalMatrix(glassBase)
         bandShader = band
         glassPaint.shader = band
+    }
+
+    /** Keeps the frosted glass lined up with the photo while it zooms. */
+    private fun zoomGlass() {
+        if (abs(bgZoom - glassZoomApplied) < 0.0005f) return
+        glassZoomApplied = bgZoom
+        glassBase.set(glassBase0)
+        if (bgZoom != 1f) glassBase.postScale(bgZoom, bgZoom, bgPx, bgPy)
+        glassShader?.setLocalMatrix(glassBase)
+        bandShader?.setLocalMatrix(glassBase)
     }
 
     /**
@@ -2101,6 +2126,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val s0 = max(vw / photo.width, vh / photo.height)
             lensM.setTranslate(-(photo.width - vw / s0) / 2f, -(photo.height - vh / s0) / 2f)
             lensM.postScale(s0, s0)
+            if (bgZoom != 1f) lensM.postScale(bgZoom, bgZoom, bgPx, bgPy)
             val cx = (ax + gx) / 2f
             val cy = (ay + gy) / 2f
             val ang = Math.toDegrees(atan2((gy - ay).toDouble(), (gx - ax).toDouble())).toFloat()
@@ -2482,6 +2508,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         private const val HOLD_GRACE = 260L
         private const val CLOCK_ROLL_MS = 900L
         private const val SWEEP_MS = 700f
+        /** How far the photo zooms in while you hold the dot. */
+        private const val BG_ZOOM = 0.045f
         private val FOLDER_DX = floatArrayOf(-1f, 1f, -1f, 1f)
         private val FOLDER_DY = floatArrayOf(-1f, -1f, 1f, 1f)
         private val PRINT_STARTS = floatArrayOf(250f, 190f, 215f, 160f, 200f, 145f, 185f)

@@ -367,13 +367,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openApp(app: AppEntry, bounds: Rect) {
         store.pushRecent(app.key)
         store.bumpLaunch(app.key)
-        val opts = when (store.openAnim) {
-            5 -> ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, 0)
-            3 -> if (bounds.isEmpty) ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, 0)
-                 else ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height())
-            4 -> ActivityOptions.makeCustomAnimation(this, 0, 0)
-            2 -> ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, 0)
-            else -> ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out)
+        // Android ignores custom fades when an app opens in its own task and slides it in from the
+        // side instead. A "scale up" from the whole screen is honored, and it's a plain crossfade:
+        // the app fades in over whatever we drew (color, glass pane) while the home screen holds still.
+        val opts = if (store.openAnim == 3 && !bounds.isEmpty) {
+            ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height())
+        } else {
+            ActivityOptions.makeScaleUpAnimation(arc, 0, 0, arc.width, arc.height)
         }.toBundle()
         repo.launch(app, bounds, opts)
     }

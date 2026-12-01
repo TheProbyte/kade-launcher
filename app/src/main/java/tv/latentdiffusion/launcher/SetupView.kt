@@ -56,6 +56,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     private val nameDots = ArrayList<GradientDrawable>()
     private val stripeViews = ArrayList<View>()
     private val swatchRows = ArrayList<View>()
+    private val dividers = ArrayList<View>()
+    private val underlines = ArrayList<View>()
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -119,7 +121,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             f.setPadding(0, dp(8), 0, dp(8))
             row.addView(f, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             group.addView(row)
-            group.addView(View(ctx).apply { setBackgroundColor(Retro.GUIDE) },
+            group.addView(View(ctx).apply { setBackgroundColor(Retro.GUIDE); underlines.add(this) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply { marginStart = dp(28) })
             fieldRows.add(group)
             content.addView(group, lp().apply { topMargin = dp(if (i == 0) 28 else 10) })
@@ -175,7 +177,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     private fun addRow(v: View) {
         val c = card ?: extras
         if (c.childCount > 0 && c !== extras) {
-            c.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.GUIDE, 0.7f)) },
+            c.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.GUIDE, 0.7f)); dividers.add(this) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
         }
         c.addView(v, lp())
@@ -325,8 +327,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
 
         section("FEEL")
         choice("Vibration", { arrayOf("Off", "Light", "Strong")[store.haptics.coerceIn(0, 2)] }) { store.haptics = (store.haptics + 1) % 3 }
-        choice("Opening apps", { OPEN_NAMES[store.openAnim.coerceIn(0, OPEN_NAMES.size - 1)] }) {
-            store.openAnim = (store.openAnim + 1) % OPEN_NAMES.size
+        // "Instant" (4) is gone: Android always animates an app opening now, so it was the same as Fade.
+        choice("Opening apps", { OPEN_NAMES[if (store.openAnim == 4) 2 else store.openAnim.coerceIn(0, OPEN_NAMES.size - 1)] }) {
+            store.openAnim = when (store.openAnim) { 0 -> 1; 1 -> 2; 2, 4 -> 3; 3 -> 5; else -> 0 }
         }
         choice("Animation", { arrayOf("Calm", "Normal", "Snappy")[store.animSpeed.coerceIn(0, 2)] }) { store.animSpeed = (store.animSpeed + 1) % 3 }
 
@@ -403,9 +406,14 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
                 setStroke(dp(1), Retro.withAlpha(Retro.INK, 0.1f))
                 cornerRadius = 22f * d
             }
+            // On glass, lines are a faint cream hairline instead of the brown used on the dark sheet.
+            for (v in dividers) v.setBackgroundColor(Retro.withAlpha(Retro.INK, 0.09f))
+            for (v in underlines) v.setBackgroundColor(Retro.withAlpha(Retro.INK, 0.16f))
         } else {
             setBackgroundColor(Retro.BG)
             for (c in cards) c.background = GradientDrawable().apply { setColor(Retro.SHEET); cornerRadius = 22f * d }
+            for (v in dividers) v.setBackgroundColor(Retro.withAlpha(Retro.GUIDE, 0.7f))
+            for (v in underlines) v.setBackgroundColor(Retro.GUIDE)
         }
     }
 
