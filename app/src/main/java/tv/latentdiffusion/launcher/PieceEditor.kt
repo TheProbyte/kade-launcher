@@ -374,9 +374,9 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
             val grow = HomeWidgets.growOf(p)
             val lv = pieces.measure(p)
             if (xDp != null && grow != HomeWidgets.GROW_WIDE && grow != HomeWidgets.GROW_BOTH)
-                p.bw = max(20f, (lv.content.width() + 2f * pieces.padH(p)) / d)
+                p.bw = max(20f, (lv.nw * p.scale + 2f * pieces.padH(p)) / d)
             if (yDp != null && grow != HomeWidgets.GROW_TALL && grow != HomeWidgets.GROW_BOTH)
-                p.bh = max(16f, (lv.content.height() + 2f * pieces.padV(p)) / d)
+                p.bh = max(16f, (lv.nh * p.scale + 2f * pieces.padV(p)) / d)
             syncStretch(p)
         }
         // The pill keeps its top, and the edge it grows from.
@@ -1154,7 +1154,8 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                         if (ww > 20f * d) cw.add(Cand(ww, 0, EDGE, line = v, vert = true))
                     }
                     for (o in others) cw.add(Cand(o.width(), 0, SIZE, a = o))
-                    w = max(20f * d, solve(sa, rawW, 0f, cw, thr))
+                    // Narrower than what's inside shrinks it to fit, down to a point.
+                    w = max(max(20f * d, 2f * pieces.padH(p) + nw0 * p.scale * HomePieces.MIN_FIT), solve(sa, rawW, 0f, cw, thr))
                 }
                 if (mode != FRAME_W) {
                     val rawH = fy - startB.top
@@ -1164,7 +1165,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                         if (hh > 16f * d) ch.add(Cand(hh, 0, EDGE, line = v, vert = false))
                     }
                     for (o in others) ch.add(Cand(o.height(), 0, SIZE, a = o, vert = false))
-                    h = max(16f * d, solve(sb, rawH, 0f, ch, thr))
+                    h = max(max(16f * d, 2f * pieces.padV(p) + nh0 * p.scale * HomePieces.MIN_FIT), solve(sb, rawH, 0f, ch, thr))
                 }
                 p.bw = w / d
                 p.bh = h / d
@@ -1219,7 +1220,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     /** An exact pill sits centred on what's inside; move what's inside so the pill's top stays at [top]. */
     private fun keepTop(p: Piece, top: Float) {
         val lv = pieces.measure(p)
-        val ch = lv.content.height()
+        val ch = lv.nh * p.scale // its own height, not shrunk to fit
         val want = top + p.bh * d / 2f - ch / 2f
         p.y = want / view.height.toFloat().coerceAtLeast(1f)
         pieces.place(p, lv)

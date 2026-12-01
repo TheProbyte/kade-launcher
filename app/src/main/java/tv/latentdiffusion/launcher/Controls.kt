@@ -9,10 +9,13 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
+import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Small shared controls for the glass panels: section labels, pill rows, sliders and swatches. */
@@ -220,20 +223,61 @@ class GlassSlider(
         a.start()
     }
 
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+
+    /** Sitting in something that scrolls up and down right now (so a swipe up shouldn't grab the knob). */
+    private fun inScroller(): Boolean {
+        var v = parent
+        while (v is View) {
+            if (v is ScrollView && (v.canScrollVertically(1) || v.canScrollVertically(-1))) return true
+            v = v.parent
+        }
+        return false
+    }
+
+    private fun startDrag(x: Float) {
+        dragging = true
+        parent?.requestDisallowInterceptTouchEvent(true)
+        adjusting(true)
+        press(true)
+        move(x, false)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                adjusting(true)
-                press(true)
+                downX = e.x
+                downY = e.y
+                dragging = false
+                // In a scrolling list it waits to see which way you're going; otherwise it's yours at once.
+                if (!inScroller()) startDrag(e.x)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging) {
+                    val dx = abs(e.x - downX)
+                    val dy = abs(e.y - downY)
+                    if (dx > slop && dx > dy) startDrag(e.x) else return true
+                }
                 move(e.x, false)
             }
-            MotionEvent.ACTION_MOVE -> move(e.x, false)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                if (!dragging) startDrag(e.x) // a tap puts the knob there
                 move(e.x, true)
                 press(false)
                 adjusting(false)
+                dragging = false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (dragging) {
+                    move(e.x, true)
+                    press(false)
+                    adjusting(false)
+                }
+                dragging = false
             }
         }
         return true

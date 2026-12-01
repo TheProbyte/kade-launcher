@@ -69,6 +69,8 @@ class HomePieces(private val view: View, private val env: Env) {
         /** Its own size at scale 1 (px). */
         var nw = 0f
         var nh = 0f
+        /** Below 1 when an exact pill is smaller than what's inside: it's drawn this much smaller to fit. */
+        var fit = 1f
         /** Nothing to show right now (it's just a placeholder while editing). */
         var empty = false
         val appear = Spring(1f, 260f, 0.62f)
@@ -253,7 +255,8 @@ class HomePieces(private val view: View, private val env: Env) {
                 val sh = if (g != 0) groupShade(p, lv, alpha) else backing(c, p, lv, alpha)
                 if (sh > 0.01f) setShadows(sh)
                 c.translate(inner.left, inner.top)
-                c.scale(p.scale, p.scale)
+                val es = p.scale * lv.fit
+                c.scale(es, es)
                 if (render(c, p, alpha, lv)) moving = true
                 if (sh > 0.01f) clearShadows()
                 c.restore()
@@ -418,6 +421,7 @@ class HomePieces(private val view: View, private val env: Env) {
         }
         val top = p.y * view.height
         lv.content.set(left, top, left + cw, top + ch)
+        lv.fit = 1f
         val c = lv.content
         when {
             p.style == 0 || c.isEmpty -> lv.box.set(c)
@@ -425,13 +429,31 @@ class HomePieces(private val view: View, private val env: Env) {
                 // An exact pill: what's inside sits in it the way it grows (left, middle or right), centred up and down.
                 val fw = p.bw * d
                 val fh = p.bh * d
+                val ph = padH(p)
                 val fl = when (p.align) {
                     1 -> c.centerX() - fw / 2f
-                    2 -> c.right + padH(p) - fw
-                    else -> c.left - padH(p)
+                    2 -> c.right + ph - fw
+                    else -> c.left - ph
                 }
                 val ft = c.centerY() - fh / 2f
                 lv.box.set(fl, ft, fl + fw, ft + fh)
+                // Never spills out: when the pill's smaller than what's inside (a longer song title, 10:00
+                // after 9:59, or you made it narrow), what's inside shrinks to fit. The pill stays exact.
+                val aw = fw - 2f * ph
+                val ah = fh - 2f * padV(p)
+                val f = min(1f, min(if (cw > 0f) aw / cw else 1f, if (ch > 0f) ah / ch else 1f)).coerceAtLeast(MIN_FIT)
+                if (f < 0.999f) {
+                    lv.fit = f
+                    val sw = cw * f
+                    val sh = ch * f
+                    val sl = when (p.align) {
+                        1 -> lv.box.centerX() - sw / 2f
+                        2 -> lv.box.right - ph - sw
+                        else -> lv.box.left + ph
+                    }
+                    val st = lv.box.centerY() - sh / 2f
+                    lv.content.set(sl, st, sl + sw, st + sh)
+                }
             }
             else -> lv.box.set(c.left - padH(p), c.top - padV(p), c.right + padH(p), c.bottom + padV(p))
         }
@@ -1722,8 +1744,9 @@ class HomePieces(private val view: View, private val env: Env) {
      */
     fun tapAction(p: Piece, x: Float, y: Float): String? {
         val lv = live[p.uid] ?: return null
-        val lx = (x - lv.content.left) / p.scale
-        val ly = (y - lv.content.top) / p.scale
+        val es = (p.scale * lv.fit).coerceAtLeast(0.01f)
+        val lx = (x - lv.content.left) / es
+        val ly = (y - lv.content.top) / es
         for (i in lv.hits.indices) {
             if (lv.hits[i].contains(lx, ly)) {
                 val k = lv.keys.getOrElse(i) { "" }
@@ -1765,7 +1788,7 @@ class HomePieces(private val view: View, private val env: Env) {
             val lv = live[p.uid] ?: continue
             val b = lv.content
             val k = (0.72f + 0.28f * lv.appear.value) * (1f + 0.025f * lv.lift.value)
-            out.add(WidgetLayer.Spot(id, b.left + lv.offX, b.top + lv.offY, lv.nw.toInt(), lv.nh.toInt(), p.scale, k,
+            out.add(WidgetLayer.Spot(id, b.left + lv.offX, b.top + lv.offY, lv.nw.toInt(), lv.nh.toInt(), p.scale * lv.fit, k,
                 (a * p.opacity * lv.appear.value).coerceIn(0f, 1f), (lv.nw / d).toInt(), (lv.nh / d).toInt()))
         }
     }
@@ -1939,5 +1962,7 @@ class HomePieces(private val view: View, private val env: Env) {
 
     companion object {
         private const val ROLL_MS = 900L
+        /** The smallest what's inside gets to fit an exact pill. */
+        const val MIN_FIT = 0.3f
     }
 }

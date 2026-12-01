@@ -98,6 +98,10 @@ class WidgetBar(
     private val chipScroll = HorizontalScrollView(ctx)
     private val chips = LinearLayout(ctx)
     private val body = LinearLayout(ctx)
+    /** The body scrolls once it's taller than about a third of the screen, so the piece stays in sight. */
+    private val bodyScroll = CappedScroll(ctx)
+    private val capH = (ctx.resources.displayMetrics.heightPixels * 0.34f).roundToInt()
+    private var bodyKey = ""
 
     var isOpen = false
         private set
@@ -153,7 +157,12 @@ class WidgetBar(
         addView(chipScroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         body.orientation = VERTICAL
-        addView(body, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        bodyScroll.isVerticalScrollBarEnabled = false
+        bodyScroll.overScrollMode = OVER_SCROLL_NEVER
+        bodyScroll.isVerticalFadingEdgeEnabled = true
+        bodyScroll.setFadingEdgeLength(dp(20f))
+        bodyScroll.addView(body, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(bodyScroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     private fun applyPadding() {
@@ -286,6 +295,10 @@ class WidgetBar(
         body.removeAllViews()
         chipScroll.visibility = if (collapsed || adding) GONE else VISIBLE
         body.visibility = if (collapsed) GONE else VISIBLE
+        // The library scrolls on its own; everything else scrolls here past a third of the screen.
+        bodyScroll.cap = if (adding) 0 else capH
+        val key = "$sel|$tabName|$adding"
+        if (key != bodyKey) { bodyKey = key; bodyScroll.scrollTo(0, 0) }
         if (!collapsed) {
             when {
                 adding -> buildLibrary()
@@ -480,6 +493,7 @@ class WidgetBar(
         if (k.text) tabs.add("Letters")
         if (p.type in OPTION_KINDS) tabs.add("Options")
         tabs.add("Size")
+        if (p.style != 0) tabs.add("Pill")
         tabs.add("Place")
         // Stay on the same tab when you pick another piece, if it has one.
         if (tabName.isNotEmpty() && tabName in tabs) tab = tabs.indexOf(tabName)
@@ -495,10 +509,13 @@ class WidgetBar(
         when (tabs[tab]) {
             "Look" -> {
                 body.addView(Controls.pillsRow(context, "Backing", HomeWidgets.STYLES.toList(), p.style, ::tick) { v ->
+                    val had = p.style != 0
                     // A joined pill shares one backing.
                     for (m in listOf(p) + listener.partners(p)) m.style = v
                     if (v == 0) { p.bw = 0f; p.bh = 0f }
                     listener.changed()
+                    // The Pill tab comes and goes with a backing.
+                    if (had != (v != 0)) body.postDelayed({ if (isOpen && selPiece() === p) rebuild(false) }, 180L)
                 })
                 body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, _ ->
                     p.opacity = v / 100f; listener.changed()
@@ -523,6 +540,7 @@ class WidgetBar(
             }
             "Options" -> buildOptions(p)
             "Size" -> buildSize(p)
+            "Pill" -> buildPill(p)
             else -> buildPlace(p)
         }
     }
@@ -624,51 +642,59 @@ class WidgetBar(
             body.addView(stepper("Height", "dp", 1f, k.minH, 1200f,
                 get = { if (p.h > 0f) p.h else max(k.defH, k.minH) }, set = { listener.setStretch(p, null, it) }, slideMax = screenH * 0.6f))
         }
-        if (p.style != 0) {
-            body.addView(Controls.pillsRow(context, "Pill size", listOf("Fits what's inside", "Exact size"), if (p.bw > 0f && p.bh > 0f) 1 else 0, ::tick) { v ->
-                if (v == 1) {
-                    val (w, h) = listener.pillSize(p)
-                    listener.setPill(p, w.roundToInt().toFloat(), h.roundToInt().toFloat())
-                } else {
-                    listener.setPill(p, null, null)
-                }
-                listener.sizeDone()
-                rebuild(true)
+        if (p.style == 0) body.addView(note("Give it a Pill or Glass backing (in Look) for its pill's size and padding."))
+        val others = listener.pieces()?.filter { it.uid != p.uid } ?: emptyList()
+        val texts = others.filter { HomeWidgets.kind(it.type).text || it.type == p.type }
+        if (texts.isNotEmpty()) {
+            body.addView(chipRow("Same text size as", texts) { o ->
+                listener.matchText(p, o); listener.sizeDone(); for (v in values) v()
             })
-            if (p.bw > 0f && p.bh > 0f) {
-                body.addView(stepper("Pill width", "dp", 1f, 20f, 1200f, get = { p.bw }, set = { listener.setPill(p, it, p.bh) }, slideMax = screenW))
-                body.addView(stepper("Pill height", "dp", 1f, 16f, 800f, get = { p.bh }, set = { listener.setPill(p, p.bw, it) }, slideMax = screenH * 0.5f))
+        }
+    }
+
+    /** A pill's own size and the room inside it. */
+    private fun buildPill(p: HomeWidgets.Piece) {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels / d
+        val screenH = dm.heightPixels / d
+        body.addView(Controls.pillsRow(context, "Pill size", listOf("Fits what's inside", "Exact size"), if (p.bw > 0f && p.bh > 0f) 1 else 0, ::tick) { v ->
+            if (v == 1) {
+                val (w, h) = listener.pillSize(p)
+                listener.setPill(p, w.roundToInt().toFloat(), h.roundToInt().toFloat())
+            } else {
+                listener.setPill(p, null, null)
             }
-            body.addView(stepper("Side padding", "dp", 1f, 0f, 60f,
-                get = { listener.padding(p).first }, set = { listener.setPadding(p, it, null) }, slideMax = 40f))
-            body.addView(stepper("Top & bottom padding", "dp", 1f, 0f, 60f,
-                get = { listener.padding(p).second }, set = { listener.setPadding(p, null, it) }, slideMax = 40f))
-            if (p.padX >= 0f || p.padY >= 0f) {
-                body.addView(TextView(context).apply {
-                    text = "Usual padding"
-                    typeface = Fonts.bodyMedium
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    setTextColor(Retro.RING[0])
-                    setPadding(0, dp(10f), 0, dp(2f))
-                    setOnClickListener {
-                        tick()
-                        p.padX = -1f
-                        p.padY = -1f
-                        listener.setPadding(p, null, null)
-                        listener.sizeDone()
-                        rebuild(true)
-                    }
-                })
-            }
-        } else {
-            body.addView(note("Give it a Pill or Glass backing (in Look) to set its pill's exact size."))
+            listener.sizeDone()
+            rebuild(true)
+        })
+        if (p.bw > 0f && p.bh > 0f) {
+            body.addView(stepper("Pill width", "dp", 1f, 20f, 1200f, get = { p.bw }, set = { listener.setPill(p, it, p.bh) }, slideMax = screenW))
+            body.addView(stepper("Pill height", "dp", 1f, 16f, 800f, get = { p.bh }, set = { listener.setPill(p, p.bw, it) }, slideMax = screenH * 0.5f))
+        }
+        body.addView(stepper("Side padding", "dp", 1f, 0f, 60f,
+            get = { listener.padding(p).first }, set = { listener.setPadding(p, it, null) }, slideMax = 40f))
+        body.addView(stepper("Top & bottom padding", "dp", 1f, 0f, 60f,
+            get = { listener.padding(p).second }, set = { listener.setPadding(p, null, it) }, slideMax = 40f))
+        if (p.padX >= 0f || p.padY >= 0f) {
+            body.addView(TextView(context).apply {
+                text = "Usual padding"
+                typeface = Fonts.bodyMedium
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(Retro.RING[0])
+                setPadding(0, dp(10f), 0, dp(2f))
+                setOnClickListener {
+                    tick()
+                    p.padX = -1f
+                    p.padY = -1f
+                    listener.setPadding(p, null, null)
+                    listener.sizeDone()
+                    rebuild(true)
+                }
+            })
         }
         val others = listener.pieces()?.filter { it.uid != p.uid } ?: emptyList()
         if (others.isNotEmpty()) {
             body.addView(chipRow("Same pill size as", others) { o -> listener.matchPill(p, o); listener.sizeDone(); rebuild(true) })
-            body.addView(chipRow("Same text size as", others.filter { HomeWidgets.kind(it.type).text || it.type == p.type }) { o ->
-                listener.matchText(p, o); listener.sizeDone(); for (v in values) v()
-            })
         }
     }
 
@@ -705,32 +731,34 @@ class WidgetBar(
     }
 
     /**
-     * A number with − and + (hold either to keep going — it speeds up), and the number itself
-     * to tap and type an exact value.
+     * A number with a slider under it, − and + at the slider's ends (tap for one step; hold to keep
+     * going, faster as you hold), and the number itself to tap and type an exact value. Two short
+     * lines, so a few of them still leave the home screen in sight.
      */
     @SuppressLint("ClickableViewAccessibility")
     private fun stepper(name: String, unit: String, step: Float, min: Float, maxV: Float, get: () -> Float, set: (Float) -> Unit,
                         slideMax: Float = maxV): View {
         val wrap = LinearLayout(context)
         wrap.orientation = VERTICAL
+        wrap.setPadding(0, dp(8f), 0, 0)
         val row = LinearLayout(context)
         row.orientation = HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        row.setPadding(0, dp(10f), 0, 0)
         wrap.addView(row)
         row.addView(Controls.label(context, name), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val value = TextView(context).apply {
             typeface = Fonts.bodyMedium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(Retro.INK)
             gravity = Gravity.CENTER
-            minWidth = dp(76f)
-            setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
+            minWidth = dp(64f)
+            setPadding(dp(8f), dp(3f), dp(8f), dp(3f))
             background = GradientDrawable().apply {
-                cornerRadius = 12f * d
+                cornerRadius = 10f * d
                 setStroke(dp(1f).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.18f))
             }
         }
+        row.addView(value)
         fun paintValue() { value.text = "${get().roundToInt()} $unit" }
         paintValue()
         values.add { paintValue() }
@@ -742,15 +770,20 @@ class WidgetBar(
                 listener.sizeDone()
             }
         }
+
+        val line = LinearLayout(context)
+        line.orientation = HORIZONTAL
+        line.gravity = Gravity.CENTER_VERTICAL
+        wrap.addView(line, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2f) })
         fun button(label: String, sign: Int): View {
             val t = TextView(context)
             t.text = label
             t.gravity = Gravity.CENTER
             t.typeface = Fonts.bodyMedium
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             t.setTextColor(Retro.INK)
             t.background = GradientDrawable().apply {
-                cornerRadius = 14f * d
+                cornerRadius = 12f * d
                 setColor(Retro.withAlpha(Retro.INK, 0.08f))
                 setStroke(dp(1f).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.2f))
             }
@@ -764,6 +797,7 @@ class WidgetBar(
             }
             val repeat = object : Runnable {
                 override fun run() {
+                    if (held == 0) tick()
                     held++
                     bump()
                     interval = max(28L, (interval * 0.88f).toLong())
@@ -773,30 +807,26 @@ class WidgetBar(
             t.setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        tick()
                         v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(90L).start()
                         held = 0
                         interval = 110L
-                        bump()
                         t.postDelayed(repeat, 380L)
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         t.removeCallbacks(repeat)
                         v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(3f)).start()
-                        listener.sizeDone()
+                        // A tap is one step; a scroll that started here changes nothing.
+                        val tapped = e.actionMasked == MotionEvent.ACTION_UP && held == 0
+                        if (tapped) { tick(); bump() }
+                        if (tapped || held > 0) listener.sizeDone()
                     }
                 }
                 true
             }
-            t.layoutParams = LayoutParams(dp(46f), dp(40f))
+            t.layoutParams = LayoutParams(dp(38f), dp(34f))
             return t
         }
-        row.addView(button("−", -1))
-        row.addView(value, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            leftMargin = dp(8f); rightMargin = dp(8f)
-        })
-        row.addView(button("+", 1))
-        // And a slider, so the number stays in sight while you size it (your thumb's on the slider, not the piece).
+        // A slider between them, so the number stays in sight while you size it (your thumb's on the slider, not the piece).
         val lo = min.roundToInt()
         val hi = max(lo + 1, slideMax.roundToInt())
         val slider = GlassSlider(context, lo, hi, get().roundToInt().coerceIn(lo, hi), ::tick, {}) { v, final ->
@@ -805,7 +835,9 @@ class WidgetBar(
             if (final) listener.sizeDone()
         }
         values.add { slider.set(get().roundToInt().coerceIn(lo, hi)) }
-        wrap.addView(slider, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34f)))
+        line.addView(button("−", -1))
+        line.addView(slider, LayoutParams(0, dp(34f), 1f).apply { leftMargin = dp(4f); rightMargin = dp(4f) })
+        line.addView(button("+", 1))
         return wrap
     }
 
@@ -1010,5 +1042,22 @@ class WidgetBar(
         private val OPTION_KINDS = setOf(HomeWidgets.CLOCK, HomeWidgets.NEXT_EVENT, HomeWidgets.WEEK, HomeWidgets.MOON,
             HomeWidgets.DIVIDER, HomeWidgets.STEPS, HomeWidgets.TEXT, HomeWidgets.BUTTONS)
         private val TINTED = setOf(HomeWidgets.BATTERY, HomeWidgets.GLUCOSE_GRAPH, HomeWidgets.BUTTONS, HomeWidgets.DIVIDER)
+    }
+}
+
+/** A ScrollView that's never taller than [cap] px (0 = no limit). */
+private class CappedScroll(ctx: Context) : android.widget.ScrollView(ctx) {
+    var cap = 0
+        set(v) { if (field != v) { field = v; requestLayout() } }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        var hs = heightMeasureSpec
+        if (cap > 0) {
+            val mode = MeasureSpec.getMode(hs)
+            val size = MeasureSpec.getSize(hs)
+            val lim = if (mode == MeasureSpec.UNSPECIFIED) cap else kotlin.math.min(size, cap)
+            hs = MeasureSpec.makeMeasureSpec(lim, MeasureSpec.AT_MOST)
+        }
+        super.onMeasure(widthMeasureSpec, hs)
     }
 }
