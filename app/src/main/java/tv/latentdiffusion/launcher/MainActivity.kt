@@ -391,13 +391,20 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun glucoseOn(): Boolean = glucoseImpl.enabled
 
+    override fun glucoseState(): String = when {
+        !glucoseImpl.enabled -> "Off"
+        glucoseImpl.lastError != null -> "Needs attention"
+        glucoseImpl.value == null -> "Connecting"
+        else -> "On"
+    }
+
     override fun setupGlucose(report: (String) -> Unit) {
         val theme = android.R.style.Theme_DeviceDefault_Dialog_Alert
         if (glucoseImpl.enabled) {
             android.app.AlertDialog.Builder(this, theme)
                 .setTitle("Dexcom glucose")
-                .setMessage("Signed in as ${store.dexcomUser}.")
-                .setPositiveButton("Refresh now") { _, _ -> glucoseImpl.refresh(report) }
+                .setMessage("Signed in as ${store.dexcomUser}." + (glucoseImpl.lastError?.let { "\n\nLast problem: $it" } ?: ""))
+                .setPositiveButton("Refresh now") { _, _ -> glucoseImpl.refresh { m -> report(m); toast(m) } }
                 .setNegativeButton("Sign out") { _, _ ->
                     glucoseImpl.stop()
                     glucoseImpl.signOut()
@@ -438,11 +445,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 report("Connecting to Dexcom…")
                 glucoseImpl.refresh { msg ->
                     report(msg)
-                    if (glucoseImpl.lastError != null && msg.contains("wrong")) {
-                        glucoseImpl.signOut()
-                    } else {
-                        glucoseImpl.start()
-                    }
+                    toast(msg)
+                    glucoseImpl.start()
                 }
             }
             .setNegativeButton("Cancel", null)

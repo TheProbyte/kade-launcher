@@ -109,10 +109,16 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
                 fetch()
                 lastError = null
                 val v = value
-                if (v == null) "Signed in, but no reading in the last half hour." else "Connected: $v mg/dL ${arrow(trend)}"
+                if (v == null) "Signed in to Dexcom, but there's no reading from the last 24 hours. Check that Share is on in her Dexcom app."
+                else "Connected: $v mg/dL ${arrow(trend)}"
             } catch (e: Exception) {
                 lastError = e.message ?: "couldn't reach Dexcom"
-                "Dexcom: ${lastError}"
+                if ((lastError ?: "").startsWith("wrong")) {
+                    "Dexcom didn't accept that login. Try her Dexcom username instead of her email (or the other way round); " +
+                        "a phone number needs +1 in front. Share must be on with at least one follower."
+                } else {
+                    "Dexcom: $lastError"
+                }
             } finally {
                 busy = false
             }
@@ -147,7 +153,7 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
     }
 
     private fun readLatest() {
-        val q = "?sessionId=" + URLEncoder.encode(session, "UTF-8") + "&minutes=30&maxCount=1"
+        val q = "?sessionId=" + URLEncoder.encode(session, "UTF-8") + "&minutes=1440&maxCount=1"
         val body = try {
             post("Publisher/ReadPublisherLatestGlucoseValues$q", "{}")
         } catch (e: IllegalStateException) {
@@ -178,8 +184,8 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
                 val codeName = try { JSONObject(text).optString("Code") } catch (e: Exception) { "" }
                 throw IllegalStateException(when {
                     codeName.contains("Session") -> "Session expired"
-                    codeName.contains("Password") || codeName.contains("Account") -> "wrong username or password"
-                    codeName.isNotEmpty() -> codeName
+                    codeName.contains("Password") || codeName.contains("AccountNotFound") -> "wrong username or password ($codeName)"
+                    codeName.isNotEmpty() -> codeName + (try { ": " + JSONObject(text).optString("Message") } catch (e: Exception) { "" })
                     else -> "HTTP $code"
                 })
             }

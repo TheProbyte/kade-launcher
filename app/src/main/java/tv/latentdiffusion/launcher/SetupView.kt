@@ -38,6 +38,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun appLabel(key: String?): String?
         fun setupGlucose(report: (String) -> Unit)
         fun glucoseOn(): Boolean
+        fun glucoseState(): String
         fun lockReady(): Boolean
         fun musicReady(): Boolean
         fun weatherReady(): Boolean
@@ -278,7 +279,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         }
         link({ "Tapping weather opens: " + (actions.appLabel(store.weatherApp) ?: "ask me") }) { saveNames(); actions.pickWeatherApp() }
         choice("Battery", { if (store.showBattery) "On" else "Off" }) { store.showBattery = !store.showBattery }
-        choice("Glucose (Dexcom)", { if (actions.glucoseOn()) "On" else "Off" }) { actions.setupGlucose { status.text = it; refreshAll() } }
+        choice("Glucose (Dexcom)", { actions.glucoseState() }) { actions.setupGlucose { status.text = it; refreshAll() } }
         choice("Now playing", { if (!store.showMusic) "Off" else if (actions.musicReady()) "On" else "Needs access" }) {
             if (store.showMusic && actions.musicReady()) store.showMusic = false
             else { store.showMusic = true; actions.requestMusic { status.text = it } }

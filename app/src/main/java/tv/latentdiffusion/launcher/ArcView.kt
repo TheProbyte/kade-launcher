@@ -151,7 +151,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val catP = Array(maxRings) { Spring(0f, 340f, 0.62f) }
     private val catHi = Array(maxRings) { Spring(0f, 520f, 0.55f) }
     private val slotP = Array(maxRings) { Array(maxSlots) { Spring(0f, 320f, 0.58f) } }
-    private val slotSel = Array(maxRings) { Array(maxSlots) { Spring(0f, 560f, 0.5f) } }
+    private val slotSel = Array(maxRings) { Array(maxSlots) { Spring(0f, 420f, 0.38f) } }
+    private val selSince = Array(maxRings) { LongArray(maxSlots) }
+    private var frameNow = 0L
     private val revealFade = Spring(0f, 200f, 1f)
 
     // Moving the dot (from Settings)
@@ -679,7 +681,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             editArmed = false
             if (cat >= 0) {
                 if (slot >= 0) slotSel[cat][slot].to(0f)
-                if (newSlot >= 0) slotSel[cat][newSlot].to(1f)
+                if (newSlot >= 0) {
+                    slotSel[cat][newSlot].to(1f)
+                    selSince[cat][newSlot] = now
+                }
             }
             slot = newSlot
             if (slot >= 0) {
@@ -902,6 +907,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val raw = if (lastFrame == 0L) 1f / 60f else min((now - lastFrame) / 1000f, 1f / 20f)
         val dt = raw * speed
         lastFrame = now
+        frameNow = now
         var moving = false
         moving = bloom.step(dt, now) or moving
         moving = topFade.step(dt, now) or moving
@@ -948,6 +954,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         drawPuck(canvas)
         drawMenu(canvas)
         if (drawReveal(canvas, now)) moving = true
+        if (dragging && cat >= 0 && slot >= 0 && now - selSince[cat][slot] < 700L) moving = true
 
         if (moving) postInvalidateOnAnimation() else lastFrame = 0L
     }
@@ -1090,15 +1097,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         // Glucose (Dexcom): a small drop, the number and its trend arrow. Tap: Dexcom.
         val gl = host.glucose
         val gv = gl.value
-        if (gl.enabled && gv != null) {
+        if (gl.enabled) {
             val afterBattery = if (p.showBattery && g.batteryPct >= 0) {
                 padX + Retro.STRIPE.size * 30f * d + 14f * d + 22f * d + 9f * d + hintPaint.measureText("${g.batteryPct}%") + 18f * d
             } else {
                 padX + Retro.STRIPE.size * 30f * d + 14f * d
             }
-            val ageMin = ((System.currentTimeMillis() - gl.takenAt) / 60000L).toInt()
-            val stale = ageMin >= 15
+            val ageMin = if (gv == null) 0 else ((System.currentTimeMillis() - gl.takenAt) / 60000L).toInt()
+            val stale = gv == null || ageMin >= 15
             val col = when {
+                gv == null -> Retro.INK
                 gv < 70 -> Retro.RING[3]
                 gv > 180 -> Retro.RING[1]
                 else -> Retro.INK
@@ -1118,7 +1126,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.drawPath(tetherDrop, fill)
             datePaint.textSize = 15f * d
             datePaint.color = Retro.withAlpha(col, ga)
-            val txt = "$gv ${Glucose.arrow(gl.trend)}".trim() + if (stale) "  ${ageMin}m" else ""
+            val txt = if (gv == null) "– –" else "$gv ${Glucose.arrow(gl.trend)}".trim() + if (stale) "  ${ageMin}m" else ""
             val tx = dropX + dr + 7f * d
             c.drawText(txt, tx, cy + 5.5f * d, datePaint)
             glucoseRect.set(afterBattery - 8f * d, cy - 18f * d, tx + datePaint.measureText(txt) + 8f * d, cy + 16f * d)
@@ -1381,7 +1389,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             stroke.color = Retro.withAlpha(Retro.blend(Retro.INK, accent, s), a * (0.14f + 0.6f * s))
             stroke.strokeWidth = (1f + 1.5f * s) * d
             c.drawCircle(x, y, r, stroke)
-            glintCircle(c, x, y, r, a)
+            glintCircle(c, x, y, r, a * (1f + 0.6f * s), 1.3f + 0.9f * s)
+            if (s > 0.02f) {
+                // A specular highlight like light on a glass bead.
+                shadowPaint.shader = android.graphics.RadialGradient(
+                    x - r * 0.38f, y - r * 0.42f, r * 0.55f,
+                    intArrayOf(Retro.withAlpha(Color.WHITE, 0.38f * s * a), Color.TRANSPARENT),
+                    null, Shader.TileMode.CLAMP,
+                )
+                c.drawCircle(x - r * 0.38f, y - r * 0.42f, r * 0.55f, shadowPaint)
+            }
         } else {
             fill.color = Retro.withAlpha(Retro.blend(Retro.CHIP, accent, 0.4f * s), a * (if (faint) 0.5f else 1f))
             c.drawCircle(x, y, r, fill)
@@ -1510,8 +1527,28 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 c.drawCircle(at.x, at.y, radius * (0.55f + 0.75f * r01), stroke)
             }
             val scale = 0.35f + 0.65f * rise
+            // Hovered: a soft glow in the ring's color behind the bead.
+            if (sel > 0.02f) {
+                shadowPaint.shader = android.graphics.RadialGradient(
+                    at.x, at.y, radius * 1.9f,
+                    intArrayOf(Retro.withAlpha(Retro.RING[r], 0.42f * sel.coerceIn(0f, 1f) * a), Color.TRANSPARENT),
+                    floatArrayOf(0.45f, 1f), Shader.TileMode.CLAMP,
+                )
+                c.drawCircle(at.x, at.y, radius * 1.9f, shadowPaint)
+            }
             c.save()
             c.scale(scale, scale, at.x, at.y)
+            // Jelly: landing on a bubble makes it wobble (squash one way, then the other) and settle.
+            if (sel > 0.02f) {
+                val t = (frameNow - selSince[r][j]) / 1000f
+                if (t in 0f..0.7f) {
+                    val w = (kotlin.math.exp(-t * 6.5f) * sin(t * 30.0).toFloat()) * 0.13f * sel.coerceIn(0f, 1f)
+                    val ang = Math.toDegrees(atan2((at.y - ay).toDouble(), (at.x - ax).toDouble())).toFloat()
+                    c.rotate(ang, at.x, at.y)
+                    c.scale(1f + w, 1f - w, at.x, at.y)
+                    c.rotate(-ang, at.x, at.y)
+                }
+            }
             val fold = host.slotFolder(r, j)
             if (fold != null) drawFolderCircle(c, fold, at.x, at.y, radius, a, sel, Retro.RING[r])
             else drawAppCircle(c, host.slotApp(r, j), at.x, at.y, radius, a, sel, Retro.RING[r])
