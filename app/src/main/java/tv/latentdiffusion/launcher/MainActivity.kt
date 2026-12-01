@@ -94,7 +94,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         window.setDecorFitsSystemWindows(false)
 
         Glyph.style = store.iconStyle; Glyph.tintRing = store.iconTint; Glyph.overrides = store.iconOverrides()
-        repo = AppRepo(this)
+        repo = AppRepo(this, store)
         repo.reload()
         repo.prewarm(store.placedKeys())
         applyRingColors()
@@ -108,6 +108,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val root = FrameLayout(this)
         arc = ArcView(this, this)
         sheet = PickerSheet(this, repo, store)
+        sheet.onAddWebApp = { url -> addWebApp(url) }
         sheet.glassSource = {
             val p = backdrop
             val b = backdropBlur
@@ -686,6 +687,67 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
+    // ---------------------------------------------------------------- web apps
+
+    /** Looks the site up (its app name and icon), then asks what to call it and adds it. */
+    private fun addWebApp(rawUrl: String) {
+        val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+        val host = Uri.parse(url).host ?: url
+        Toast.makeText(this, "Getting $host ready…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val info = try { WebMeta.fetch(url) } catch (e: Exception) { WebMeta.Info(null, null, null) }
+            runOnUiThread {
+                val dd = resources.displayMetrics.density
+                val box = android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding((24 * dd).toInt(), (8 * dd).toInt(), (24 * dd).toInt(), 0)
+                }
+                if (info.icon != null) {
+                    box.addView(android.widget.ImageView(this).apply { setImageBitmap(info.icon) },
+                        android.widget.LinearLayout.LayoutParams((56 * dd).toInt(), (56 * dd).toInt()).apply { bottomMargin = (8 * dd).toInt() })
+                }
+                val nameField = android.widget.EditText(this).apply {
+                    setText(info.name ?: host.removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() })
+                    isSingleLine = true
+                    selectAll()
+                }
+                box.addView(nameField)
+                android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Add as a web app")
+                    .setMessage("Opens $host full screen in its own window, like an app.")
+                    .setView(box)
+                    .setPositiveButton("Add") { _, _ ->
+                        val name = nameField.text.toString().trim().ifEmpty { host }
+                        val app = WebApps.add(store, name, url)
+                        info.icon?.let { WebApps.saveIcon(this, app.id, it) }
+                        repo.reloadAsync(emptySet()) {
+                            sheet.refresh()
+                            arc.dataChanged()
+                        }
+                        toast("Added \u201C$name\u201D. Swipe up to find it, or put it in a slot.")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }.start()
+    }
+
+    override fun deleteWebApp(app: AppEntry) {
+        if (!app.isWeb) return
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Delete ${app.label}?")
+            .setMessage("Removes this web app from the launcher. Its logins are kept in case you add it again.")
+            .setPositiveButton("Delete") { _, _ ->
+                WebApps.remove(this, store, app.webId)
+                repo.reloadAsync(emptySet()) {
+                    sheet.refresh()
+                    arc.dataChanged()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     override fun lastApp(): AppEntry? {
         // With usage access we know the app you were really in, even if you got there another way.
         val ops = getSystemService(AppOpsManager::class.java)
@@ -693,7 +755,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val usm = getSystemService(UsageStatsManager::class.java)
         if (allowed && usm != null) {
             try {
-                val byPkg = repo.apps.filter { !it.isShortcut }.associateBy { it.component.packageName }
+                val byPkg = repo.apps.filter { !it.isShortcut && !it.isWeb }.associateBy { it.component.packageName }
                 val end = System.currentTimeMillis()
                 val events = usm.queryEvents(end - 6L * 3600 * 1000, end)
                 val e = UsageEvents.Event()
@@ -925,7 +987,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val placed = store.placedKeys()
         val hidden = store.hidden
         val ranked = repo.apps
-            .filter { it.key !in placed && it.key !in hidden && !it.isShortcut }
+            .filter { it.key !in placed && it.key !in hidden && !it.isShortcut && !it.isWeb }
             .map { it to (stats[it.component.packageName]?.totalTimeInForeground ?: 0L) }
             .filter { it.second > 60_000L }
             .sortedByDescending { it.second }

@@ -309,6 +309,11 @@ class Store(ctx: Context) {
         return n
     }
 
+    /** Websites added as apps (see WebApps), as JSON. */
+    var webAppsJson: String
+        get() = prefs.getString("web_apps", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("web_apps", v).apply()
+
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden_apps", emptySet())?.toSet() ?: emptySet()
         set(v) = prefs.edit().putStringSet("hidden_apps", HashSet(v)).apply()

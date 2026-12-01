@@ -50,6 +50,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- A website added as an app: full screen, its own entry in recents (one per web app). -->
+        <activity
+            android:name=".WebAppActivity"
+            android:exported="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity=""
+            android:theme="@style/WebAppTheme"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density" />
+
         <!-- Accepts shortcuts pinned to the home screen (web apps added from Chrome, etc.). -->
         <activity
             android:name=".PinActivity"

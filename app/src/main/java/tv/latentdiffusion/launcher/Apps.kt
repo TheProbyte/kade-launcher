@@ -27,8 +27,12 @@ class AppEntry(
     /** For a pinned shortcut (a web app added from Chrome, etc.): its id and the app that made it. */
     val shortcutId: String? = null,
     val shortcutPkg: String? = null,
+    /** For a website added as an app: its id and address. */
+    val webId: Int = 0,
+    val webUrl: String? = null,
 ) {
     val isShortcut get() = shortcutId != null
+    val isWeb get() = webUrl != null
 
     val letter: String = label.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 
@@ -44,7 +48,7 @@ class AppEntry(
     @Volatile var bgTried = false
 }
 
-class AppRepo(private val ctx: Context) {
+class AppRepo(private val ctx: Context, private val store: Store) {
     private val launcherApps = ctx.getSystemService(LauncherApps::class.java)
     private val byKey = HashMap<String, AppEntry>()
 
@@ -69,7 +73,17 @@ class AppRepo(private val ctx: Context) {
                 val mono = (icon as? AdaptiveIconDrawable)?.monochrome?.mutate()
                 AppEntry(info.componentName.flattenToString(), info.label.toString(), info.componentName, user, mono, icon?.mutate())
             }
-        return (apps + pinnedShortcuts(user)).sortedBy { it.label.lowercase() }
+        return (apps + pinnedShortcuts(user) + webApps(user)).sortedBy { it.label.lowercase() }
+    }
+
+    /** Websites added as apps: they open full screen in the launcher's own web window. */
+    private fun webApps(user: UserHandle): List<AppEntry> {
+        val comp = ComponentName(ctx, WebAppActivity::class.java)
+        return WebApps.list(store).map { w ->
+            val bmp = try { WebApps.loadIcon(ctx, w.id) } catch (e: Exception) { null }
+            val icon = bmp?.let { android.graphics.drawable.BitmapDrawable(ctx.resources, it) }
+            AppEntry(w.key, w.name, comp, user, null, icon, webId = w.id, webUrl = w.url)
+        }
     }
 
     /**
@@ -200,6 +214,14 @@ class AppRepo(private val ctx: Context) {
      * options for any reason, it tries again plainly, so an app always opens.
      */
     fun launch(app: AppEntry, bounds: Rect?, opts: Bundle?, noSystemAnimation: Boolean = false) {
+        if (app.isWeb) {
+            try {
+                ctx.startActivity(WebApps.launchIntent(ctx, WebApp(app.webId, app.label, app.webUrl!!)))
+            } catch (e: Exception) {
+                Toast.makeText(ctx, "Couldn't open ${app.label}", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         if (app.isShortcut) {
             try {
                 launcherApps.startShortcut(app.shortcutPkg!!, app.shortcutId!!, bounds, opts, app.user)

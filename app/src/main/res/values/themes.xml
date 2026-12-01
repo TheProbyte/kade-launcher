@@ -12,4 +12,13 @@
         <item name="android:textColorPrimary">@color/ink</item>
         <item name="android:textColorHint">@color/dim</item>
     </style>
+
+    <style name="WebAppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">@color/orange</item>
+    </style>
 </resources>

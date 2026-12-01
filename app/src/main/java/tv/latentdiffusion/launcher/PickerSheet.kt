@@ -74,6 +74,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     private var mode = Mode.PICK
     private var onChoose: ((AppEntry) -> Unit)? = null
+    /** Set by the home screen: adds a typed web address as a web app. */
+    var onAddWebApp: ((String) -> Unit)? = null
     private var onClear: (() -> Unit)? = null
     private var filtered: List<AppEntry> = emptyList()
 
@@ -606,7 +608,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         val raw = q.trim()
         if (Regex("^(https?://)?([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(:\\d+)?(/\\S*)?$").matches(raw)) {
             val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
-            extraRow("WEBSITE · THEN ⋮ → ADD TO HOME SCREEN FOR A WEB APP", raw, Retro.RING[2]) {
+            extraRow("ADD AS A WEB APP", raw, Retro.RING[0]) {
+                hide()
+                onAddWebApp?.invoke(url)
+            }
+            extraRow("OPEN WEBSITE", raw, Retro.RING[2]) {
                 openIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             }
         }

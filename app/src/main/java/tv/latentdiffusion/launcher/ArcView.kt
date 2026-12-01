@@ -80,6 +80,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val wallpaperIsBackdrop: Boolean
         /** A short message at the bottom of the screen. */
         fun notice(text: String)
+        fun deleteWebApp(app: AppEntry)
     }
 
     class FolderInfo(val id: Int, val name: String, val apps: List<AppEntry>)
@@ -2761,7 +2762,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             buildMenu()
             invalidate()
         }
-        add("App info") { closeMenu(); host.openAppInfo(m.app) }
+        if (m.app.isWeb) add("Delete web app") { closeMenu(); host.deleteWebApp(m.app) }
+        else add("App info") { closeMenu(); host.openAppInfo(m.app) }
         add("Remove") {
             closeMenu()
             if (m.quick >= 0) host.clearQuick(m.quick) else host.clearSlot(m.ring, m.slot)

@@ -169,17 +169,20 @@ class SwatchRow(ctx: Context, private val colors: IntArray, private val onPick: 
     var autoColor = Retro.RING[0]
         set(v) { field = v; invalidate() }
 
-    private fun perRow(w: Int) = max(1, ((w + gap) / (size + gap)).toInt())
+    /** Room around the swatches for the selection ring, so it's never clipped at the edges. */
+    private val inset = 7f * d
+
+    private fun perRow(w: Int) = max(1, ((w - 2 * inset + gap) / (size + gap)).toInt())
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val rows = (colors.size + 1 + perRow(w) - 1) / perRow(w)
-        setMeasuredDimension(w, (rows * (size + gap) + gap).toInt())
+        setMeasuredDimension(w, (rows * (size + gap) - gap + 2 * inset + 6f * d).toInt())
     }
 
     private fun center(k: Int): Pair<Float, Float> {
         val n = perRow(width)
-        return (size / 2f + (k % n) * (size + gap)) to (gap + size / 2f + (k / n) * (size + gap))
+        return (inset + size / 2f + (k % n) * (size + gap)) to (inset + 3f * d + size / 2f + (k / n) * (size + gap))
     }
 
     override fun onDraw(c: Canvas) {
