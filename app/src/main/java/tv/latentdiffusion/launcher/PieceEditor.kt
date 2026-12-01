@@ -850,7 +850,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
                 val o = cd.a ?: return
                 line.color = Retro.withAlpha(pink, 0.85f * a)
                 if (across) c.drawLine(cd.v, min(me.top, o.top) - 10f * d, cd.v, max(me.bottom, o.bottom) + 10f * d, line)
-                else c.drawLine(min(me.left, o.left) - 10f * d, cd.v, max(me.right, o.right) + 10f * d, line)
+                else c.drawLine(min(me.left, o.left) - 10f * d, cd.v, max(me.right, o.right) + 10f * d, cd.v, line)
             }
             EQUAL -> {
                 val ra = cd.a ?: return
