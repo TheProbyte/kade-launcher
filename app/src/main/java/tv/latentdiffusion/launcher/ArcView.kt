@@ -279,8 +279,30 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     // An open folder (let go on a folder slot): its apps sit on the slot arc; tap one to open.
     private var folder: FolderInfo? = null
     private var folderRing = 0
+    private var folderSlot = 0
     private val folderP = Spring(0f, 320f, 0.7f)
     private var folderDown = -1
+    // Spring-loaded: hold a folder slot for a moment mid-drag and it opens under your thumb;
+    // keep sliding to pick one of its apps and let go to open it.
+    private var folderInDrag = false
+    private var folderSel = -1
+    private val folderSelS = Array(maxSlots) { Spring(0f, 420f, 0.38f) }
+    private val folderSelSince = LongArray(maxSlots)
+    private val folderEditRect = RectF()
+    private var folderEditDown = false
+    private val folderRunnable = Runnable {
+        if (dragging && !folderInDrag && cat >= 0 && slot >= 0) {
+            val f = folderAt(cat, slot)
+            if (f != null && f.apps.isNotEmpty()) openFolderInDrag(f, cat, slot)
+        }
+    }
+    // Hold the music line: a glass card with the track and play/pause/skip.
+    private var mCardOpen = false
+    private val mCardP = Spring(0f, 380f, 0.8f)
+    private val mCardRect = RectF()
+    private val mButtons = Array(3) { RectF() }
+    private var mDown = -1
+    private var musicHold = false
 
     // Glance tap targets (set while drawing)
     private val clockRect = RectF()
@@ -386,7 +408,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             bgPressing = false
             bgTapCandidate = false
             buzz(LONG)
-            if (glucoseHold) openGlucoseCard() else host.openSettings()
+            when {
+                glucoseHold -> openGlucoseCard()
+                musicHold -> openMusicCard()
+                else -> host.openSettings()
+            }
         }
     }
 
@@ -439,6 +465,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = loadAnchor()
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        updateScreenGeom()
+    }
 
     private fun loadAnchor() {
         if (width == 0) return
@@ -561,13 +592,14 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             if (e.actionMasked == MotionEvent.ACTION_DOWN) { closeGlucoseCard(); swallow = true }
             return true
         }
+        if (mCardOpen) { onMusicTouch(e); return true }
         if (swallow) {
             // The rest of a tap that only closed the app menu: ignore it entirely.
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) swallow = false
             return true
         }
         if (menuOpen) { onMenuTouch(e); return true }
-        if (folder != null) { onFolderTouch(e, now); return true }
+        if (folder != null && !folderInDrag) { onFolderTouch(e, now); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (revealing) return true
@@ -609,7 +641,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 bgDownTime = now
                 // Holding the glucose opens its graph (sooner than Settings would).
                 glucoseHold = host.glucose.enabled && topFade.value < 0.05f && glucoseRect.contains(e.x, e.y)
-                postDelayed(bgRunnable, if (glucoseHold) 420L else 600L)
+                musicHold = !glucoseHold && topFade.value < 0.05f && musicRect.contains(e.x, e.y) && host.glance.hasPlayer
+                postDelayed(bgRunnable, if (glucoseHold || musicHold) 420L else 600L)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -786,6 +819,27 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val ang = fanAngle(x, y)
         val switchR = (catRadius + slotRadius) / 2f
 
+        if (folderInDrag) {
+            val f = folder
+            if (f == null || fingerDist < catRadius * 0.72f) {
+                // Pulled back toward the dot: leave the folder, back to the ring.
+                leaveFolderInDrag(now)
+            } else {
+                val k = if (fingerDist >= switchR) nearestFolderApp(ang, f.apps.size) else -1
+                if (k != folderSel) {
+                    if (folderSel >= 0) folderSelS[folderSel].to(0f)
+                    if (k >= 0) {
+                        folderSelS[k].to(1f)
+                        folderSelSince[k] = now
+                        buzz(TICK)
+                    }
+                    folderSel = k
+                }
+                invalidate()
+                return
+            }
+        }
+
         var newCat: Int
         var newSlot = -1
         when {
@@ -822,10 +876,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             cat = newCat
             slot = -1
             removeCallbacks(editRunnable)
+            removeCallbacks(folderRunnable)
             editArmed = false
         }
         if (newSlot != slot) {
             removeCallbacks(editRunnable)
+            removeCallbacks(folderRunnable)
             editArmed = false
             if (cat >= 0) {
                 if (slot >= 0) slotSel[cat][slot].to(0f)
@@ -837,7 +893,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             slot = newSlot
             if (slot >= 0) {
                 buzz(TICK)
-                if (!sLock && (slotAppAt(cat, slot) != null || folderAt(cat, slot) != null)) postDelayed(editRunnable, HOLD_MS)
+                if (folderAt(cat, slot) != null) postDelayed(folderRunnable, FOLDER_HOLD)
+                else if (!sLock && slotAppAt(cat, slot) != null) postDelayed(editRunnable, HOLD_MS)
             }
         }
         if (newArm != armSearch) {
@@ -849,6 +906,22 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun onDragEnd(now: Long) {
         removeCallbacks(editRunnable)
+        removeCallbacks(folderRunnable)
+        if (folderInDrag) {
+            val f = folder
+            val k = folderSel
+            if (f != null && k in f.apps.indices) {
+                val p = folderPt(k, f.apps.size)
+                val app = f.apps[k]
+                val ring = folderRing
+                endDrag(now)
+                startReveal(app, Retro.RING[ring], p, now)
+            } else {
+                // Let go without picking: the folder stays open so you can tap an app (or Edit).
+                keepFolderOpenAfterDrag()
+            }
+            return
+        }
         val c = cat
         val s = slot
         val arm = armSearch
@@ -877,7 +950,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun endDrag(now: Long) {
         removeCallbacks(editRunnable)
+        removeCallbacks(folderRunnable)
         tickHandler.removeCallbacksAndMessages(null)
+        if (folderInDrag) {
+            folderInDrag = false
+            folder = null
+            folderP.to(0f)
+            for (r in folderRise) r.to(0f)
+            for (s in folderSelS) s.to(0f)
+            folderSel = -1
+        }
         dragging = false
         editArmed = false
         armSearch = false
@@ -922,11 +1004,76 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         return ptTo(out, slotRadius, a)
     }
 
+    private fun nearestFolderApp(ang: Float, n: Int): Int {
+        if (n <= 0) return -1
+        if (n == 1) return if (abs(ang) < 32f) 0 else -1
+        val span = slotSpan()
+        val gap = 2f * span / (n - 1)
+        var best = -1
+        var bestD = Float.MAX_VALUE
+        for (k in 0 until n) {
+            val dd = abs(ang - (span - gap * k))
+            if (dd < bestD) { bestD = dd; best = k }
+        }
+        return if (bestD <= gap / 2f + 8f) best else -1
+    }
+
+    /** Held on a folder mid-drag: the ring's slots sink and the folder's apps rise in their place. */
+    private fun openFolderInDrag(f: FolderInfo, ring: Int, slotIndex: Int) {
+        val now = SystemClock.uptimeMillis()
+        folderInDrag = true
+        folderSel = -1
+        for (s in folderSelS) s.snap(0f)
+        for (j in 0 until maxSlots) { slotP[ring][j].to(0f); slotSel[ring][j].to(0f) }
+        slot = -1
+        buzz(LONG)
+        showFolderApps(f, ring, slotIndex, now)
+    }
+
+    /** Back toward the dot while a folder is open mid-drag: close it and bring the ring back. */
+    private fun leaveFolderInDrag(now: Long) {
+        folderInDrag = false
+        folder = null
+        folderP.to(0f)
+        for (r in folderRise) r.to(0f)
+        for (s in folderSelS) s.to(0f)
+        folderSel = -1
+        if (cat >= 0) {
+            for (j in 0 until slots) slotP[cat][j].to(1f, 60L + j * 30L, now)
+            tickRise(slots, 30L)
+        }
+        slot = -1
+    }
+
+    /** Let go inside a folder without picking an app: end the drag but leave the folder open. */
+    private fun keepFolderOpenAfterDrag() {
+        folderInDrag = false
+        dragging = false
+        editArmed = false
+        armSearch = false
+        topFade.to(0f)
+        press.to(0f)
+        for (i in 0 until maxRings) {
+            catP[i].to(0f)
+            catHi[i].to(0f)
+            for (j in 0 until maxSlots) { slotP[i][j].to(0f); slotSel[i][j].to(0f) }
+        }
+        for (s in folderSelS) s.to(0f)
+        folderSel = -1
+        cat = -1
+        slot = -1
+        invalidate()
+    }
+
     private fun openFolder(f: FolderInfo, ring: Int, slotIndex: Int) {
         if (f.apps.isEmpty()) { host.editFolder(ring, slotIndex); return }
-        val now = SystemClock.uptimeMillis()
+        showFolderApps(f, ring, slotIndex, SystemClock.uptimeMillis())
+    }
+
+    private fun showFolderApps(f: FolderInfo, ring: Int, slotIndex: Int, now: Long) {
         folder = f
         folderShown = f
+        folderSlot = slotIndex
         folderRing = ring
         folderDown = -1
         folderP.snap(0f)
@@ -960,9 +1107,24 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             return -1
         }
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { folderDown = hit(e.x, e.y); invalidate() }
+            MotionEvent.ACTION_DOWN -> {
+                folderEditDown = folderEditRect.contains(e.x, e.y)
+                folderDown = if (folderEditDown) -2 else hit(e.x, e.y)
+                invalidate()
+            }
             MotionEvent.ACTION_UP -> {
                 val k = hit(e.x, e.y)
+                if (folderEditDown && folderEditRect.contains(e.x, e.y)) {
+                    folderEditDown = false
+                    folderDown = -1
+                    buzz(TICK)
+                    val ring = folderRing
+                    val s = folderSlot
+                    closeFolder()
+                    host.editFolder(ring, s)
+                    return
+                }
+                folderEditDown = false
                 if (k >= 0 && k == folderDown) {
                     val app = f.apps[k]
                     val p = folderPt(k, f.apps.size)
@@ -972,7 +1134,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     for (r in folderRise) r.to(0f)
                     quickVis.to(1f, 300L, now)
                     startReveal(app, Retro.RING[folderRing], p, now)
-                } else if (folderDown < 0) {
+                } else if (folderDown == -1) {
                     closeFolder()
                 }
                 folderDown = -1
@@ -992,7 +1154,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** Back home (or the screen just turned on): the dot settles and the quick apps pop out one by one. */
     fun arrive() {
-        if (dragging || revealing || placing || menuOpen || folder != null || gCardOpen) return
+        if (dragging || revealing || placing || menuOpen || folder != null || gCardOpen || mCardOpen) return
         val now = SystemClock.uptimeMillis()
         puckArrive.snap(0.55f)
         puckArrive.to(1f, 0L, now)
@@ -1017,6 +1179,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     fun reset() {
         val now = SystemClock.uptimeMillis()
         if (gCardOpen) closeGlucoseCard()
+        if (mCardOpen) closeMusicCard()
         if (placing) stopPlacing()
         if (menuOpen) closeMenu()
         if (folder != null) closeFolder()
@@ -1103,6 +1266,30 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private val alignM = android.graphics.Matrix()
     private val glassBase = android.graphics.Matrix()
     private val glassBase0 = android.graphics.Matrix()
+    // The display's size and where this view sits on it. The wallpaper covers the whole display
+    // (including the camera cutout strip above this view), so every copy of the photo is cut for
+    // the display and shifted by this view's position, or it won't line up.
+    private var scrW = 0
+    private var scrH = 0
+    private var offX = 0f
+    private var offY = 0f
+    private val locTmp = IntArray(2)
+    private val grainM = android.graphics.Matrix()
+
+    private fun updateScreenGeom() {
+        val (w, h) = HomeBackdrop.screenSize(context)
+        getLocationOnScreen(locTmp)
+        val ox = locTmp[0].toFloat()
+        val oy = locTmp[1].toFloat()
+        if (w == scrW && h == scrH && ox == offX && oy == offY) return
+        scrW = w
+        scrH = h
+        offX = ox
+        offY = oy
+        glassShader = null // re-made for the new position
+        grainReady = false
+        invalidate()
+    }
     // Holding the dot leans you into the photo: it zooms in a touch, glass and all.
     private var bgZoom = 1f
     private var bgPx = 0f
@@ -1147,6 +1334,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         sync()
+        if (scrW == 0) updateScreenGeom()
         val now = SystemClock.uptimeMillis()
         val raw = if (lastFrame == 0L) 1f / 60f else min((now - lastFrame) / 1000f, 1f / 20f)
         val dt = raw * speed
@@ -1167,6 +1355,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         moving = puckArrive.step(dt, now) or moving
         moving = topArrive.step(dt, now) or moving
         moving = gCardP.step(dt, now) or moving
+        moving = mCardP.step(dt, now) or moving
+        for (q in folderSelS) moving = q.step(dt, now) or moving
         for (q in quickPressS) moving = q.step(dt, now) or moving
         for (q in arriveS) moving = q.step(dt, now) or moving
         for (q in folderRise) moving = q.step(dt, now) or moving
@@ -1220,9 +1410,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         drawPuck(canvas)
         drawMenu(canvas)
         drawGlucoseCard(canvas)
+        drawMusicCard(canvas)
         if (drawReveal(canvas, now)) moving = true
         // Keep going while the hold ring fills, a bubble wobbles, the clock rolls or light sweeps the band.
         if (dragging && cat >= 0 && slot >= 0 && !editArmed && now - selSince[cat][slot] < HOLD_MS + 60L) moving = true
+        if (folderInDrag && folderSel >= 0 && now - folderSelSince[folderSel] < 700L) moving = true
         if (now - clockRollAt < CLOCK_ROLL_MS) moving = true
         if (dragging && now - sweepStart < (SWEEP_MS / speed).toLong() + 40L) moving = true
 
@@ -1243,8 +1435,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             if (bmp != null) {
                 val vw = width.toFloat()
                 val vh = height.toFloat()
-                HomeBackdrop.crop(bmp, width, height, srcRect)
-                dstRect.set(0f, 0f, vw, vh)
+                HomeBackdrop.crop(bmp, scrW, scrH, srcRect)
+                dstRect.set(-offX, -offY, scrW - offX, scrH - offY)
                 c.save()
                 if (bgZoom != 1f) c.scale(bgZoom, bgZoom, bgPx, bgPy)
                 c.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
@@ -1259,7 +1451,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun ensureGrain() {
         if (!grainReady) {
-            grainPaint.shader = BitmapShader(HomeBackdrop.grainBitmap(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            val sh = BitmapShader(HomeBackdrop.grainBitmap(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            // Same grain pattern, same place on the display as the wallpaper's.
+            grainM.setTranslate(-offX, -offY)
+            sh.setLocalMatrix(grainM)
+            grainPaint.shader = sh
             grainPaint.alpha = HomeBackdrop.GRAIN_ALPHA
             grainReady = true
         }
@@ -1402,7 +1598,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private fun drawRestTop(c: Canvas) {
         urgentShown = false
         val arr = topArrive.value.coerceIn(0f, 1f)
-        val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f)) * (1f - 0.6f * gCardP.value.coerceIn(0f, 1f)) * arr
+        val a = (1f - topFade.value.coerceIn(0f, 1f)) * (1f - folderP.value.coerceIn(0f, 1f)) *
+            (1f - 0.6f * gCardP.value.coerceIn(0f, 1f)) * (1f - 0.6f * mCardP.value.coerceIn(0f, 1f)) * arr
         if (a <= 0.01f) {
             clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty()
             return
@@ -1560,13 +1757,17 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         c.translate(0f, 14f * d * (1f - a))
         val slotApp = if (cat >= 0 && slot >= 0) slotAppAt(cat, slot) else null
         val canceling = cat < 0 && !armSearch && movedOut && fingerDist < cancelR
+        val inFolder = if (folderInDrag) folder else null
+        val folderPick = inFolder?.apps?.getOrNull(folderSel)
         val crumb = when {
+            inFolder != null -> "${sNames[folderRing]} · ${inFolder.name}"
             cat >= 0 -> sNames[cat]
             armSearch -> "search"
             else -> "choose a ring"
         }
         val slotFold = if (cat >= 0 && slot >= 0) folderAt(cat, slot) else null
         val label = when {
+            inFolder != null -> folderPick?.label ?: inFolder.name
             slotFold != null -> slotFold.name
             cat >= 0 && slot >= 0 -> slotApp?.label ?: "Empty"
             cat >= 0 -> sNames[cat]
@@ -1575,9 +1776,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             else -> "· · ·"
         }
         val sub = when {
-            slotFold != null && editArmed -> "let go to edit this folder"
-            slotFold != null && !sLock -> "let go to open · hold to edit"
-            slotFold != null -> "let go to open · ${slotFold.apps.size} apps"
+            inFolder != null && folderPick != null -> "let go to open"
+            inFolder != null -> "slide to an app · back to leave the folder"
+            slotFold != null -> "hold to open it here · or let go"
             cat >= 0 && slot >= 0 && slotApp != null && editArmed -> "let go to swap or clear"
             cat >= 0 && slot >= 0 && slotApp != null && sLock -> "let go to open"
             cat >= 0 && slot >= 0 && slotApp != null -> "let go to open · hold to change"
@@ -1587,7 +1788,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             canceling -> "let go to close"
             else -> "slide to a ring"
         }
-        val color = if (cat >= 0) Retro.RING[cat] else Retro.INK
+        val color = if (inFolder != null) Retro.RING[folderRing] else if (cat >= 0) Retro.RING[cat] else Retro.INK
         // Crossfade: when the words change, the old ones drift up and fade while the new ones settle in.
         if (crumb != curCrumb || label != curLabel || sub != curSub) {
             if (curLabel.isNotEmpty() && a > 0.5f) {
@@ -1762,18 +1963,20 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private fun prepareGlass(photo: Bitmap) {
         val g = host.backdropBlurred() ?: return
         if (glassSrc === g && glassShader != null && glassSmall === photo && glassW == width && glassH == height) return
+        if (scrW == 0) return
         glassSrc = g
         glassSmall = photo
         glassW = width
         glassH = height
-        val vw = width.toFloat()
-        val vh = height.toFloat()
+        val vw = scrW.toFloat()
+        val vh = scrH.toFloat()
         val s = max(vw / photo.width, vh / photo.height)
         val sx = (photo.width - vw / s) / 2f
         val sy = (photo.height - vh / s) / 2f
         val f = g.width.toFloat() / photo.width
         glassBase0.setTranslate(-sx * f, -sy * f)
         glassBase0.postScale(s / f, s / f)
+        glassBase0.postTranslate(-offX, -offY)
         glassBase.set(glassBase0)
         glassZoomApplied = -1f
         val shader = BitmapShader(g, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
@@ -1886,38 +2089,62 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val f = folderShown ?: return
         val p = folderP.value
         val color = Retro.RING[folderRing]
-        val a = p.coerceIn(0f, 1f)
+        // Title, hint and an Edit button, only once you've let go (mid-drag the top shows what you're on).
+        val a = p.coerceIn(0f, 1f) * (1f - topFade.value.coerceIn(0f, 1f))
         if (a > 0.01f) {
             labelPaint.color = Retro.withAlpha(color, a)
             c.drawText(TextUtils.ellipsize(f.name, labelPaint, width - 2 * padX, TextUtils.TruncateAt.END).toString(), padX - 2f * d, topY + 82f * d, labelPaint)
             datePaint.color = Retro.withAlpha(Retro.DIM, a)
             datePaint.textSize = 15f * d
             c.drawText("tap an app · tap anywhere else to close", padX, topY + 116f * d, datePaint)
+            datePaint.textSize = 16f * d
+            val pw = 84f * d
+            val ph = 38f * d
+            folderEditRect.set(padX, topY + 136f * d, padX + pw, topY + 136f * d + ph)
+            if (folderEditDown) {
+                fill.color = Retro.withAlpha(Retro.INK, 0.16f * a)
+                c.drawRoundRect(folderEditRect, ph / 2f, ph / 2f, fill)
+            }
+            stroke.color = Retro.withAlpha(Retro.INK, 0.35f * a)
+            stroke.strokeWidth = 1.2f * d
+            c.drawRoundRect(folderEditRect, ph / 2f, ph / 2f, stroke)
+            hintPaint.color = Retro.withAlpha(Retro.INK, a)
+            hintPaint.textAlign = Paint.Align.CENTER
+            hintPaint.getFontMetrics(fmCache)
+            c.drawText("EDIT", folderEditRect.centerX(), folderEditRect.centerY() - (fmCache.ascent + fmCache.descent) / 2f, hintPaint)
+            hintPaint.textAlign = Paint.Align.LEFT
+        } else {
+            folderEditRect.setEmpty()
         }
-        datePaint.textSize = 12f * d
-        datePaint.textAlign = Paint.Align.CENTER
         val n = f.apps.size
         for (k in 0 until min(n, maxSlots)) {
             val rise = folderRise[k].value
             if (rise <= 0.01f) continue
             val at = folderPt(k, n, tmpPt)
-            val x = at.x
-            val y = at.y
             val pressed = if (folder != null && folderDown == k) 1f else 0f
-            val radius = slotR0 * (1f + 0.15f * pressed)
+            val sel = max(pressed, folderSelS[k].value)
+            // Same as ring slots: the one under your thumb lifts outward and grows.
+            val lift = 14f * d * sel.coerceIn(0f, 1.15f)
+            val x = at.x + (at.x - ax) / slotRadius * lift
+            val y = at.y + (at.y - ay) / slotRadius * lift
+            val radius = slotR0 * (1f + 0.22f * sel)
             val ba = (rise * 1.8f).coerceIn(0f, 1f)
             bubbleUnder(c, x, y, radius, rise, ba)
+            if (sel > 0.02f) unitShade(c, haloFor(color), x, y, radius * 1.9f, sel.coerceIn(0f, 1f) * ba)
             val scale = 0.35f + 0.65f * rise.coerceAtLeast(0f)
             c.save()
             c.scale(scale, scale, x, y)
-            drawAppCircle(c, f.apps[k], x, y, radius, ba, pressed, color)
+            val t = (frameNow - folderSelSince[k]) / 1000f
+            if (folderSelS[k].value > 0.02f && t in 0f..0.7f) {
+                val w = (kotlin.math.exp(-t * 6.5f) * sin(t * 30.0).toFloat()) * 0.13f * folderSelS[k].value.coerceIn(0f, 1f)
+                val ang = Math.toDegrees(atan2((y - ay).toDouble(), (x - ax).toDouble())).toFloat()
+                c.rotate(ang, x, y)
+                c.scale(1f + w, 1f - w, x, y)
+                c.rotate(-ang, x, y)
+            }
+            drawAppCircle(c, f.apps[k], x, y, radius, ba, sel, color)
             c.restore()
-            datePaint.color = Retro.withAlpha(Retro.INK, ba * 0.85f)
-            val name = TextUtils.ellipsize(f.apps[k].label, datePaint, 90f * d, TextUtils.TruncateAt.END).toString()
-            c.drawText(name, x, y + slotR0 + 18f * d, datePaint)
         }
-        datePaint.textAlign = Paint.Align.LEFT
-        datePaint.textSize = 16f * d
         if (folder == null && folderRise.all { it.value <= 0.01f } && p <= 0.01f) folderShown = null
     }
 
@@ -2030,15 +2257,25 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             if (fold != null) drawFolderCircle(c, fold, x, y, radius, a, sel, Retro.RING[r])
             else drawAppCircle(c, app, x, y, radius, a, sel, Retro.RING[r])
             c.restore()
-            if (dragging && r == cat && j == slot && !sLock && (fold != null || app != null)) {
-                drawHoldRing(c, x, y, radius * scale + 7f * d, r, a)
+            if (dragging && r == cat && j == slot && (fold != null || (!sLock && app != null))) {
+                drawHoldRing(c, x, y, radius * scale + 7f * d, r, a, fold != null)
             }
         }
     }
 
     /** Holding on a filled slot: a ring fills around it, and when it closes the slot is ready to change. */
-    private fun drawHoldRing(c: Canvas, x: Float, y: Float, rad: Float, ring: Int, a: Float) {
+    private fun drawHoldRing(c: Canvas, x: Float, y: Float, rad: Float, ring: Int, a: Float, isFolder: Boolean = false) {
         val col = Retro.RING[ring]
+        if (isFolder) {
+            // Folders open after a short hold, so their ring fills faster.
+            val t = ((frameNow - selSince[cat][slot] - 120L) / (FOLDER_HOLD - 120L).toFloat()).coerceIn(0f, 1f)
+            if (t <= 0f) return
+            holdOval.set(x - rad, y - rad, x + rad, y + rad)
+            holdPaint.color = Retro.withAlpha(col, a)
+            holdPaint.strokeWidth = 2.5f * d
+            c.drawArc(holdOval, -90f, 360f * t, false, holdPaint)
+            return
+        }
         if (editArmed) {
             stroke.color = Retro.withAlpha(col, a)
             stroke.strokeWidth = 3f * d
@@ -2135,11 +2372,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val photo = if (glass) host.backdropBitmap() else null
         if (photo != null) {
             // Refraction: the sharp photo, magnified and stretched along the pull, seen through the glass.
-            val vw = width.toFloat()
-            val vh = height.toFloat()
+            val vw = scrW.toFloat()
+            val vh = scrH.toFloat()
             val s0 = max(vw / photo.width, vh / photo.height)
             lensM.setTranslate(-(photo.width - vw / s0) / 2f, -(photo.height - vh / s0) / 2f)
             lensM.postScale(s0, s0)
+            lensM.postTranslate(-offX, -offY)
             if (bgZoom != 1f) lensM.postScale(bgZoom, bgZoom, bgPx, bgPy)
             val cx = (ax + gx) / 2f
             val cy = (ay + gy) / 2f
@@ -2188,6 +2426,143 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         glintPaint.alpha = 255
         // The print only shows while you're holding, right under your thumb.
         drawFingerprint(c, gx, gy, 1f, Retro.withAlpha(Retro.INK, 0.85f * a))
+    }
+
+    // ---------------------------------------------------------------- music card
+
+    private var mCardTop = 0f
+    private var mCardPivot = 0f
+
+    private fun openMusicCard() {
+        // Pinned where it opened: pausing hides the music line, and the card shouldn't jump.
+        mCardTop = (if (musicRect.isEmpty) topY + 190f * d else musicRect.bottom) + 16f * d
+        mCardPivot = if (musicRect.isEmpty) width / 2f else musicRect.centerX()
+        mCardOpen = true
+        mDown = -1
+        mCardP.snap(0f)
+        mCardP.to(1f)
+        invalidate()
+    }
+
+    private fun closeMusicCard() {
+        mCardOpen = false
+        mDown = -1
+        mCardP.to(0f)
+        invalidate()
+    }
+
+    private fun onMusicTouch(e: MotionEvent) {
+        fun hit(x: Float, y: Float): Int {
+            for (k in mButtons.indices) {
+                val r = mButtons[k]
+                if (hypot(x - r.centerX(), y - r.centerY()) < r.width() / 2f + 10f * d) return k
+            }
+            return -1
+        }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val k = hit(e.x, e.y)
+                if (k < 0 && !mCardRect.contains(e.x, e.y)) {
+                    closeMusicCard()
+                    swallow = true
+                    return
+                }
+                mDown = k
+                invalidate()
+            }
+            MotionEvent.ACTION_UP -> {
+                val k = hit(e.x, e.y)
+                if (k >= 0 && k == mDown) {
+                    buzz(TICK)
+                    val g = host.glance
+                    when (k) { 0 -> g.previous(); 1 -> g.playPause(); else -> g.next() }
+                }
+                mDown = -1
+                invalidate()
+            }
+            MotionEvent.ACTION_CANCEL -> { mDown = -1; invalidate() }
+        }
+    }
+
+    /** Hold what's playing: the track on a glass card with previous, play/pause and next. */
+    private fun drawMusicCard(c: Canvas) {
+        val p = mCardP.value
+        if (p <= 0.01f) return
+        val a = p.coerceIn(0f, 1f)
+        val g = host.glance
+        fill.color = Retro.withAlpha(Retro.BG, 0.4f * a)
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+        val left = padX - 14f * d
+        val right = width - padX + 14f * d
+        val top = mCardTop
+        val h = 196f * d
+        mCardRect.set(left, top, right, top + h)
+        c.save()
+        val sc = 0.9f + 0.1f * p
+        c.scale(sc, sc, mCardPivot, mCardRect.top)
+        drawGlassPanel(c, mCardRect, 26f * d, a)
+        hintPaint.color = Retro.withAlpha(Retro.DIM, a)
+        c.drawText(if (g.playing) "NOW PLAYING" else "PAUSED", left + 20f * d, top + 30f * d, hintPaint)
+        datePaint.textSize = 19f * d
+        datePaint.color = Retro.withAlpha(Retro.INK, a)
+        val title = TextUtils.ellipsize(g.trackTitle ?: "Nothing playing", datePaint, mCardRect.width() - 40f * d, TextUtils.TruncateAt.END).toString()
+        c.drawText(title, left + 20f * d, top + 60f * d, datePaint)
+        datePaint.textSize = 14f * d
+        datePaint.color = Retro.withAlpha(Retro.DIM, a)
+        val artist = TextUtils.ellipsize(g.trackArtist ?: "", datePaint, mCardRect.width() - 40f * d, TextUtils.TruncateAt.END).toString()
+        c.drawText(artist, left + 20f * d, top + 82f * d, datePaint)
+        datePaint.textSize = 16f * d
+        // Buttons: previous · play/pause · next, as glass beads
+        val cy = top + h - 56f * d
+        val cx = mCardRect.centerX()
+        val gap = 82f * d
+        for (k in 0..2) {
+            val bx = cx + (k - 1) * gap
+            val br = (if (k == 1) 30f else 24f) * d
+            mButtons[k].set(bx - br, cy - br, bx + br, cy + br)
+            val pressed = if (mDown == k) 1f else 0f
+            val rr = br * (1f - 0.08f * pressed)
+            drawDisc(c, bx, cy, rr, a, 0.25f * pressed + (if (k == 1) 0.2f else 0f), Retro.RING[1], photoGlass)
+            fill.color = Retro.withAlpha(Retro.INK, a)
+            drawMediaGlyph(c, k, bx, cy, rr * 0.42f, g.playing)
+        }
+        c.restore()
+    }
+
+    private val glyphPath = android.graphics.Path()
+
+    /** Little transport symbols: 0 previous, 1 play or pause, 2 next. */
+    private fun drawMediaGlyph(c: Canvas, kind: Int, x: Float, y: Float, s: Float, playing: Boolean) {
+        glyphPath.reset()
+        when (kind) {
+            1 -> if (playing) {
+                c.drawRoundRect(x - s * 0.75f, y - s, x - s * 0.2f, y + s, 2f * d, 2f * d, fill)
+                c.drawRoundRect(x + s * 0.2f, y - s, x + s * 0.75f, y + s, 2f * d, 2f * d, fill)
+                return
+            } else {
+                glyphPath.moveTo(x - s * 0.6f, y - s)
+                glyphPath.lineTo(x + s, y)
+                glyphPath.lineTo(x - s * 0.6f, y + s)
+                glyphPath.close()
+            }
+            else -> {
+                val dir = if (kind == 2) 1f else -1f
+                // Two small triangles pointing the way, then a bar.
+                glyphPath.moveTo(x - dir * s, y - s * 0.8f)
+                glyphPath.lineTo(x, y)
+                glyphPath.lineTo(x - dir * s, y + s * 0.8f)
+                glyphPath.close()
+                glyphPath.moveTo(x, y - s * 0.8f)
+                glyphPath.lineTo(x + dir * s, y)
+                glyphPath.lineTo(x, y + s * 0.8f)
+                glyphPath.close()
+                c.drawRect(
+                    if (dir > 0) x + s else x - s - 2.2f * d, y - s * 0.8f,
+                    if (dir > 0) x + s + 2.2f * d else x - s, y + s * 0.8f, fill,
+                )
+            }
+        }
+        c.drawPath(glyphPath, fill)
     }
 
     // ---------------------------------------------------------------- glucose card
@@ -2544,6 +2919,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         /** The progress ring only starts filling after this, so sweeping past never shows it. */
         private const val HOLD_GRACE = 260L
         private const val CLOCK_ROLL_MS = 900L
+        /** Hold this long on a folder mid-drag and it opens right there. */
+        private const val FOLDER_HOLD = 500L
         private const val SWEEP_MS = 700f
         /** How far the photo zooms in while you hold the dot. */
         private const val BG_ZOOM = 0.045f

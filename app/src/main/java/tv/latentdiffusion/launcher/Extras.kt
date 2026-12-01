@@ -400,6 +400,35 @@ object HomeBackdrop {
         return g
     }
 
+    /** The whole display's size, which the wallpaper (and so every copy of the photo) is cut to. */
+    fun screenSize(ctx: android.content.Context): Pair<Int, Int> = try {
+        val b = ctx.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        b.width() to b.height()
+    } catch (e: Exception) {
+        ctx.resources.displayMetrics.widthPixels to ctx.resources.displayMetrics.heightPixels
+    }
+
+    /**
+     * Where [v] sits on the display, ignoring slide animations (translation), so glass inside it
+     * lines up with the wallpaper behind. Written into [out] as x, y.
+     */
+    fun screenOffset(v: android.view.View, out: IntArray) {
+        val root = v.rootView
+        root.getLocationOnScreen(out)
+        var x = 0
+        var y = 0
+        var cur: android.view.View = v
+        while (cur !== root) {
+            val parent = cur.parent as? android.view.View ?: break
+            // A parent's scroll moves its children; a view's own scroll doesn't move its background.
+            x += cur.left - parent.scrollX
+            y += cur.top - parent.scrollY
+            cur = parent
+        }
+        out[0] += x
+        out[1] += y
+    }
+
     /** The photo's crop for a [w]×[h] screen, exactly as the home screen draws it. */
     fun crop(photo: Bitmap, w: Int, h: Int, out: android.graphics.Rect) {
         val scale = max(w.toFloat() / photo.width, h.toFloat() / photo.height)

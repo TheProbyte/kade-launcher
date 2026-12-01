@@ -39,22 +39,25 @@ class GlassDrawable(
     private val path = Path()
     private val m = Matrix()
     private val rect = RectF()
+    private val loc = IntArray(2)
     private val shader = BitmapShader(blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
     private var rimTop = Int.MIN_VALUE
 
     override fun draw(c: Canvas) {
         val b = bounds
-        val root = view.rootView
-        val vw = max(1, root.width).toFloat()
-        val vh = max(1, root.height).toFloat()
-        // Same crop as the home screen backdrop, shifted by where this view sits (ignoring its slide animation).
+        // Same crop as the wallpaper (the whole display), shifted by where this view sits on it
+        // (ignoring its slide animation), so the frosted photo lines up with what's behind.
+        val (sw, shh) = HomeBackdrop.screenSize(view.context)
+        val vw = max(1, sw).toFloat()
+        val vh = max(1, shh).toFloat()
         val s = max(vw / photo.width, vh / photo.height)
         val sx = (photo.width - vw / s) / 2f
         val sy = (photo.height - vh / s) / 2f
         val f = blur.width.toFloat() / photo.width
+        HomeBackdrop.screenOffset(view, loc)
         m.setTranslate(-sx * f, -sy * f)
         m.postScale(s / f, s / f)
-        m.postTranslate(-view.left.toFloat(), -view.top.toFloat())
+        m.postTranslate(-loc[0].toFloat(), -loc[1].toFloat())
         val sh = shader
         sh.setLocalMatrix(m)
         glass.shader = sh

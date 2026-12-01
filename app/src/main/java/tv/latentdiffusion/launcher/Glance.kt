@@ -228,6 +228,15 @@ class Glance(private val ctx: Context, private val store: Store, private val onC
     }
 
     /** Opens the app that's playing. */
+    /** Media buttons for the music card. */
+    fun playPause() {
+        val c = controller ?: return
+        if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+    }
+    fun next() { controller?.transportControls?.skipToNext() }
+    fun previous() { controller?.transportControls?.skipToPrevious() }
+    val hasPlayer get() = controller != null
+
     fun openPlayer(): Boolean {
         val c = controller ?: return false
         try {
