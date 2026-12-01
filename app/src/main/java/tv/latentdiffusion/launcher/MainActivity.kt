@@ -648,6 +648,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         repo.prewarm(store.placedKeys())
     }
 
+    override fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
     override fun lastApp(): AppEntry? {
         // With usage access we know the app you were really in, even if you got there another way.
         val ops = getSystemService(AppOpsManager::class.java)

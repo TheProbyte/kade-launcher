@@ -78,6 +78,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun appBackground(app: AppEntry): Int
         /** The system wallpaper is an exact copy of the home background, so it can show through. */
         val wallpaperIsBackdrop: Boolean
+        /** A short message at the bottom of the screen. */
+        fun notice(text: String)
     }
 
     class FolderInfo(val id: Int, val name: String, val apps: List<AppEntry>)
@@ -382,10 +384,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             invalidate()
         }
     }
+    private val lockedRunnable = Runnable {
+        if (dragging && cat >= 0 && slot >= 0) host.notice("Layout is locked. Turn off Lock layout in Settings to change apps.")
+    }
     private val quickLongRunnable = Runnable {
         val i = quickDown
         if (i >= 0 && sLock) {
-            // Layout locked: holding does nothing; letting go still opens.
+            // Layout locked: holding can't change anything, but say so instead of doing nothing.
+            buzz(LONG)
+            host.notice("Layout is locked. Turn off Lock layout in Settings to change apps.")
         } else if (i >= 0) {
             quickDown = -1
             quickPressS[i].to(0f)
@@ -602,6 +609,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (folder != null && !folderInDrag) { onFolderTouch(e, now); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // A new touch: forget anything left over from one that ended early (a card opening, etc.).
+                bgTracking = false
+                bgSwiped = false
+                qDragging = false
                 if (revealing) return true
                 if (hypot(e.x - ax, e.y - ay) < cancelR + 6f * d) {
                     if (sDoubleTapDot && now - lastDotTap < 330L) {
@@ -876,11 +887,13 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             cat = newCat
             slot = -1
             removeCallbacks(editRunnable)
+            removeCallbacks(lockedRunnable)
             removeCallbacks(folderRunnable)
             editArmed = false
         }
         if (newSlot != slot) {
             removeCallbacks(editRunnable)
+            removeCallbacks(lockedRunnable)
             removeCallbacks(folderRunnable)
             editArmed = false
             if (cat >= 0) {
@@ -894,7 +907,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             if (slot >= 0) {
                 buzz(TICK)
                 if (folderAt(cat, slot) != null) postDelayed(folderRunnable, FOLDER_HOLD)
-                else if (!sLock && slotAppAt(cat, slot) != null) postDelayed(editRunnable, HOLD_MS)
+                else if (slotAppAt(cat, slot) != null) postDelayed(if (sLock) lockedRunnable else editRunnable, HOLD_MS)
             }
         }
         if (newArm != armSearch) {
@@ -906,6 +919,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun onDragEnd(now: Long) {
         removeCallbacks(editRunnable)
+        removeCallbacks(lockedRunnable)
         removeCallbacks(folderRunnable)
         if (folderInDrag) {
             val f = folder
@@ -950,6 +964,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun endDrag(now: Long) {
         removeCallbacks(editRunnable)
+        removeCallbacks(lockedRunnable)
         removeCallbacks(folderRunnable)
         tickHandler.removeCallbacksAndMessages(null)
         if (folderInDrag) {
@@ -1439,6 +1454,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 dstRect.set(-offX, -offY, scrW - offX, scrH - offY)
                 c.save()
                 if (bgZoom != 1f) c.scale(bgZoom, bgZoom, bgPx, bgPy)
+                // Android shows the wallpaper slightly enlarged around the display's center; match it.
+                val ws = HomeBackdrop.wallpaperScale()
+                c.scale(ws, ws, scrW / 2f - offX, scrH / 2f - offY)
                 c.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
                 c.restore()
                 fill.color = Retro.withAlpha(Retro.BG, HomeBackdrop.PHOTO_DIM)
@@ -1453,7 +1471,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (!grainReady) {
             val sh = BitmapShader(HomeBackdrop.grainBitmap(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             // Same grain pattern, same place on the display as the wallpaper's.
-            grainM.setTranslate(-offX, -offY)
+            val ws = HomeBackdrop.wallpaperScale()
+            grainM.setScale(ws, ws, scrW / 2f, scrH / 2f)
+            grainM.postTranslate(-offX, -offY)
             sh.setLocalMatrix(grainM)
             grainPaint.shader = sh
             grainPaint.alpha = HomeBackdrop.GRAIN_ALPHA
@@ -1976,6 +1996,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val f = g.width.toFloat() / photo.width
         glassBase0.setTranslate(-sx * f, -sy * f)
         glassBase0.postScale(s / f, s / f)
+        val ws = HomeBackdrop.wallpaperScale()
+        glassBase0.postScale(ws, ws, vw / 2f, vh / 2f)
         glassBase0.postTranslate(-offX, -offY)
         glassBase.set(glassBase0)
         glassZoomApplied = -1f
@@ -2377,6 +2399,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val s0 = max(vw / photo.width, vh / photo.height)
             lensM.setTranslate(-(photo.width - vw / s0) / 2f, -(photo.height - vh / s0) / 2f)
             lensM.postScale(s0, s0)
+            val ws = HomeBackdrop.wallpaperScale()
+            lensM.postScale(ws, ws, vw / 2f, vh / 2f)
             lensM.postTranslate(-offX, -offY)
             if (bgZoom != 1f) lensM.postScale(bgZoom, bgZoom, bgPx, bgPy)
             val cx = (ax + gx) / 2f

@@ -400,6 +400,25 @@ object HomeBackdrop {
         return g
     }
 
+    private var wpScale = 0f
+
+    /**
+     * How much Android enlarges the wallpaper behind a home screen that doesn't ask otherwise
+     * (its "max wallpaper scale", 1.1 on Pixels; only Pixel's own launcher can ask for less).
+     * Every copy of the photo is drawn at this size so it matches the wallpaper exactly.
+     */
+    fun wallpaperScale(): Float {
+        if (wpScale > 0f) return wpScale
+        wpScale = try {
+            val r = android.content.res.Resources.getSystem()
+            val id = r.getIdentifier("config_wallpaperMaxScale", "dimen", "android")
+            if (id != 0) r.getFloat(id).takeIf { it in 1f..1.5f } ?: 1.1f else 1.1f
+        } catch (e: Exception) {
+            1.1f
+        }
+        return wpScale
+    }
+
     /** The whole display's size, which the wallpaper (and so every copy of the photo) is cut to. */
     fun screenSize(ctx: android.content.Context): Pair<Int, Int> = try {
         val b = ctx.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds

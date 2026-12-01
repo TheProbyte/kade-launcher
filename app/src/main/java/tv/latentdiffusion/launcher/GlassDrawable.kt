@@ -57,6 +57,8 @@ class GlassDrawable(
         HomeBackdrop.screenOffset(view, loc)
         m.setTranslate(-sx * f, -sy * f)
         m.postScale(s / f, s / f)
+        val ws = HomeBackdrop.wallpaperScale()
+        m.postScale(ws, ws, vw / 2f, vh / 2f)
         m.postTranslate(-loc[0].toFloat(), -loc[1].toFloat())
         val sh = shader
         sh.setLocalMatrix(m)
