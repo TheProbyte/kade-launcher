@@ -30,6 +30,8 @@ class AppEntry(
     /** For a website added as an app: its id and address. */
     val webId: Int = 0,
     val webUrl: String? = null,
+    /** When the picture you chose for this app was saved (0: its own icon). */
+    val iconSig: Long = 0L,
 ) {
     val isShortcut get() = shortcutId != null
     val isWeb get() = webUrl != null
@@ -88,7 +90,23 @@ class AppRepo(private val ctx: Context, private val store: Store) {
                 val mono = (icon as? AdaptiveIconDrawable)?.monochrome?.mutate()
                 AppEntry(info.componentName.flattenToString(), info.label.toString(), info.componentName, user, mono, icon?.mutate())
             }
-        return (apps + pinnedShortcuts(user) + webApps(user)).sortedBy { it.label.lowercase() }
+        return withCustomIcons(apps + pinnedShortcuts(user) + webApps(user)).sortedBy { it.label.lowercase() }
+    }
+
+    /** Apps you gave your own picture: that picture becomes the icon (and every style works from it). */
+    private fun withCustomIcons(list: List<AppEntry>): List<AppEntry> {
+        val saved = CustomIcons.names(ctx)
+        if (saved.isEmpty()) return list
+        return list.map { e ->
+            if (CustomIcons.fileNameFor(e.key) !in saved) return@map e
+            val bmp = CustomIcons.load(ctx, e.key) ?: return@map e
+            AppEntry(
+                e.key, e.label, e.component, e.user, null,
+                android.graphics.drawable.BitmapDrawable(ctx.resources, bmp),
+                e.shortcutId, e.shortcutPkg, e.webId, e.webUrl,
+                iconSig = CustomIcons.lastModified(ctx, e.key),
+            )
+        }
     }
 
     /** Websites added as apps: they open full screen in the launcher's own web window. */
@@ -154,6 +172,7 @@ class AppRepo(private val ctx: Context, private val store: Store) {
             for (a in list) {
                 if (a.component.packageName in changedNow) continue
                 val prev = old[a.key] ?: continue
+                if (prev.iconSig != a.iconSig) continue // a new picture: work everything out again
                 if (prev.autoGlyphTried) { a.autoGlyph = prev.autoGlyph; a.autoGlyphTried = true }
                 if (prev.monoMeasured) {
                     a.monoBad = prev.monoBad; a.monoScale = prev.monoScale; a.monoDx = prev.monoDx; a.monoDy = prev.monoDy
@@ -291,7 +310,20 @@ object Glyph {
     val fullColor get() = style == 2
     val styleNames = arrayOf("Themed", "Retro duotone", "Full color", "Letters")
 
-    private fun styleFor(app: AppEntry) = overrides[app.key] ?: style
+    /** Set only while drawing a preview of one particular style (the icon menu). */
+    private var forced = -1
+
+    private fun styleFor(app: AppEntry) = if (forced >= 0) forced else overrides[app.key] ?: style
+
+    /** Draws the app as it would look in [s], whatever it's set to now (for the icon menu's previews). */
+    fun drawInsideAs(c: Canvas, app: AppEntry, s: Int, cx: Float, cy: Float, discR: Float, alpha: Float, accent: Int, sel: Float) {
+        forced = s.coerceIn(0, 3)
+        try {
+            drawInside(c, app, cx, cy, discR, alpha, accent, sel)
+        } finally {
+            forced = -1
+        }
+    }
     private fun tone(accent: Int, sel: Float): Int {
         val base = if (tintRing) Retro.blend(Retro.INK, accent, 0.55f) else Retro.INK
         return Retro.blend(base, accent, sel.coerceIn(0f, 1f))
@@ -416,6 +448,30 @@ object Glyph {
                 // Logo-on-transparent: use its shape. Mostly solid: it's a picture, try contrast instead.
                 done = frac in 0.02f..0.45f
                 // Light details on a solid foreground (e.g. a white mark on a colored square) need contrast too.
+            }
+        }
+        // 1b) A plain picture with see-through surroundings (most web app icons): its shape is the logo.
+        if (!done && icon !is AdaptiveIconDrawable) {
+            val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+            val ic = copyOf(icon)
+            ic.setBounds(0, 0, n, n)
+            ic.colorFilter = null
+            ic.alpha = 255
+            ic.draw(Canvas(b))
+            val px = IntArray(n * n)
+            b.getPixels(px, 0, n, 0, 0, n, n)
+            var edgeClear = 0
+            for (k in 0 until 48) {
+                val t = k * Math.PI * 2 / 48
+                val x = (n / 2 + Math.cos(t) * n * 0.47).toInt().coerceIn(0, n - 1)
+                val y = (n / 2 + Math.sin(t) * n * 0.47).toInt().coerceIn(0, n - 1)
+                if ((px[y * n + x] ushr 24) < 40) edgeClear++
+            }
+            if (edgeClear >= 30) {
+                var cover = 0
+                for (i in px.indices) { val a = px[i] ushr 24; alpha[i] = a; if (a > 128) cover++ }
+                done = cover / (n * n).toFloat() in 0.02f..0.7f
+                if (!done) java.util.Arrays.fill(alpha, 0)
             }
         }
         // 2) Otherwise: whatever stands out from the icon's background color becomes the logo.

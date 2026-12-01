@@ -71,6 +71,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun clearSlot(ring: Int, slot: Int)
         /** Steps this app's icon style (Auto → Themed → … ) and returns the new label. */
         fun cycleIconStyle(app: AppEntry): String
+        /** The icon menu for [app]: its style, or a picture of your own. */
+        fun iconMenu(app: AppEntry)
         fun iconStyleLabel(app: AppEntry): String
         /** The app you were in most recently (for double-tapping the dot). */
         fun lastApp(): AppEntry?
@@ -3137,10 +3139,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             closeMenu()
             if (m.quick >= 0) host.pickForQuick(m.quick, false) else host.pickForSlot(m.ring, m.slot, false)
         }
-        add("Icon: " + host.iconStyleLabel(m.app)) {
-            host.cycleIconStyle(m.app)
-            buildMenu()
-            invalidate()
+        add("Change icon") {
+            closeMenu()
+            host.iconMenu(m.app)
         }
         if (m.app.isWeb) add("Delete web app") { closeMenu(); host.deleteWebApp(m.app) }
         else add("App info") { closeMenu(); host.openAppInfo(m.app) }

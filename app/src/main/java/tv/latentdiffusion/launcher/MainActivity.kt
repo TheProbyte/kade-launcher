@@ -51,6 +51,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private var backdropGen = 0
     private val lookFile by lazy { File(filesDir, HomeBackdrop.LOOK_FILE) }
     private lateinit var undoPill: UndoPill
+    private lateinit var iconMenu: IconMenu
+    /** The app whose new icon picture is being picked. */
+    private var iconTarget: String? = null
     @Volatile private var backdropBlur: Bitmap? = null
     private val backdropFile by lazy { File(filesDir, "backdrop.jpg") }
 
@@ -135,6 +138,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         root.addView(undoPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL))
         sheet.undoable = { message, change -> withUndo(message, change) }
+        iconMenu = IconMenu(this, store)
+        root.addView(iconMenu, FrameLayout.LayoutParams(match, match))
+        sheet.onAppMenu = { app, fromList -> openIconMenu(app, fromList) }
         root.addView(night, FrameLayout.LayoutParams(match, match))
         setContentView(root)
 
@@ -145,6 +151,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
             when {
+                iconMenu.isOpen -> iconMenu.hide()
                 sheet.isOpen -> sheet.hide()
                 setup.isShowing && store.setupDone -> setup.hide()
                 else -> arc.reset()
@@ -515,6 +522,89 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         return p.height.toFloat() / p.width > h.toFloat() / w
     }
 
+    // ---------------------------------------------------------------- icon menu
+
+    override fun iconMenu(app: AppEntry) = openIconMenu(app, fromList = false)
+
+    /** Hold an app: pick its icon style, use a picture, and (from the app list) hide it or pick several. */
+    private fun openIconMenu(app: AppEntry, fromList: Boolean) {
+        val acts = ArrayList<Pair<String, () -> Unit>>()
+        acts.add("Use a picture instead…" to { pickIconPicture(app) })
+        if (CustomIcons.has(this, app.key)) acts.add("Back to the app's own icon" to { resetIconPicture(app) })
+        if (fromList) {
+            acts.add("Hide from the app list" to {
+                withUndo("Hid ${app.label}") { store.hidden = store.hidden + app.key }
+                sheet.refresh()
+            })
+            acts.add("Select several…" to { sheet.startSelecting(app) })
+        }
+        if (app.isWeb) acts.add("Delete web app" to { deleteWebApp(app) })
+        else if (!app.isShortcut) acts.add("App info" to { openAppInfo(app) })
+        iconMenu.show(app, acts) { ov ->
+            store.setIconOverride(app.key, ov)
+            iconsChanged()
+        }
+    }
+
+    private fun iconsChanged() {
+        Glyph.overrides = store.iconOverrides()
+        arc.invalidate()
+        sheet.refreshIcons()
+    }
+
+    private fun pickIconPicture(app: AppEntry) {
+        iconTarget = app.key
+        try {
+            startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), REQ_ICON)
+        } catch (e: Exception) {
+            iconTarget = null
+            toast("Couldn't open the photo picker.")
+        }
+    }
+
+    private fun useIconPicture(key: String, uri: Uri) {
+        Thread {
+            val clear = try {
+                val src = ImageDecoder.createSource(contentResolver, uri)
+                val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    val big = max(info.size.width, info.size.height)
+                    if (big > 512) {
+                        val s = 512f / big
+                        decoder.setTargetSize((info.size.width * s).toInt().coerceAtLeast(1), (info.size.height * s).toInt().coerceAtLeast(1))
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                CustomIcons.save(this, key, bmp)
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (clear == null) {
+                    toast("Couldn't use that picture.")
+                    return@runOnUiThread
+                }
+                // A photo looks best as itself; a see-through logo works with any style.
+                if (!clear) store.setIconOverride(key, 2)
+                repo.reloadAsync(emptySet()) {
+                    sheet.refresh()
+                    arc.dataChanged()
+                    iconsChanged()
+                    iconMenu.refresh(repo.get(key))
+                }
+            }
+        }.start()
+    }
+
+    private fun resetIconPicture(app: AppEntry) {
+        CustomIcons.remove(this, app.key)
+        if (store.iconOverride(app.key) == 2) store.setIconOverride(app.key, -1)
+        repo.reloadAsync(emptySet()) {
+            sheet.refresh()
+            arc.dataChanged()
+            iconsChanged()
+        }
+    }
+
     // ---------------------------------------------------------------- undo
 
     /** Makes a layout change and offers to put it back for a few seconds. */
@@ -552,6 +642,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         when (requestCode) {
             REQ_EXPORT -> { data?.data?.let { writeBackup(it) }; return }
             REQ_IMPORT -> { data?.data?.let { readBackup(it) }; return }
+            REQ_ICON -> { val key = iconTarget; iconTarget = null; val u = data?.data; if (key != null && u != null) useIconPicture(key, u); return }
         }
         if (requestCode != REQ_PHOTO) return
         val uri: Uri = data?.data ?: return
@@ -1214,5 +1305,6 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         private const val SETTLE_MS = 1200L
         private const val REQ_EXPORT = 44
         private const val REQ_IMPORT = 45
+        private const val REQ_ICON = 46
     }
 }

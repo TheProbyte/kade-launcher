@@ -247,16 +247,25 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         }
         grid.setOnItemLongClickListener { _, _, position, _ ->
             val app = filtered.getOrNull(position)
-            if (app != null && (mode == Mode.SEARCH || mode == Mode.HIDDEN)) {
-                selecting = true
-                toggle(app)
-                if (store.haptics != 0) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                true
-            } else {
-                false
+            when {
+                app == null || selecting || mode == Mode.FOLDER -> false
+                mode == Mode.HIDDEN -> {
+                    selecting = true
+                    toggle(app)
+                    if (store.haptics != 0) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    true
+                }
+                else -> {
+                    // Hold an app: change its icon (and, in the app list, hide it or pick several).
+                    if (store.haptics != 0) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    val cb = onAppMenu
+                    if (cb != null) cb(app, mode == Mode.SEARCH) else { selecting = true; toggle(app) }
+                    true
+                }
             }
         }
-        panel.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // A little room between the search box (or title) and the first row of apps.
+        panel.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(12) })
 
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.BOTTOM))
         baseOrder = (0 until panel.childCount).map { panel.getChildAt(it) }
@@ -437,6 +446,26 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     var glassSource: (() -> Pair<android.graphics.Bitmap, android.graphics.Bitmap>?)? = null
     /** Runs a layout change with a few seconds to undo it. */
     var undoable: ((String, () -> Unit) -> Unit)? = null
+    /** Holding an app: (app, opened from the app list). */
+    var onAppMenu: ((AppEntry, Boolean) -> Unit)? = null
+
+    /** Start picking several apps (to hide), beginning with [app]. */
+    fun startSelecting(app: AppEntry) {
+        if (mode != Mode.SEARCH) return
+        selecting = true
+        toggle(app)
+    }
+
+    /** Icons changed (style or picture): redraw what's showing. */
+    fun refreshIcons() {
+        grid.invalidateViews()
+        fun walk(v: View) {
+            v.invalidate()
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(recentBox)
+        walk(extrasBox)
+    }
 
     private fun applyLook() {
         val src = glassSource?.invoke()
