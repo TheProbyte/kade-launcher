@@ -358,6 +358,10 @@ class Store(ctx: Context) {
     var bdFocus: Int
         get() = int("bd_focus", 0)
         set(v) = setInt("bd_focus", v)
+    /** Blur the photo while you hold the dot: 0 off, 1 soft, 2 strong. */
+    var holdBlur: Int
+        get() = int("hold_blur", 1)
+        set(v) = setInt("hold_blur", v)
     /** What the saved, already-graded copy of the photo was made with. */
     var lookSig: String
         get() = prefs.getString("look_sig", "") ?: ""

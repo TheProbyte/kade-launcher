@@ -125,6 +125,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var snapVer = -1
     private var sRingStyle = 0
     private var sBackdrop = 0
+    private var sHoldBlur = 1
     private var sOpenAnim = 0
     private var sQuickSets = 1
     private var sLock = false
@@ -160,6 +161,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         snapVer = p.version
         sRingStyle = p.ringStyle
         sBackdrop = p.backdrop
+        sHoldBlur = p.holdBlur
         sOpenAnim = p.openAnim
         sQuickSets = p.quickSets
         sLock = p.lockLayout
@@ -1478,6 +1480,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             1f - (1f - t) * (1f - t) * (1f - t)
         } else 0f
         bgZoom = if (sBackdrop == 2 && !placing) 1f + BG_ZOOM * max(bloom.value.coerceIn(0f, 1f), dive) + 0.07f * dive else 1f
+        // Like a camera pulling focus: the photo softens as the rings bloom (same spring as the zoom,
+        // so it's sharp again exactly when the real wallpaper takes back over).
+        bgBlur = if (sBackdrop == 2 && !placing && sHoldBlur > 0)
+            HOLD_BLUR_DP[sHoldBlur.coerceIn(1, 2)] * d * max(bloom.value.coerceIn(0f, 1f), dive) else 0f
         bgPx = (ax + width / 2f) / 2f
         bgPy = (ay + height / 2f) / 2f
         photoGlass = computePhotoGlass()
@@ -1542,13 +1548,26 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 val vh = height.toFloat()
                 HomeBackdrop.crop(bmp, scrW, scrH, srcRect)
                 dstRect.set(-offX, -offY, scrW - offX, scrH - offY)
-                c.save()
-                if (bgZoom != 1f) c.scale(bgZoom, bgZoom, bgPx, bgPy)
+                val node = if (bgBlur > 0.6f && c.isHardwareAccelerated) (blurNode ?: android.graphics.RenderNode("backdrop").also { blurNode = it }) else null
+                val pc = if (node != null) {
+                    node.setPosition(0, 0, width, height)
+                    node.beginRecording(width, height)
+                } else c
+                pc.save()
+                if (bgZoom != 1f) pc.scale(bgZoom, bgZoom, bgPx, bgPy)
                 // Android shows the wallpaper slightly enlarged around the display's center; match it.
                 val ws = HomeBackdrop.wallpaperScale()
-                c.scale(ws, ws, scrW / 2f - offX, scrH / 2f - offY)
-                c.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
-                c.restore()
+                pc.scale(ws, ws, scrW / 2f - offX, scrH / 2f - offY)
+                pc.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                pc.restore()
+                if (node != null) {
+                    node.endRecording()
+                    if (abs(bgBlur - blurApplied) > 0.25f) {
+                        node.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(bgBlur, bgBlur, Shader.TileMode.CLAMP))
+                        blurApplied = bgBlur
+                    }
+                    c.drawRenderNode(node)
+                }
                 val lk = HomeBackdrop.look
                 fill.color = Retro.withAlpha(Retro.BG, lk.dim)
                 c.drawRect(0f, 0f, vw, vh, fill)
@@ -1563,6 +1582,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     private val vignettePaint = Paint()
+    private var bgBlur = 0f
+    private var blurApplied = -1f
+    private var blurNode: android.graphics.RenderNode? = null
     private val fitTmp = FloatArray(3)
 
     private fun ensureGrain() {
@@ -3214,6 +3236,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         private const val SWEEP_MS = 700f
         /** How far the photo zooms in while you hold the dot. */
         private const val BG_ZOOM = 0.045f
+        /** How far the photo blurs while you hold the dot (dp): soft, strong. */
+        private val HOLD_BLUR_DP = floatArrayOf(0f, 9f, 18f)
         private val FOLDER_DX = floatArrayOf(-1f, 1f, -1f, 1f)
         private val FOLDER_DY = floatArrayOf(-1f, -1f, 1f, 1f)
         private val PRINT_STARTS = floatArrayOf(250f, 190f, 215f, 160f, 200f, 145f, 185f)

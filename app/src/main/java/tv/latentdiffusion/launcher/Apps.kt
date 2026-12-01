@@ -40,6 +40,16 @@ class AppEntry(
     @Volatile var autoGlyph: android.graphics.Bitmap? = null
     @Volatile var autoGlyphTried = false
 
+    /**
+     * The themed icon, measured once: how much to enlarge it so small ones (a tiny logo, a thin
+     * wordmark) match the rest, where its middle is, and whether it's unusable (a solid block).
+     */
+    @Volatile var monoMeasured = false
+    @Volatile var monoBad = false
+    @Volatile var monoScale = 1f
+    @Volatile var monoDx = 0f
+    @Volatile var monoDy = 0f
+
     /** True when the icon is mostly light, so the duotone flips to keep a dark background. */
     @Volatile var lightIcon: Boolean? = null
 
@@ -145,6 +155,10 @@ class AppRepo(private val ctx: Context, private val store: Store) {
                 if (a.component.packageName in changedNow) continue
                 val prev = old[a.key] ?: continue
                 if (prev.autoGlyphTried) { a.autoGlyph = prev.autoGlyph; a.autoGlyphTried = true }
+                if (prev.monoMeasured) {
+                    a.monoBad = prev.monoBad; a.monoScale = prev.monoScale; a.monoDx = prev.monoDx; a.monoDy = prev.monoDy
+                    a.monoMeasured = true
+                }
                 if (prev.lightIcon != null) a.lightIcon = prev.lightIcon
             }
             main.post {
@@ -295,10 +309,70 @@ object Glyph {
         return app.autoGlyph
     }
 
+    /** The app's themed icon if it's usable (measured the first time it's asked for). */
+    fun mono(app: AppEntry): Drawable? {
+        val m = app.mono ?: return null
+        if (!app.monoMeasured) measureMono(app, m, shared = true)
+        return if (app.monoBad) null else m
+    }
+
+    /**
+     * Renders the themed icon once to see its real size. Logos are scaled up toward a common size
+     * (by area, so thin wordmarks grow too, but never wider than the disc allows), and one that's
+     * just a filled square or blob is set aside in favor of a shape made from the real icon.
+     */
+    private fun measureMono(app: AppEntry, mono: Drawable, shared: Boolean) {
+        try {
+            val d = if (shared) mono else copyOf(mono)
+            if (!shared && d === mono) return // can't copy it safely off the main thread; measured on first draw
+            val n = 96
+            val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+            val oldBounds = android.graphics.Rect(d.bounds)
+            val oldFilter = d.colorFilter
+            d.setBounds(0, 0, n, n)
+            d.colorFilter = null
+            d.draw(Canvas(b))
+            d.colorFilter = oldFilter
+            if (shared) d.bounds = oldBounds
+            val px = IntArray(n * n)
+            b.getPixels(px, 0, n, 0, 0, n, n)
+            b.recycle()
+            var minX = n; var minY = n; var maxX = -1; var maxY = -1
+            var solid = 0
+            for (y in 0 until n) for (x in 0 until n) if ((px[y * n + x] ushr 24) > 100) {
+                solid++
+                if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y
+            }
+            if (maxX < 0) {
+                app.monoBad = true
+            } else {
+                val w = (maxX - minX + 1).toFloat()
+                val h = (maxY - minY + 1).toFloat()
+                val big = maxOf(w, h) / n
+                val fill = solid / (w * h)
+                app.monoBad = fill > 0.8f && big > 0.5f
+                val size = kotlin.math.sqrt(w * h) / n
+                var k = minOf(MONO_TARGET / size, MONO_WIDEST / big).coerceIn(1f, 3.2f)
+                if (k < 1.12f) k = 1f // close enough: leave well-made icons exactly as designed
+                app.monoScale = k
+                app.monoDx = if (k > 1f) ((minX + maxX + 1) / 2f - n / 2f) / n else 0f
+                app.monoDy = if (k > 1f) ((minY + maxY + 1) / 2f - n / 2f) / n else 0f
+            }
+            app.monoMeasured = true
+        } catch (e: Exception) {
+            app.monoMeasured = true
+        }
+    }
+
+    /** Typical themed logo size (square-root of its area, as a share of the icon canvas), and the widest allowed. */
+    private const val MONO_TARGET = 0.44f
+    private const val MONO_WIDEST = 0.9f
+
     /** Background work: everything the icon styles need, made before it's first drawn. */
     fun prepare(app: AppEntry) {
         try {
-            if (!app.autoGlyphTried && app.mono == null) {
+            app.mono?.let { if (!app.monoMeasured) measureMono(app, it, shared = false) }
+            if (!app.autoGlyphTried && (app.mono == null || (app.monoMeasured && app.monoBad))) {
                 app.autoGlyph = makeGlyph(app.icon)
                 app.autoGlyphTried = true
             }
@@ -383,6 +457,9 @@ object Glyph {
         val w = maxX - minX + 1
         val h = maxY - minY + 1
         if (w < 6 || h < 6) return null
+        var solid = 0
+        for (y in minY..maxY) for (x in minX..maxX) if (alpha[y * n + x] > 128) solid++
+        if (solid > 0.8f * w * h && maxOf(w, h) > n / 2) return null // a filled block, not a logo
         val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val op = IntArray(w * h)
         for (y in 0 until h) for (x in 0 until w) op[y * w + x] = (alpha[(y + minY) * n + (x + minX)] shl 24) or 0xFFFFFF
@@ -450,9 +527,9 @@ object Glyph {
         when {
             s == 3 -> drawLetter(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(light, alpha))
             s == 2 && icon != null -> drawIconRound(c, icon, cx, cy, r, alpha, null)
-            s == 0 && app.mono == null && autoGlyph(app) != null ->
+            s == 0 && mono(app) == null && autoGlyph(app) != null ->
                 drawMask(c, autoGlyph(app)!!, cx, cy, discR, Retro.withAlpha(light, alpha))
-            icon != null && (s == 1 || app.mono == null) ->
+            icon != null && (s == 1 || mono(app) == null) ->
                 drawIconRound(c, icon, cx, cy, r, alpha, duotoneFilter(app, icon, Retro.CHIP, light))
             else -> draw(c, app, cx, cy, discR * 0.95f, Retro.withAlpha(light, alpha))
         }
@@ -464,12 +541,12 @@ object Glyph {
         val s = styleFor(app)
         when {
             s == 2 && icon != null -> drawIconRound(c, icon, cx, cy, radius, alpha, null)
-            s == 0 && app.mono == null && autoGlyph(app) != null -> {
+            s == 0 && mono(app) == null && autoGlyph(app) != null -> {
                 chip.color = Retro.withAlpha(Retro.blend(Retro.CHIP, accent, sel), alpha)
                 c.drawCircle(cx, cy, radius, chip)
                 drawMask(c, autoGlyph(app)!!, cx, cy, radius * 0.92f, Retro.withAlpha(tone(accent, sel), alpha))
             }
-            s != 3 && icon != null && (s == 1 || app.mono == null) -> {
+            s != 3 && icon != null && (s == 1 || mono(app) == null) -> {
                 drawDuotone(c, app, icon, cx, cy, radius, alpha, Retro.CHIP, tone(accent, sel))
             }
             s == 3 -> {
@@ -551,13 +628,23 @@ object Glyph {
     private val letterFm = Paint.FontMetrics()
 
     fun draw(c: Canvas, app: AppEntry, cx: Float, cy: Float, size: Float, color: Int) {
-        val mono = app.mono
+        val mono = mono(app)
         if (mono != null) {
             // Monochrome layers are drawn on a 108-unit canvas with the glyph in the middle ~60%.
             val half = size * 0.85f
             if (tintFilters.size > 64) tintFilters.clear()
             mono.colorFilter = tintFilters.getOrPut(color) { PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN) }
-            drawFixed(c, mono, cx, cy, half)
+            val k = app.monoScale
+            if (k > 1f) {
+                // A small logo: center it and bring it up to the common size.
+                c.save()
+                c.scale(k, k, cx, cy)
+                c.translate(-app.monoDx * 2f * half, -app.monoDy * 2f * half)
+                drawFixed(c, mono, cx, cy, half)
+                c.restore()
+            } else {
+                drawFixed(c, mono, cx, cy, half)
+            }
         } else {
             letterPaint.typeface = Fonts.display
             letterPaint.textSize = size * 0.95f

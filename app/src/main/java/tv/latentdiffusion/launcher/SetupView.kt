@@ -331,6 +331,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             store.bdFocus = (store.bdFocus + 1) % 3
             actions.lookChanged(false)
         })
+        lookRows.add(choice("Blur while holding the dot", { arrayOf("Off", "Soft", "Strong")[store.holdBlur.coerceIn(0, 2)] }) {
+            store.holdBlur = (store.holdBlur + 1) % 3
+        })
         grainRow = choice("Grain", { arrayOf("Off", "Light", "Medium", "Heavy")[store.bdGrain.coerceIn(0, 3)] }) {
             store.bdGrain = (store.bdGrain + 1) % 4
             actions.lookChanged(false)

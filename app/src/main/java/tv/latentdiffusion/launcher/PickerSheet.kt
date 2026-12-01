@@ -306,6 +306,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         refilter("")
         updateHeader()
         grid.setSelection(0)
+        // Once the new list is laid out too (a data change can otherwise bring back the old scroll spot).
+        grid.post { grid.setSelection(0) }
 
         val h = resources.displayMetrics.heightPixels
         (panel.layoutParams as LayoutParams).topMargin = (h * if (mode == Mode.SEARCH) 0.16f else 0.30f).toInt()
@@ -349,13 +351,19 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         scrim.animate().alpha(0f).setDuration(200L).start()
         panel.animate().translationY(max(panel.height, dp(600)).toFloat()).setDuration(240L)
             .setInterpolator(DecelerateInterpolator())
-            .withEndAction { if (!isOpen) visibility = GONE }
+            .withEndAction {
+                if (!isOpen) {
+                    grid.setSelection(0)
+                    visibility = GONE
+                }
+            }
             .start()
     }
 
     fun refresh() = refilter(search.text?.toString() ?: "")
 
     // Swipe down anywhere on the sheet to close it (the list only gives way when it's scrolled to the top).
+    private var gridAtTop = true
     private var dragStartY = 0f
     private var dragStartX = 0f
     private var draggingSheet = false
@@ -364,9 +372,9 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     private var velocity: android.view.VelocityTracker? = null
 
     /**
-     * Watches every touch before the list gets it (the list can't steal it from here):
-     * drag down when the list is at the top (or outside the list) to pull the sheet away,
-     * or flick down fast from anywhere, even mid-list, to close it straight away.
+     * Watches every touch before the list gets it (the list can't steal it from here): dragging
+     * down pulls the sheet away only when the list was already at the top when your finger landed
+     * (or you started outside the list). Mid-list, swiping down just scrolls back up.
      */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (!isOpen) return super.dispatchTouchEvent(ev)
@@ -378,6 +386,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                 dragStartX = ev.rawX
                 dragStartTime = ev.eventTime
                 draggingSheet = false
+                gridAtTop = !grid.canScrollVertically(-1)
                 velocity?.recycle()
                 velocity = android.view.VelocityTracker.obtain()
                 velocity?.addMovement(ev)
@@ -388,7 +397,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                     val loc = IntArray(2)
                     grid.getLocationOnScreen(loc)
                     val inGrid = dragStartY >= loc[1] && dragStartY <= loc[1] + grid.height
-                    if (!inGrid || !grid.canScrollVertically(-1)) {
+                    if (!inGrid || gridAtTop) {
                         draggingSheet = true
                         val cancel = android.view.MotionEvent.obtain(ev)
                         cancel.action = android.view.MotionEvent.ACTION_CANCEL
@@ -417,14 +426,6 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                         panel.animate().translationY(0f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
                         scrim.animate().alpha(1f).setDuration(220L).start()
                     }
-                    return true
-                }
-                if (ev.actionMasked == android.view.MotionEvent.ACTION_UP && dy > 60f * d && dy > kotlin.math.abs(dx) && vy > 1400f * d) {
-                    val cancel = android.view.MotionEvent.obtain(ev)
-                    cancel.action = android.view.MotionEvent.ACTION_CANCEL
-                    super.dispatchTouchEvent(cancel)
-                    cancel.recycle()
-                    hide()
                     return true
                 }
             }
