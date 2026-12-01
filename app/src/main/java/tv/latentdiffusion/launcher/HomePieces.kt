@@ -502,12 +502,17 @@ class HomePieces(private val view: View, private val env: Env) {
                 val pv = padV(p)
                 // Exact pills once sat centred on what's inside, so they moved when it changed height (a turned
                 // song title, a clock in words): now their top (or bottom) edge stays put. Older ones move over once.
-                if (!p.topV2) {
-                    p.y = (c.centerY() - fh / 2f + pv) / view.height.toFloat().coerceAtLeast(1f)
+                // (Only once the screen has its size, so the move works out right.)
+                if (!p.topV2 && view.height > 0) {
+                    p.y = (c.centerY() - fh / 2f + pv) / view.height.toFloat()
                     p.topV2 = true
                 }
                 val anchor = p.y * view.height
-                val ft = if (up) anchor + pv - fh else anchor - pv
+                val ft = when {
+                    !p.topV2 -> c.centerY() - fh / 2f
+                    up -> anchor + pv - fh
+                    else -> anchor - pv
+                }
                 val fl = when (p.align) {
                     1 -> ax - fw / 2f
                     2 -> ax + ph - fw
