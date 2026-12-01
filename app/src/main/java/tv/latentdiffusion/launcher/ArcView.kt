@@ -2224,7 +2224,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
     private val editor = PieceEditor(this, pieces, editorEnv)
 
-    private val menuEnv = object : HomeMenu.Env {
+    private val menuEnv: HomeMenu.Env = object : HomeMenu.Env {
         override val store: Store get() = host.prefs
         override fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float) = drawGlassPanel(c, r, rad, a)
         override fun buzz(kind: Int) = this@ArcView.buzz(kind)
@@ -2237,7 +2237,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
         override fun safeTop(): Float = editorEnv.safeTop()
     }
-    private val homeMenu = HomeMenu(this, menuEnv)
+    private val homeMenu: HomeMenu = HomeMenu(this, menuEnv)
 
     /** Editing the home widgets (Settings → Home widgets): drag, size and style the pieces. */
     var editingWidgets = false
