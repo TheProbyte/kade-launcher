@@ -53,7 +53,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun pickForQuick(index: Int, editing: Boolean)
         fun openSearch()
         /** Swipe right from the home screen: the calendar page follows your finger ([start] on the first move). */
-        fun calendarDrag(dx: Float, start: Boolean)
+        fun calendarDrag(dx: Float, start: Boolean, fromX: Float)
         fun calendarRelease(vx: Float)
         fun openSettings()
         fun backdropBitmap(): Bitmap?
@@ -743,7 +743,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                         if (t > calLastT) calVx = (e.x - calLastX) / ((t - calLastT) / 1000f) * 0.6f + calVx * 0.4f
                         calLastX = e.x
                         calLastT = t
-                        host.calendarDrag(max(0f, e.x - calStartX), false)
+                        host.calendarDrag(max(0f, e.x - calStartX), false, 0f)
                         return true
                     }
                     if (!bgSwiped && dx > 22f * d && dx > abs(dy) * 1.4f) {
@@ -754,7 +754,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                         calLastX = e.x
                         calLastT = SystemClock.uptimeMillis()
                         calVx = 0f
-                        host.calendarDrag(0f, true)
+                        host.calendarDrag(0f, true, e.x)
                         return true
                     }
                     if (!bgSwiped && abs(dy) > 64f * d && abs(dx) < abs(dy) * 0.8f) {

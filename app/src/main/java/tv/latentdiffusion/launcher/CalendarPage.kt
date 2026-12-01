@@ -40,7 +40,9 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.ln
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Swipe right from home: this month on a pane of frosted glass that slides over the home screen,
@@ -84,14 +86,21 @@ class CalendarPage(
     var isOpen = false
         private set
 
+    /** The pane's width (the screen), its clear bevelled edge, and the soft shadow it casts past that. */
+    private val paneW get() = resources.displayMetrics.widthPixels
+    private val bevel = (14f * d).toInt()
+    private val shadowW = (26f * d).toInt()
+    private val fullW get() = (paneW + bevel + shadowW).toFloat()
+
     init {
         visibility = INVISIBLE
-        translationX = -resources.displayMetrics.widthPixels.toFloat()
+        translationX = -(resources.displayMetrics.widthPixels + 40f * d)
 
         panel.orientation = LinearLayout.VERTICAL
         panel.isClickable = true
-        addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(panel, LayoutParams(resources.displayMetrics.widthPixels, LayoutParams.MATCH_PARENT, Gravity.START))
         setWillNotDraw(false)
+        clipChildren = true
 
         // Top: the selected day's plans, settled toward the month below so they're close to your thumb.
         list.orientation = LinearLayout.VERTICAL
@@ -171,80 +180,161 @@ class CalendarPage(
 
     // ---------------------------------------------------------------- opening and closing
 
-    private val screenW get() = (if (width > 0) width else resources.displayMetrics.widthPixels).toFloat()
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // Wider than the screen: the bevel and shadow sit just past the pane's edge (off screen once it's open).
+        super.onMeasure(MeasureSpec.makeMeasureSpec(fullW.toInt(), MeasureSpec.EXACTLY), heightMeasureSpec)
+    }
 
-    /** The first move of a swipe right on home: get ready off-screen to the left. */
-    fun beginDrag() {
-        animate().cancel()
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        // How much room the day's plans take when the month is compact (the month grows into it).
+        if (expand == 0f && scroll.height > 0) agendaH = scroll.height.toFloat()
+    }
+
+    /** The pane follows a spring, so it keeps the speed you let go at and settles without a jolt. */
+    private val slide = Spring(230f, 0.9f) { x -> setPane(x) }
+    /** How far the pane has to move per finger movement, so it's fully out by the time your finger reaches the edge. */
+    private var dragGain = 1f
+
+    /** How far out the pane is, 0 (hidden) to 1 (covering the screen). */
+    private val progress get() = (1f + translationX / fullW).coerceIn(0f, 1f)
+
+    private fun setPane(x: Float) {
+        translationX = x
+        // The calendar drifts in a little behind the glass, and comes into view as it does.
+        val p = progress
+        panel.translationX = -(1f - p) * paneW * 0.07f
+        panel.alpha = 0.3f + 0.7f * p
+        invalidate()
+    }
+
+    /** The first move of a swipe right on home ([fromX]: where the finger is): get ready off-screen to the left. */
+    fun beginDrag(fromX: Float) {
+        slide.stop()
         refreshGlass()
         if (!isOpen) {
             loadedFor = null // fresh events each time it opens
             val now = YearMonth.now()
             if (shown != now || selected != LocalDate.now()) { shown = now; selected = LocalDate.now(); showMonth() }
-            translationX = -screenW
+            setPane(-fullW)
         }
+        dragGain = (fullW / max(1f, paneW - fromX)).coerceIn(1f, 1.9f)
         visibility = VISIBLE
         load(shown)
     }
 
     /** Follows the finger: [dx] is how far it has moved right. */
     fun dragTo(dx: Float) {
-        translationX = min(0f, -screenW + dx)
-        invalidate() // the glass keeps the home screen still behind it as the pane moves
+        setPane(min(0f, -fullW + dx * dragGain))
     }
 
     /** Let go: open if it's mostly out or flicked open, otherwise slide back. */
     fun release(vx: Float) {
-        val out = 1f + translationX / screenW
-        if (vx > 600f * d || (out > 0.4f && vx > -400f * d)) open() else close()
+        val v = vx * dragGain
+        if (vx > 500f * d || (progress > 0.42f && vx > -300f * d)) open(v) else close(v)
     }
 
-    fun open() {
+    fun open(v: Float = 0f) {
         isOpen = true
         visibility = VISIBLE
-        val dist = abs(translationX) / screenW
-        animate().translationX(0f).setDuration((140 + 220 * dist).toLong()).setInterpolator(DecelerateInterpolator(2f))
-            .setUpdateListener { invalidate() }.start()
+        slide.start(translationX, v, 0f) {}
     }
 
-    fun close() {
+    fun close(v: Float = 0f) {
         isOpen = false
-        val dist = 1f - abs(translationX) / screenW
-        animate().translationX(-screenW).setDuration((120 + 200 * dist).toLong()).setInterpolator(DecelerateInterpolator(1.6f))
-            .setUpdateListener { invalidate() }
-            .withEndAction { if (!isOpen) visibility = INVISIBLE }.start()
+        slide.start(translationX, min(v, 0f), -fullW) { if (!isOpen) visibility = INVISIBLE }
     }
 
     /** Closes straight away (pressing Home). */
     fun closeNow() {
         isOpen = false
-        animate().cancel()
-        translationX = -screenW
+        slide.stop()
+        setPane(-fullW)
         visibility = INVISIBLE
+    }
+
+    /** A small spring (stiffness in 1/s², damping ratio), stepped each frame; never overshoots past fully open. */
+    private inner class Spring(val k: Float, val zeta: Float, val apply: (Float) -> Unit) : android.view.Choreographer.FrameCallback {
+        private var x = 0f
+        private var v = 0f
+        private var target = 0f
+        private var last = 0L
+        private var running = false
+        private var done: () -> Unit = {}
+        var maxX = 0f
+        var minX = -Float.MAX_VALUE
+
+        fun start(from: Float, velocity: Float, to: Float, onDone: () -> Unit) {
+            x = from; v = velocity; target = to; done = onDone
+            if (!running) {
+                running = true
+                last = 0L
+                android.view.Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+
+        fun stop() {
+            if (!running) return
+            running = false
+            android.view.Choreographer.getInstance().removeFrameCallback(this)
+        }
+
+        override fun doFrame(t: Long) {
+            if (!running) return
+            val dt = if (last == 0L) 1f / 60f else ((t - last) / 1e9f).coerceIn(0f, 1f / 24f)
+            last = t
+            val c = 2f * zeta * sqrt(k)
+            val h = dt / 4f
+            repeat(4) {
+                v += (-k * (x - target) - c * v) * h
+                x += v * h
+                if (x > maxX) { x = maxX; if (v > 0f) v = 0f }
+                if (x < minX) { x = minX; if (v < 0f) v = 0f }
+            }
+            if (abs(x - target) < 0.4f && abs(v) < 12f) {
+                x = target
+                running = false
+                apply(x)
+                done()
+                return
+            }
+            apply(x)
+            android.view.Choreographer.getInstance().postFrameCallback(this)
+        }
     }
 
     // ---------------------------------------------------------------- the glass
 
-    /** The home screen as it was when the pane came out, blurred deeply and tinted like smoked glass. */
+    /** The home screen as it was when the pane came out (sharp), and the same deeply blurred and smoked. */
+    private val content = android.graphics.RenderNode("calendar-home")
     private val behind = android.graphics.RenderNode("calendar-glass")
     private var behindOk = false
     private val loc = IntArray(2)
     private val veil = Paint()
     private val frost = Paint().apply { shader = GlassDrawable.noise(); alpha = 22 }
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bevelLight = Paint()
+    private val seam = Paint()
+    private val spec = Paint()
+    private val specM = android.graphics.Matrix()
+    private val shade = Paint()
+    private var shadersFor = -1
 
     private fun refreshGlass() {
         val dm = HomeBackdrop.screenSize(context)
         val w = max(1, dm.first)
         val h = max(1, dm.second)
-        behind.setPosition(0, 0, w, h)
-        val rc = behind.beginRecording(w, h)
+        content.setPosition(0, 0, w, h)
+        val rc = content.beginRecording(w, h)
         try {
             drawHome(rc)
         } catch (e: Exception) {
         } finally {
-            behind.endRecording()
+            content.endRecording()
         }
+        behind.setPosition(0, 0, w, h)
+        val bc = behind.beginRecording(w, h)
+        bc.drawRenderNode(content)
+        behind.endRecording()
         val r = 34f * d
         behind.setRenderEffect(android.graphics.RenderEffect.createChainEffect(
             android.graphics.RenderEffect.createColorFilterEffect(GLASS_TINT),
@@ -255,10 +345,30 @@ class CalendarPage(
         invalidate()
     }
 
+    private fun edgeShaders(h: Int) {
+        if (shadersFor == h) return
+        shadersFor = h
+        val x0 = paneW.toFloat()
+        val x1 = x0 + bevel
+        // A bevelled edge catches light on both faces and is a little darker in the middle.
+        bevelLight.shader = android.graphics.LinearGradient(x0, 0f, x1, 0f,
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.16f), Retro.withAlpha(Color.WHITE, 0.03f), Retro.withAlpha(Color.WHITE, 0.2f)),
+            floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        seam.color = Retro.withAlpha(Retro.BG, 0.3f)
+        // A highlight that slides along the edge as the pane moves, like light catching it.
+        spec.shader = android.graphics.LinearGradient(0f, -h * 0.5f, 0f, h * 0.5f,
+            intArrayOf(Retro.withAlpha(Color.WHITE, 0.18f), Retro.withAlpha(Color.WHITE, 0.85f), Retro.withAlpha(Color.WHITE, 0.18f)),
+            floatArrayOf(0f, 0.5f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        shade.shader = android.graphics.LinearGradient(x1, 0f, x1 + shadowW, 0f,
+            intArrayOf(Retro.withAlpha(Retro.BG, 0.3f), Retro.withAlpha(Retro.BG, 0.1f), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.35f, 1f), android.graphics.Shader.TileMode.CLAMP)
+    }
+
     override fun dispatchDraw(c: Canvas) {
-        val w = width.toFloat()
+        val w = paneW.toFloat()
         val h = height.toFloat()
-        if (behindOk && c.isHardwareAccelerated) {
+        val glass = behindOk && c.isHardwareAccelerated
+        if (glass) {
             // Keep what's behind exactly where it is on screen while the pane slides.
             getLocationOnScreen(loc)
             c.save()
@@ -272,31 +382,72 @@ class CalendarPage(
         }
         c.drawRect(0f, 0f, w, h, veil)
         c.drawRect(0f, 0f, w, h, frost)
-        // The pane's leading edge: a fine bright line and a soft shadow on the home screen beside it.
-        if (translationX < -1f) {
-            edge.color = Retro.withAlpha(Color.WHITE, 0.32f)
-            c.drawRect(w - 1.2f * d, 0f, w, h, edge)
-        }
         super.dispatchDraw(c)
+
+        // The edge: clear polished glass, so the home screen shows through it sharp but bent a little.
+        val p = progress
+        if (p < 0.999f) {
+            edgeShaders(height)
+            val x1 = w + bevel
+            if (glass) {
+                c.save()
+                c.clipRect(w, 0f, x1, h)
+                c.translate(-loc[0].toFloat(), -loc[1].toFloat())
+                val sx = loc[0] + w + bevel / 2f
+                c.scale(1.18f, 1f, sx, 0f)
+                c.translate(-5f * d, 0f)
+                c.drawRenderNode(content)
+                c.restore()
+            }
+            c.drawRect(w, 0f, x1, h, bevelLight)
+            c.drawRect(w, 0f, w + 1f * d, h, seam)
+            specM.setTranslate(0f, h * (0.25f + 0.5f * p))
+            spec.shader?.setLocalMatrix(specM)
+            c.drawRect(x1 - 1.3f * d, 0f, x1, h, spec)
+            c.drawRect(x1, 0f, x1 + shadowW, h, shade)
+        }
     }
 
-    // Swipe left anywhere on the page to close it, following the finger.
+    // ---------------------------------------------------------------- touch: swipe left to close, pinch to expand
+
     private var downX = 0f
     private var downY = 0f
     private var closing = false
     private var lastX = 0f
     private var lastT = 0L
     private var vx = 0f
+    private var pinchOwns = false
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        scaler.onTouchEvent(e)
+        if (pinching || e.pointerCount > 1 || pinchOwns) {
+            // Two fingers: the pinch owns this touch (what's under the fingers gets a cancel, once).
+            if (!pinchOwns) {
+                pinchOwns = true
+                val cancel = MotionEvent.obtain(e)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                closing = false
+            }
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) pinchOwns = false
+            return true
+        }
+        return super.dispatchTouchEvent(e)
+    }
 
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; closing = false; lastX = e.rawX; lastT = e.eventTime; vx = 0f }
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y; closing = false; lastX = e.rawX; lastT = e.eventTime; vx = 0f
+                slide.stop()
+            }
             MotionEvent.ACTION_MOVE -> {
                 val dx = e.x - downX
                 val dy = e.y - downY
                 if (!closing && dx < -16f * d && abs(dx) > abs(dy) * 1.3f) {
                     closing = true
-                    downX = e.rawX
+                    downX = e.rawX - translationX
                     return true
                 }
             }
@@ -306,20 +457,74 @@ class CalendarPage(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (!closing) return super.onTouchEvent(e)
+        if (!closing) {
+            // A touch that started off the content (or after a pinch): don't leave the pane half-way.
+            if ((e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) && isOpen && translationX != 0f) open()
+            return super.onTouchEvent(e)
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 if (e.eventTime > lastT) vx = (e.rawX - lastX) / ((e.eventTime - lastT) / 1000f) * 0.6f + vx * 0.4f
                 lastX = e.rawX
                 lastT = e.eventTime
-                translationX = min(0f, e.rawX - downX)
+                setPane(min(0f, e.rawX - downX))
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 closing = false
-                if (vx < -500f * d || translationX < -screenW * 0.3f) close() else open()
+                if (vx < -450f * d || (progress < 0.6f && vx < 300f * d)) close(vx) else open(vx)
             }
         }
         return true
+    }
+
+    // ---------------------------------------------------------------- pinch: the month fills the page with every day's plans
+
+    /** 0 compact month (plans for one day below it) … 1 the whole page, with what's on in every day. */
+    private var expand = 0f
+    private var agendaH = 0f
+    private var pinching = false
+    private var pinchFrom = 0f
+    private var pinchAcc = 1f
+    private val grow = Spring(260f, 0.95f) { e -> setExpand(e) }.apply { maxX = 1f; minX = 0f }
+
+    private val scaler = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(det: android.view.ScaleGestureDetector): Boolean {
+            pinching = true
+            pinchFrom = expand
+            pinchAcc = 1f
+            grow.stop()
+            return true
+        }
+
+        override fun onScale(det: android.view.ScaleGestureDetector): Boolean {
+            pinchAcc *= det.scaleFactor
+            setExpand((pinchFrom + ln(pinchAcc) * 1.5f).coerceIn(0f, 1f))
+            return true
+        }
+
+        override fun onScaleEnd(det: android.view.ScaleGestureDetector) {
+            pinching = false
+            val target = when {
+                pinchAcc > 1.08f -> 1f
+                pinchAcc < 0.93f -> 0f
+                else -> if (expand > 0.5f) 1f else 0f
+            }
+            if (store.haptics != 0 && target != pinchFrom) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            grow.start(expand, 0f, target) {}
+        }
+    }).apply { isQuickScaleEnabled = false }
+
+    private fun setExpand(e: Float) {
+        if (e == expand) return
+        expand = e
+        scroll.alpha = (1f - e * 1.6f).coerceIn(0f, 1f)
+        month.requestLayout()
+        month.invalidate()
+    }
+
+    /** From the full-page month, tapping a day brings back the compact month with that day's plans. */
+    private fun collapse() {
+        if (expand > 0f) grow.start(expand, 0f, 0f) {}
     }
 
     // ---------------------------------------------------------------- months
@@ -506,19 +711,32 @@ class CalendarPage(
 
     // ---------------------------------------------------------------- the month grid
 
-    /** Six weeks of days, drawn in one go. Tap a day, hold to add, swipe up/down for the next/previous month. */
+    /**
+     * Six weeks of days, drawn in one go. Compact: numbers with small dots for days with plans.
+     * Pinched out: it grows to fill the page and each day lists what's on (all-day plans filled in,
+     * timed ones with a dot), "+2" when there's more than fits. Tap a day, hold to add, swipe up/down
+     * for the next/previous month.
+     */
     private inner class MonthView(ctx: Context) : View(ctx) {
         private val num = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        private val chipText = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
         private val circ = Paint(Paint.ANTI_ALIAS_FLAG)
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val line = Paint()
+        private val chip = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val chipRect = android.graphics.RectF()
+        private val fitted = HashMap<String, String>()
+        private var compactH = 0f
 
         private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 val day = dayAt(e.x, e.y) ?: return false
                 val m = YearMonth.from(day)
+                val wasExpanded = expand > 0.5f
                 goTo(m, day, if (m.isAfter(shown)) 1 else -1)
+                if (wasExpanded) collapse()
                 return true
             }
             override fun onLongPress(e: MotionEvent) {
@@ -538,7 +756,8 @@ class CalendarPage(
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
-            setMeasuredDimension(w, (w / 7f * 0.9f * 6).toInt())
+            compactH = w / 7f * 0.9f * 6
+            setMeasuredDimension(w, (compactH + expand * agendaH).toInt())
         }
 
         private fun dayAt(x: Float, y: Float): LocalDate? {
@@ -551,27 +770,56 @@ class CalendarPage(
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean = gestures.onTouchEvent(event)
 
+        private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+        /** [text] cut to fit [w] (kept, so pinching doesn't measure the same titles every frame). */
+        private fun fit(text: String, w: Float): String {
+            val key = "${w.toInt()}|$text"
+            fitted[key]?.let { return it }
+            if (fitted.size > 600) fitted.clear()
+            val out = TextUtils.ellipsize(text, chipText, w, TextUtils.TruncateAt.END).toString()
+            fitted[key] = out
+            return out
+        }
+
         override fun onDraw(c: Canvas) {
+            val e = expand
             val cw = width / 7f
             val ch = height / 6f
             val start = gridStart(shown)
             val today = LocalDate.now()
-            val r = min(cw, ch) * 0.36f
-            num.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 17f, resources.displayMetrics)
+            val compactCh = if (compactH > 0f) compactH / 6f else ch
+            val r = lerp(min(cw, compactCh) * 0.36f, 11.5f * d, e)
+            num.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, lerp(17f, 12.5f, e), resources.displayMetrics)
             val fm = num.fontMetrics
+            val dotsA = (1f - e * 2f).coerceIn(0f, 1f)
+            val chipsA = (e * 2f - 1f).coerceIn(0f, 1f)
+
+            // Light lines between the days once it's a full page, like a wall calendar.
+            if (e > 0.01f) {
+                line.color = Retro.withAlpha(Retro.INK, 0.08f * e)
+                for (row in 0 until 6) c.drawRect(0f, row * ch, width.toFloat(), row * ch + 1f, line)
+                for (col in 1 until 7) c.drawRect(col * cw, 0f, col * cw + 1f, height.toFloat(), line)
+            }
+            chipText.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, resources.displayMetrics)
+            chipText.typeface = Fonts.bodyMedium
+            val chipH = 15f * d
+            val chipGap = 2f * d
+
             for (i in 0 until 42) {
                 val day = start.plusDays(i.toLong())
+                val rowTop = (i / 7) * ch
                 val cx = (i % 7 + 0.5f) * cw
-                val cy = (i / 7) * ch + ch * 0.42f
+                val cy = lerp(rowTop + ch * 0.42f, rowTop + 14f * d, e)
                 val inMonth = YearMonth.from(day) == shown
                 val isToday = day == today
                 val isSel = day == selected
                 if (isToday) {
                     circ.color = Retro.RING[1]
                     c.drawCircle(cx, cy, r, circ)
-                } else if (isSel) {
+                } else if (isSel && e < 0.99f) {
                     ring.strokeWidth = 1.5f * d
-                    ring.color = Retro.withAlpha(Retro.INK, 0.55f)
+                    ring.color = Retro.withAlpha(Retro.INK, 0.55f * (1f - e))
                     c.drawCircle(cx, cy, r, ring)
                 }
                 num.typeface = if (isToday || isSel) Fonts.bodyMedium else Fonts.body
@@ -581,14 +829,47 @@ class CalendarPage(
                     else -> Retro.FAINT
                 }
                 c.drawText(day.dayOfMonth.toString(), cx, cy - (fm.ascent + fm.descent) / 2f, num)
-                // Up to three dots for what's on that day.
                 val evs = byDay[day] ?: continue
-                val n = min(3, evs.size)
-                val gap = 7f * d
-                val y = (i / 7) * ch + ch * 0.86f
-                for (k in 0 until n) {
-                    dot.color = Retro.withAlpha(Retro.blend(evs[k].color, Retro.INK, 0.35f), if (inMonth) 1f else 0.45f)
-                    c.drawCircle(cx + (k - (n - 1) / 2f) * gap, y, 2.3f * d, dot)
+                if (dotsA > 0.01f) {
+                    // Compact: up to three dots for what's on that day.
+                    val n = min(3, evs.size)
+                    val gap = 7f * d
+                    val y = rowTop + compactCh * 0.86f
+                    for (k in 0 until n) {
+                        dot.color = Retro.withAlpha(Retro.blend(evs[k].color, Retro.INK, 0.35f), (if (inMonth) 1f else 0.45f) * dotsA)
+                        c.drawCircle(cx + (k - (n - 1) / 2f) * gap, y, 2.3f * d, dot)
+                    }
+                }
+                if (chipsA > 0.01f) {
+                    // Full page: what's on, by name.
+                    val left = (i % 7) * cw + 2.5f * d
+                    val right = (i % 7 + 1) * cw - 2.5f * d
+                    var y = rowTop + 29f * d
+                    val room = ((ch - 31f * d) / (chipH + chipGap)).toInt().coerceAtLeast(0)
+                    val show = if (evs.size > room) (room - 1).coerceAtLeast(0) else evs.size
+                    val fade = chipsA * (if (inMonth) 1f else 0.5f)
+                    for (k in 0 until show) {
+                        val ev = evs[k]
+                        val col = Retro.blend(ev.color, Retro.INK, 0.3f)
+                        chipRect.set(left, y, right, y + chipH)
+                        var tx = left + 4f * d
+                        if (ev.allDay) {
+                            chip.color = Retro.withAlpha(Retro.blend(ev.color, Retro.BG, 0.35f), 0.9f * fade)
+                            c.drawRoundRect(chipRect, 3f * d, 3f * d, chip)
+                        } else {
+                            dot.color = Retro.withAlpha(col, fade)
+                            c.drawCircle(left + 3f * d, y + chipH / 2f, 2.4f * d, dot)
+                            tx = left + 8f * d
+                        }
+                        chipText.color = Retro.withAlpha(Retro.INK, fade)
+                        val t = fit(ev.title, right - tx - 2f * d)
+                        c.drawText(t, tx, y + chipH / 2f - (chipText.ascent() + chipText.descent()) / 2f, chipText)
+                        y += chipH + chipGap
+                    }
+                    if (show < evs.size) {
+                        chipText.color = Retro.withAlpha(Retro.DIM, fade)
+                        c.drawText("+${evs.size - show}", left + 4f * d, y + chipH / 2f - (chipText.ascent() + chipText.descent()) / 2f, chipText)
+                    }
                 }
             }
         }

@@ -553,8 +553,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     // ---------------------------------------------------------------- calendar page, clock behind the subject
 
-    override fun calendarDrag(dx: Float, start: Boolean) {
-        if (start) calendar.beginDrag()
+    override fun calendarDrag(dx: Float, start: Boolean, fromX: Float) {
+        if (start) calendar.beginDrag(fromX)
         calendar.dragTo(dx)
     }
 
