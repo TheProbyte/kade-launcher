@@ -2245,7 +2245,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (!pieces.rectOf(HomeWidgets.COUNTDOWN, countdownRect) && !pieces.rectOf(HomeWidgets.NOW, countdownRect, false)) countdownRect.setEmpty()
         countdownDay = host.countdown()?.day
         textBottom = pieces.bottomOfTop()
-        syncWidgets(a)
+        // Real widgets sit above everything drawn here, so they get out of the way of menus and cards.
+        val cover = maxOf(gCardP.value, mCardP.value, wCardP.value, menuP.value, homeMenu.amount).coerceIn(0f, 1f)
+        syncWidgets(a * (1f - cover))
     }
 
     private val pieceShadeKeys = HashMap<Int, String>()

@@ -1065,7 +1065,7 @@ class HomePieces(private val view: View, private val env: Env) {
             nowM < sunset -> "Sunset ${minutesLabel(sunset)}"
             else -> "Sunrise ${minutesLabel(rise)}"
         }
-        val bottom = cased(p, (if (rain != null) "Rain ${rain.rain}% · ${rain.label}" else "No rain soon") + "  ·  " + sun)
+        val bottom = cased(p, (if (rain != null) "Rain ${rain.rain}% around ${rain.label}" else "No rain soon") + "  ·  " + sun)
         faceText.typeface = face(p, Fonts.display)
         faceText.textSize = 46f * d
         faceText.letterSpacing = 0f

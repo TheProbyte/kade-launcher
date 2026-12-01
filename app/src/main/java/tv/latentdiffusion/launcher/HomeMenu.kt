@@ -34,6 +34,8 @@ class HomeMenu(private val view: View, private val env: Env) {
     private val d = view.resources.displayMetrics.density
     var isOpen = false
         private set
+    /** How far open it is (0–1), for things that should step back while it's up. */
+    val amount get() = openP.value.coerceIn(0f, 1f)
 
     private val labels = arrayOf("Look", "Widgets", "Change photo", "Move the dot", "Settings")
     private val keys = arrayOf("look", "widgets", "photo", "dot", "settings")

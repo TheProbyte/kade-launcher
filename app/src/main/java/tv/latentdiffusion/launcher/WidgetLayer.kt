@@ -61,7 +61,7 @@ class WidgetLayer(ctx: Context, private val host: AppWidgetHost, private val mgr
             var v = views[s.id]
             if (v == null) {
                 val info = try { mgr.getAppWidgetInfo(s.id) } catch (e: Exception) { null } ?: continue
-                v = try { host.createView(context.applicationContext, s.id, info) } catch (e: Exception) { null } ?: continue
+                v = try { host.createView(context, s.id, info) } catch (e: Exception) { null } ?: continue
                 v.clipToOutline = true
                 v.outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: Outline) {
