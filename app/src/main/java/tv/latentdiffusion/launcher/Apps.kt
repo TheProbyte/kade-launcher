@@ -107,9 +107,33 @@ class AppRepo(private val ctx: Context) {
 
     fun get(key: String?): AppEntry? = if (key == null) null else byKey[key]
 
-    fun launch(app: AppEntry, bounds: Rect?, opts: Bundle?) {
+    /**
+     * Opens [app]. With [noSystemAnimation] the app appears in one cut (our own animation has
+     * already covered the screen), instead of Android's sideways slide. If Android refuses the
+     * options for any reason, it tries again plainly, so an app always opens.
+     */
+    fun launch(app: AppEntry, bounds: Rect?, opts: Bundle?, noSystemAnimation: Boolean = false) {
+        if (noSystemAnimation && app.user == Process.myUserHandle()) {
+            val i = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                .setComponent(app.component)
+                .addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                        android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION,
+                )
+            i.sourceBounds = bounds
+            try {
+                ctx.startActivity(i)
+                return
+            } catch (e: Exception) { }
+        }
         try {
             launcherApps.startMainActivity(app.component, app.user, bounds, opts)
+            return
+        } catch (e: Exception) { }
+        try {
+            launcherApps.startMainActivity(app.component, app.user, bounds, null)
         } catch (e: Exception) {
             Toast.makeText(ctx, "Couldn't open ${app.label}", Toast.LENGTH_SHORT).show()
         }

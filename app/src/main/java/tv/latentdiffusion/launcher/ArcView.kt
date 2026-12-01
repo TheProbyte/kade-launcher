@@ -891,7 +891,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun startReveal(app: AppEntry, color: Int, origin: PointF, now: Long) {
-        if (sOpenAnim in 2..4) {
+        if (sOpenAnim == 3) {
             // Fade / zoom / instant: no color flood, just hand off to Android right away.
             buzz(CONFIRM)
             val size = (56f * d).toInt()
@@ -2446,10 +2446,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val alpha = if (revealing) 1f else revealFade.value.coerceIn(0f, 1f)
         if (alpha <= 0.01f) return false
         val zoom = sOpenAnim == 5
-        val ms = (if (zoom) 360f else 300f) / speed
+        val dip = sOpenAnim == 2 || sOpenAnim == 4
+        val ms = (if (zoom) 360f else if (dip) 200f else 300f) / speed
         val t = if (revealing) ((now - revealStart) / ms).coerceIn(0f, 1f) else 1f
         val eased = 1f - (1f - t).pow(3)
-        if (zoom) {
+        if (dip) {
+            // Fade: the home screen dips to dark, then the app cuts in.
+            fill.color = Retro.withAlpha(Retro.BG, alpha * eased)
+            c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+        } else if (zoom) {
             // Glass zoom: the bubble swells into a frosted pane that fills the screen, the app's
             // icon riding in the middle, then the app fades in over it.
             val r0 = 28f * d

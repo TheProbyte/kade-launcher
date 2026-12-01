@@ -367,18 +367,17 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openApp(app: AppEntry, bounds: Rect) {
         store.pushRecent(app.key)
         store.bumpLaunch(app.key)
-        // Opening an app starts a new task, and Android swaps any animation we ask for with its own
-        // sideways slide unless the launch says "this animation is for the task too". That flag only
-        // exists inside the options bundle, so it's added by hand. Result: the app fades in over the
-        // color or glass pane while the home screen holds still underneath.
-        val opts = if (store.openAnim == 3 && !bounds.isEmpty) {
-            ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height()).toBundle()
+        // Android replaces any opening animation a non-system launcher asks for with its own sideways
+        // slide. So every style except "Zoom from icon" does its whole animation here first (color,
+        // fade to dark, or the glass pane filling the screen) and then asks Android to show the app
+        // with no animation of its own: one clean cut from our full-screen cover to the app.
+        if (store.openAnim == 3) {
+            val opts = if (bounds.isEmpty) null
+                else ActivityOptions.makeScaleUpAnimation(arc, bounds.left, bounds.top, bounds.width(), bounds.height()).toBundle()
+            repo.launch(app, bounds, opts)
         } else {
-            ActivityOptions.makeCustomAnimation(this, R.anim.kade_open_enter, R.anim.kade_open_hold).toBundle().apply {
-                putBoolean("android:activity.overrideTaskTransition", true)
-            }
+            repo.launch(app, bounds, null, noSystemAnimation = true)
         }
-        repo.launch(app, bounds, opts)
     }
 
     override fun pickForSlot(ring: Int, slot: Int, editing: Boolean) {
