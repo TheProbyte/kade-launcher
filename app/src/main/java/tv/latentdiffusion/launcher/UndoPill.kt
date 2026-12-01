@@ -45,6 +45,9 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
         }
     }
 
+    /** Something covering the bottom of the screen (the widget bar): sit above it. */
+    var above: () -> Int = { 0 }
+
     fun show(message: String, color: Int, undo: () -> Unit) {
         onUndo = undo
         val s = SpannableStringBuilder(message).append("    ")
@@ -55,7 +58,8 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
         // Clear of the gesture bar.
         val bottom = rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())?.bottom ?: (24 * d).toInt()
         (layoutParams as? FrameLayout.LayoutParams)?.let {
-            val want = bottom + (28 * d).toInt()
+            val cover = above()
+            val want = if (cover > 0) cover + (14 * d).toInt() else bottom + (28 * d).toInt()
             if (it.bottomMargin != want) { it.bottomMargin = want; layoutParams = it }
         }
         removeCallbacks(hideLater)

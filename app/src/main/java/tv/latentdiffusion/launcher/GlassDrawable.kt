@@ -43,6 +43,9 @@ class GlassDrawable(
     private val fitTmp = FloatArray(3)
     private val shader = BitmapShader(blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
     private var rimTop = Int.MIN_VALUE
+    /** Round the bottom corners instead of the top (a panel along the top of the screen). */
+    var flipped = false
+        set(v) { field = v; invalidateSelf() }
 
     override fun draw(c: Canvas) {
         val b = bounds
@@ -69,7 +72,7 @@ class GlassDrawable(
         val r = topRadius
         path.reset()
         rect.set(b)
-        path.addRoundRect(rect, floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
+        path.addRoundRect(rect, if (flipped) floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r) else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
         c.drawPath(path, glass)
         veil.color = Retro.withAlpha(Retro.BG, VEIL)
         c.drawPath(path, veil)

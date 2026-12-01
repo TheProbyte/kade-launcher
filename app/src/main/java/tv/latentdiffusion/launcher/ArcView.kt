@@ -59,6 +59,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun widgetSelected(id: Int)
         fun widgetDragging(on: Boolean)
         fun widgetsChanged()
+        /** The piece being worked on is here now (the bar keeps out of its way). */
+        fun widgetBox(r: RectF?)
+        /** A piece was removed (offer to undo). */
+        fun widgetRemoved(p: HomeWidgets.Piece, index: Int)
+        fun openBattery()
         /** The countdown you've pinned (soonest first), or null. */
         fun countdown(): Countdowns.Line?
         /** Tapping the countdown: the calendar, on that day. */
@@ -681,7 +686,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val now = SystemClock.uptimeMillis()
         sync()
         if (placing) { onPlacingTouch(e); return true }
-        if (editingWidgets) { onWidgetTouch(e); return true }
+        if (editingWidgets) { editor.onTouch(e); return true }
         if (gCardOpen) {
             // Any touch closes the glucose card; the rest of that touch does nothing else.
             if (e.actionMasked == MotionEvent.ACTION_DOWN) { closeGlucoseCard(); swallow = true }
@@ -865,6 +870,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 dateRect.contains(x, y) -> { buzz(TICK); host.openCalendar(); return }
                 verseRect.contains(x, y) -> { buzz(TICK); host.openVerse(); return }
                 countdownRect.contains(x, y) -> { buzz(TICK); countdownDay?.let { host.openCountdown(it) }; return }
+            }
+            // Your own layout: the battery opens battery use.
+            if (HomeWidgets.load(host.prefs) != null && pieces.hit(x, y, 4f * d)?.type == HomeWidgets.BATTERY) {
+                buzz(TICK); host.openBattery(); return
             }
         }
         if (sDoubleTapLock && now - lastTapTime < 320L && hypot(x - lastTapX, y - lastTapY) < 60f * d) {
@@ -1573,19 +1582,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             drawBackdrop(canvas)
         }
         if (drawWeatherGlass(canvas, now)) moving = true
+        frameDt = dt
+        piecesMoving = false
         if (placing) {
             drawPlacing(canvas)
         } else {
             drawRestTop(canvas)
+            if (piecesMoving) moving = true
             drawDragTop(canvas)
-            if (editingWidgets) {
-                drawWidgetGuides(canvas)
-                if (pendingCapture && !snapshotting) {
-                    pendingCapture = false
-                    captureDefaultPlaces()
-                    invalidate()
-                }
-            }
+            if (editingWidgets && !snapshotting && editor.draw(canvas, raw, now)) moving = true
         }
         if (sBackdrop != 0) {
             val dim = max(bloom.value, folderP.value).coerceIn(0f, 1f)
@@ -1701,6 +1706,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     /** The time zone or clock format changed. */
     fun timeChanged() {
+        pieces.timeChanged()
         timeFmt = null
         dateFmt = null
         timeKey = -1L
@@ -1838,12 +1844,16 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         refreshTime()
         c.save()
         c.translate(0f, -14f * d * (1f - a) + 8f * d * (1f - arr))
+        // Your own layout (Settings → Home widgets) draws its pieces instead.
+        val layout = HomeWidgets.load(host.prefs)
+        if (layout != null) {
+            drawPiecesTop(c, layout, a)
+            c.restore()
+            return
+        }
         val g = host.glance
-        val places = HomeWidgets.load(host.prefs)
-        curPlaces = places
         // On a bright photo: a soft pool of shade behind the text, and a gentle halo on the letters.
-        // (With your own layout, each piece gets its own instead.)
-        val shade = if (places == null) textShade() * a else 0f
+        val shade = textShade() * a
         if (shade > 0.01f) {
             drawTextShade(c, shade)
             setTextShadows(shade)
@@ -1851,23 +1861,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
         // Clock (tap: clock app)
         val clockBase = topY + 74f * d
-        if (beginW(c, HomeWidgets.CLOCK, a)) {
-            drawClock(c, padX - 4f * d, clockBase, a)
-            if (places == null) drawSubjectOverClock(c, a, arr, shade, topY - 26f * d, topY + 98f * d)
-            val cw = clockPaint.measureText(timeStr)
-            clockRect.set(padX - 8f * d, clockBase - 80f * d, padX + cw + 8f * d, clockBase + 12f * d)
-            wCur[HomeWidgets.CLOCK].set(padX - 4f * d, clockBase - clockPaint.textSize * 0.74f, padX - 4f * d + cw, clockBase + 2f * d)
-            endW(c, HomeWidgets.CLOCK, clockRect)
-            if (places != null) {
-                val b = wShown[HomeWidgets.CLOCK]
-                if (!b.isEmpty) drawSubjectOverClock(c, a, arr, 0f, b.top - 22f * d, b.bottom + 18f * d)
-            }
-        } else {
-            clockRect.setEmpty()
-        }
+        drawClock(c, padX - 4f * d, clockBase, a)
+        drawSubjectOverClock(c, a, arr, shade, topY - 26f * d, topY + 98f * d)
+        val cw = clockPaint.measureText(timeStr)
+        clockRect.set(padX - 8f * d, clockBase - 80f * d, padX + cw + 8f * d, clockBase + 12f * d)
 
         // Date (tap: calendar) · weather (tap: weather app)
-        if (beginW(c, HomeWidgets.DATE, a)) {
         val date = dateStr
         val dy = clockBase + 34f * d
         datePaint.color = Retro.withAlpha(Retro.DIM, a)
@@ -1884,20 +1883,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             datePaint.color = Retro.withAlpha(Retro.INK, a * (if (fresh) 0.9f else 0.45f))
             c.drawText(w, wx, dy, datePaint)
             weatherRect.set(wx - 8f * d, dy - 22f * d, wx + datePaint.measureText(w) + 8f * d, dy + 10f * d)
-            wCur[HomeWidgets.DATE].set(padX, dy - 13f * d, wx + datePaint.measureText(w), dy + 4f * d)
         } else {
             weatherRect.setEmpty()
-            wCur[HomeWidgets.DATE].set(padX, dy - 13f * d, padX + dw, dy + 4f * d)
-        }
-        endW(c, HomeWidgets.DATE, dateRect, weatherRect)
-        } else {
-            dateRect.setEmpty(); weatherRect.setEmpty()
         }
 
         // Retro stripe
         val sy = clockBase + 56f * d
-        if (beginW(c, HomeWidgets.STATUS, a)) {
-        var statusEnd = padX + Retro.STRIPE.size * 30f * d
         for (k in Retro.STRIPE.indices) {
             fill.color = Retro.withAlpha(Retro.STRIPE[k], a)
             c.drawRect(padX + k * 30f * d, sy, padX + (k + 1) * 30f * d, sy + 6f * d, fill)
@@ -1928,7 +1919,6 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val pct = g.batteryText
             c.drawText(pct, bx + bw + 9f * d, by + bh - 0.5f * d, hintPaint)
             afterBattery = bx + bw + 9f * d + hintPaint.measureText(pct) + 18f * d
-            statusEnd = afterBattery - 18f * d
         }
 
         // Glucose (Dexcom): a small drop, the number and its trend arrow. Tap: Dexcom. Hold: the last 3 hours.
@@ -1967,13 +1957,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             val tx = dropX + dr + 7f * d
             c.drawText(txt, tx, cy + 5.5f * d, datePaint)
             glucoseRect.set(afterBattery - 8f * d, cy - 18f * d, tx + datePaint.measureText(txt) + 8f * d, cy + 16f * d)
-            statusEnd = tx + datePaint.measureText(txt)
             datePaint.textSize = 16f * d
-        } else {
-            glucoseRect.setEmpty()
-        }
-        wCur[HomeWidgets.STATUS].set(padX, sy - 8f * d, statusEnd, sy + 14f * d)
-        endW(c, HomeWidgets.STATUS, glucoseRect)
         } else {
             glucoseRect.setEmpty()
         }
@@ -1996,18 +1980,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val tidy = sHomeLayout == 0
         nowWidth = 0f
         lineBase = a
-        val nowOn = beginW(c, HomeWidgets.NOW, a)
-        if (!nowOn) {
-            // hidden
-        } else if (places != null && editingWidgets && !hasMusic && cd == null) {
-            // Editing: something to hold on to even when nothing's playing.
-            datePaint.color = Retro.withAlpha(Retro.FAINT, a)
-            datePaint.textSize = 14f * d
-            val ph = "Music and countdowns show here"
-            c.drawText(ph, padX + 22f * d, y, datePaint)
-            nowWidth = 22f * d + datePaint.measureText(ph)
-            datePaint.textSize = 16f * d
-        } else if ((tidy || places != null) && hasMusic && cd != null) {
+        if (tidy && hasMusic && cd != null) {
             // Tidy: one line that takes turns, rolling gently between the song and the countdown.
             val period = 8000L
             val curMusic = (nowMs / period) % 2 == 0L
@@ -2029,45 +2002,29 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 drawMusicLine(c, g, y, a, true)
                 y += 34f * d
             }
-            if (cd != null && (places == null || !hasMusic)) {
+            if (cd != null) {
                 drawCountdownLine(c, cd, y, a * cdIn, true, 1f - cdIn)
                 y += 34f * d
             }
-        }
-        if (nowOn) {
-            val nowY = sy + 40f * d
-            if (nowWidth > 0f) wCur[HomeWidgets.NOW].set(padX, nowY - 15f * d, padX + nowWidth, nowY + 4f * d)
-            endW(c, HomeWidgets.NOW, musicRect, countdownRect)
-            if (places != null) y = sy + 40f * d + 34f * d
-        } else {
-            musicRect.setEmpty(); countdownRect.setEmpty()
         }
         val topEnd = y
 
         // Today's verse: in italics, its reference small underneath. Tap: read it.
         // Tidy puts it low on the side away from the dot (the top stays just time and glance).
         val verse = sVerse
-        val verseOn = verse != null && beginW(c, HomeWidgets.VERSE, a)
-        if (verse != null && verseOn) {
-            val pl = places?.get(HomeWidgets.VERSE)
+        if (verse != null) {
             val roomBeside = ax - quickRadius - quickR0 - 24f * d - padX
-            val low = places == null && tidy && !placing && ax > width * 0.6f && roomBeside >= 170f * d
-            verseWasLow = low
-            val w = when {
-                pl != null -> ((width - 2 * padX) * VERSE_W[pl.size.coerceIn(0, 2)]).toInt()
-                low -> min(roomBeside, (width - 2 * padX) * 0.84f).toInt()
-                else -> ((width - 2 * padX) * 0.84f).toInt()
-            }
+            val low = tidy && !placing && ax > width * 0.6f && roomBeside >= 170f * d
+            val vw = if (low) min(roomBeside, (width - 2 * padX) * 0.84f).toInt() else ((width - 2 * padX) * 0.84f).toInt()
             val size = if (low) 14.5f * d else 15f * d
-            val align = pl?.align ?: 0
-            val lay = verseLayoutFor(verse, w, size, if (low || pl != null) 6 else 3, align)
+            val lay = verseLayoutFor(verse, vw, size, if (low) 6 else 3, 0)
             val blockH = lay.height + 18f * d + 6f * d
             val vy = if (low) height - 76f * d - blockH else y - 4f * d
             if (low) {
                 // Its own soft shade, if the photo's bright there.
-                val vs = textShadeRect(1, padX, vy - 10f * d, padX + w, vy + blockH + 6f * d) * a
+                val vs = textShadeRect(1, padX, vy - 10f * d, padX + vw, vy + blockH + 6f * d) * a
                 if (vs > 0.01f) {
-                    drawTextShadeRect(c, vs, padX, vy - 10f * d, padX + w, vy + blockH + 6f * d)
+                    drawTextShadeRect(c, vs, padX, vy - 10f * d, padX + vw, vy + blockH + 6f * d)
                     setTextShadows(max(shade, vs))
                 }
             }
@@ -2078,13 +2035,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             c.restore()
             val refY = vy + lay.height + 18f * d
             hintPaint.color = Retro.withAlpha(Retro.DIM, a)
-            val ref = sVerseRef ?: ""
-            val refW = hintPaint.measureText(ref)
-            val refX = when (align) { 1 -> padX + (w - refW) / 2f; 2 -> padX + w - refW; else -> padX }
-            c.drawText(ref, refX, refY, hintPaint)
-            verseRect.set(padX - 8f * d, vy - 8f * d, padX + w + 8f * d, refY + 10f * d)
-            wCur[HomeWidgets.VERSE].set(padX, vy - 2f * d, padX + w, refY + 4f * d)
-            endW(c, HomeWidgets.VERSE, verseRect)
+            c.drawText(sVerseRef ?: "", padX, refY, hintPaint)
+            verseRect.set(padX - 8f * d, vy - 8f * d, padX + vw + 8f * d, refY + 10f * d)
             if (!low) y = refY + 36f * d
         } else {
             verseRect.setEmpty()
@@ -2102,256 +2054,145 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         c.restore()
     }
 
-    // ---------------------------------------------------------------- home widgets (your own layout)
+    // ---------------------------------------------------------------- your own layout (Settings → Home widgets)
 
-    private var curPlaces: Array<HomeWidgets.Place>? = null
-    /** Each widget's box where the built-in layout puts it (last frame), now, and where it actually is. */
-    private val wPrev = Array(HomeWidgets.COUNT) { RectF() }
-    private val wCur = Array(HomeWidgets.COUNT) { RectF() }
-    private val wShown = Array(HomeWidgets.COUNT) { RectF() }
-    private val wMat = Array(HomeWidgets.COUNT) { android.graphics.Matrix() }
-    private val wSave = IntArray(HomeWidgets.COUNT)
-    private val wShade = FloatArray(HomeWidgets.COUNT)
-    private val styleRect = RectF()
-    private val tmpR = RectF()
     private var nowWidth = 0f
     private var lineBase = 1f
-    private var verseWasLow = false
+    private var frameDt = 0f
+    private var piecesMoving = false
 
-    /** Editing the home widgets (Settings → Home widgets): drag them about; they snap to lines and each other. */
+    private val pieceEnv = object : HomePieces.Env {
+        override val store: Store get() = host.prefs
+        override val glance: Glance get() = host.glance
+        override val glucose: Glucose get() = host.glucose
+        override fun countdown(): Countdowns.Line? = host.countdown()
+        override fun verse(): String? = sVerse
+        override fun verseRef(): String? = sVerseRef
+        override fun showWeather() = sShowWeather
+        override fun showBattery() = sShowBattery
+        override fun showMusic() = sShowMusic
+        override fun glucoseOn() = sGlucoseOn
+        override fun glucoseColor(v: Int?): Int = this@ArcView.glucoseColor(v)
+        override fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float) = drawGlassPanel(c, r, rad, a)
+        override fun shadeFor(uid: Int, r: RectF): Float = pieceShade(uid, r)
+        override fun drawShade(c: Canvas, s: Float, r: RectF) = drawTextShadeRect(c, s, r.left, r.top, r.right, r.bottom)
+        override fun subjectOverClock(c: Canvas, a: Float, top: Float, bottom: Float) =
+            drawSubjectOverClock(c, a, topArrive.value.coerceIn(0f, 1f), 0f, top, bottom)
+        override fun snapshotting(): Boolean = snapshotting
+        override fun redrawIn(ms: Long) {
+            if (snapshotting) return
+            removeCallbacks(nowWake)
+            postDelayed(nowWake, ms)
+        }
+        override fun layoutChanged() = host.widgetsChanged()
+    }
+    private val pieces = HomePieces(this, pieceEnv)
+
+    private val editorEnv = object : PieceEditor.Env {
+        override val store: Store get() = host.prefs
+        override fun buzz(kind: Int) = this@ArcView.buzz(kind)
+        override fun selected(uid: Int) = host.widgetSelected(uid)
+        override fun dragging(on: Boolean) = host.widgetDragging(on)
+        override fun changed() = host.widgetsChanged()
+        override fun selectedBox(r: RectF?) = host.widgetBox(r)
+        override fun keepClear(out: MutableList<RectF>) {
+            // The dot and its quick apps…
+            val rq = if (quickN > 0) quickRadius + quickR0 + 8f * d else cancelR + 8f * d
+            out.add(RectF(ax - rq, ay - rq, ax + rq, ay + rq))
+            // …and the camera.
+            val cut = rootWindowInsets?.displayCutout
+            if (cut != null) for (r in cut.boundingRects) {
+                val z = RectF(r)
+                z.offset(-offX, -offY)
+                z.inset(-6f * d, -6f * d)
+                if (z.bottom > 0f) out.add(z)
+            }
+        }
+        override fun safeTop(): Float {
+            val ins = rootWindowInsets?.getInsets(android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout())
+            return (ins?.top ?: (28f * d).toInt()) + 12f * d
+        }
+        override fun safeBottom(): Float {
+            val ins = rootWindowInsets?.getInsets(android.view.WindowInsets.Type.navigationBars())
+            return height - (ins?.bottom ?: (24f * d).toInt()) - 12f * d
+        }
+        override fun removed(p: HomeWidgets.Piece, index: Int) = host.widgetRemoved(p, index)
+    }
+    private val editor = PieceEditor(this, pieces, editorEnv)
+
+    /** Editing the home widgets (Settings → Home widgets): drag, size and style the pieces. */
     var editingWidgets = false
         set(v) {
+            if (field == v) return
             field = v
-            selectedW = -1
-            wDragging = false
-            if (v && HomeWidgets.load(host.prefs) == null) pendingCapture = true
+            if (v) {
+                if (HomeWidgets.load(host.prefs) == null) {
+                    // First time: start from wherever the built-in layout has everything now.
+                    val roomBeside = ax - quickRadius - quickR0 - 24f * d - padX
+                    HomeWidgets.save(host.prefs, pieces.defaultLayout(sHomeLayout == 0, ax, roomBeside))
+                }
+                editor.begin()
+            } else {
+                editor.end()
+            }
+            pieces.editing = v
             invalidate()
         }
-    var selectedW = -1
-        private set
-    private var pendingCapture = false
-    private var wDragging = false
-    private var wOffX = 0f
-    private var wOffY = 0f
-    private var guideX = Float.NaN
-    private var guideY = Float.NaN
-    private var lastSnap = ""
-    private val dash = android.graphics.DashPathEffect(floatArrayOf(6f, 6f), 0f)
 
-    /** Moves the canvas from where the built-in layout puts widget [id] to where you put it, and draws its style. */
-    private fun beginW(c: Canvas, id: Int, a: Float): Boolean {
-        wCur[id].setEmpty()
-        wShade[id] = 0f
-        val pls = curPlaces ?: return true
-        val pl = pls[id]
-        if (pl.hidden && !editingWidgets) return false
-        val box = wPrev[id]
-        val m = wMat[id]
-        m.reset()
-        if (!box.isEmpty) {
-            val k = if (id == HomeWidgets.VERSE) 1f else HomeWidgets.SCALE[pl.size.coerceIn(0, 2)]
-            val bw = box.width() * k
-            val left = when (pl.align) {
-                1 -> pl.x * width - bw / 2f
-                2 -> pl.x * width - bw
-                else -> pl.x * width
-            }
-            m.setTranslate(-box.left, -box.top)
-            m.postScale(k, k)
-            m.postTranslate(left, pl.y * height)
-        }
-        wSave[id] = if (pl.hidden) c.saveLayerAlpha(null, 70) else c.save()
-        c.concat(m)
-        if (!box.isEmpty) {
-            val padH = 14f * d
-            val padV = 9f * d
-            styleRect.set(box.left - padH, box.top - padV, box.right + padH, box.bottom + padV)
-            val rad = min(styleRect.height() / 2f, 24f * d)
-            when (pl.style) {
-                1 -> {
-                    // Pill: a soft dark capsule with a fine edge.
-                    fill.color = Retro.withAlpha(Retro.BG, 0.42f * a)
-                    c.drawRoundRect(styleRect, rad, rad, fill)
-                    stroke.color = Retro.withAlpha(Retro.INK, 0.13f * a)
-                    stroke.strokeWidth = 1f * d
-                    c.drawRoundRect(styleRect, rad, rad, stroke)
-                }
-                2 -> drawGlassPanel(c, styleRect, rad, a)
-                else -> {
-                    // Plain: its own soft shade if the photo's bright behind it.
-                    tmpR.set(box)
-                    m.mapRect(tmpR)
-                    val sh = textShadeRect(2 + id, tmpR.left, tmpR.top, tmpR.right, tmpR.bottom) * a
-                    if (sh > 0.01f) {
-                        drawTextShadeRect(c, sh, box.left, box.top - 4f * d, box.right, box.bottom + 4f * d)
-                        setTextShadows(sh)
-                        wShade[id] = sh
-                    }
-                }
-            }
-        }
-        return true
+    /** The pieces as the bar should list them (not ones on their way out). */
+    fun widgetPieces(): List<HomeWidgets.Piece>? =
+        HomeWidgets.load(host.prefs)?.filter { pieces.liveOrNull(it.uid)?.removing != true }
+
+    fun selectPiece(uid: Int) = editor.select(uid)
+    fun addPiece(type: Int) = editor.add(type)
+    fun removePiece() = editor.removeSelected()
+    fun restorePiece(p: HomeWidgets.Piece, index: Int) { editor.restore(p, index); invalidate() }
+    fun nudgePiece(dx: Int, dy: Int) = editor.nudge(dx, dy)
+    fun nudgeDone() = editor.nudgeDone()
+    fun alignPiece(v: Int) = editor.setAlign(v)
+    fun movePiece(where: Int) = editor.moveTo(where)
+    fun piecesStyled() { editor.save(); invalidate() }
+
+    private fun drawPiecesTop(c: Canvas, layout: MutableList<HomeWidgets.Piece>, a: Float) {
+        pieces.editing = editingWidgets
+        if (pieces.draw(c, layout, a, frameDt, frameNow)) piecesMoving = true
+        if (pieces.urgent) urgentShown = true
+        // Taps and holds go by the first piece of each kind.
+        if (!pieces.rectOf(HomeWidgets.CLOCK, clockRect)) clockRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.DATE, dateRect)) dateRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.WEATHER, weatherRect)) weatherRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.GLUCOSE, glucoseRect)) glucoseRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.VERSE, verseRect)) verseRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.MUSIC, musicRect) && !pieces.rectOf(HomeWidgets.NOW, musicRect, true)) musicRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.COUNTDOWN, countdownRect) && !pieces.rectOf(HomeWidgets.NOW, countdownRect, false)) countdownRect.setEmpty()
+        countdownDay = host.countdown()?.day
+        textBottom = pieces.bottomOfTop()
     }
 
-    /** Ends widget [id]: puts the canvas back, moves its tap areas to where it is, and notes its size. */
-    private fun endW(c: Canvas, id: Int, vararg rects: RectF) {
-        val changed = !near(wPrev[id], wCur[id])
-        if (changed) wPrev[id].set(wCur[id])
-        if (curPlaces == null) {
-            wShown[id].set(wCur[id])
-            return
-        }
-        c.restoreToCount(wSave[id])
-        if (wShade[id] > 0f) clearTextShadows()
-        val m = wMat[id]
-        for (r in rects) if (!r.isEmpty) m.mapRect(r)
-        wShown[id].set(wCur[id])
-        m.mapRect(wShown[id])
-        // Its size changed (a longer song, a new date): place it again next frame.
-        if (changed) invalidate()
-    }
+    private val pieceShadeKeys = HashMap<Int, String>()
+    private val pieceShadeVals = HashMap<Int, Float>()
 
-    private fun near(a: RectF, b: RectF) =
-        abs(a.left - b.left) < 0.5f && abs(a.top - b.top) < 0.5f && abs(a.right - b.right) < 0.5f && abs(a.bottom - b.bottom) < 0.5f
-
-    /** First time editing: start from wherever the built-in layout has everything now. */
-    private fun captureDefaultPlaces() {
-        val w = width.toFloat().coerceAtLeast(1f)
-        val h = height.toFloat().coerceAtLeast(1f)
-        val out = Array(HomeWidgets.COUNT) { i ->
-            val b = wPrev[i]
-            if (b.isEmpty) HomeWidgets.Place(padX / w, (topY + 200f * d + i * 30f * d) / h, 0, 0, 1, false)
-            else HomeWidgets.Place(b.left / w, b.top / h, 0, 0, if (i == HomeWidgets.VERSE && verseWasLow) 0 else 1, false)
-        }
-        HomeWidgets.save(host.prefs, out)
-        host.widgetsChanged()
-    }
-
-    /** Dragging a widget: it follows your finger and snaps to the side margins, the middle, and other widgets. */
-    private fun onWidgetTouch(e: MotionEvent) {
-        val pls = HomeWidgets.load(host.prefs) ?: return
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                var hit = -1
-                for (i in HomeWidgets.COUNT - 1 downTo 0) {
-                    val r = wShown[i]
-                    if (!r.isEmpty && e.x >= r.left - 16f * d && e.x <= r.right + 16f * d && e.y >= r.top - 14f * d && e.y <= r.bottom + 14f * d) { hit = i; break }
+    /** Shade strength behind one piece (each keeps its own measurement of the photo). */
+    private fun pieceShade(uid: Int, r: RectF): Float {
+        if (sBackdrop != 2) return 0f
+        return when (sTextShade) {
+            1 -> sShadeOpacity
+            2 -> 0.48f
+            3 -> 0f
+            else -> {
+                val bmp = host.backdropBitmap() ?: return 0f
+                if (scrW == 0 || width == 0) return 0f
+                val lk = HomeBackdrop.look
+                val q = 12f * d
+                val key = "${System.identityHashCode(bmp)}|${lk.dim}|${lk.focus}|$scrW|$scrH|$offX|$offY|" +
+                    "${(r.left / q).toInt()}|${(r.top / q).toInt()}|${(r.right / q).toInt()}|${(r.bottom / q).toInt()}"
+                if (pieceShadeKeys[uid] != key) {
+                    pieceShadeKeys[uid] = key
+                    pieceShadeVals[uid] = try { measureShadeRect(bmp, r.left, r.top, r.right, r.bottom, lk) } catch (e: Exception) { 0f }
                 }
-                selectedW = hit
-                host.widgetSelected(hit)
-                if (hit >= 0) {
-                    wDragging = true
-                    wOffX = e.x - wShown[hit].left
-                    wOffY = e.y - wShown[hit].top
-                    lastSnap = ""
-                    buzz(TICK)
-                    host.widgetDragging(true)
-                }
-                invalidate()
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (!wDragging || selectedW < 0) return
-                val id = selectedW
-                val r = wShown[id]
-                val bw = r.width()
-                val bh = r.height()
-                var left = e.x - wOffX
-                var top = e.y - wOffY
-                val snap = 11f * d
-                // Across: the side margins and the middle, then other widgets' edges and middles.
-                val targets = ArrayList<Pair<Float, Int>>() // position, which edge of ours it fits (0 left, 1 middle, 2 right)
-                targets.add(padX to 0); targets.add(width / 2f to 1); targets.add(width - padX to 2)
-                for (j in 0 until HomeWidgets.COUNT) {
-                    if (j == id || wShown[j].isEmpty || pls[j].hidden) continue
-                    val o = wShown[j]
-                    targets.add(o.left to 0); targets.add(o.centerX() to 1); targets.add(o.right to 2)
-                }
-                var bestX = Float.NaN
-                var bestDx = snap
-                var edgeX = -1
-                for ((t, edge) in targets) {
-                    val mine = when (edge) { 1 -> left + bw / 2f; 2 -> left + bw; else -> left }
-                    val dd = abs(mine - t)
-                    if (dd < bestDx) { bestDx = dd; bestX = t; edgeX = edge }
-                }
-                if (!bestX.isNaN()) left = when (edgeX) { 1 -> bestX - bw / 2f; 2 -> bestX - bw; else -> bestX }
-                // Down: stack neatly under or over another widget, or line up with its top, middle or bottom.
-                val gap = 14f * d
-                var bestY = Float.NaN
-                var bestDy = snap
-                var guide = Float.NaN
-                for (j in 0 until HomeWidgets.COUNT) {
-                    if (j == id || wShown[j].isEmpty || pls[j].hidden) continue
-                    val o = wShown[j]
-                    for ((want, line) in listOf(
-                        o.bottom + gap to o.bottom + gap / 2f, o.top - gap - bh to o.top - gap / 2f,
-                        o.top to o.top, o.centerY() - bh / 2f to o.centerY(), o.bottom - bh to o.bottom,
-                    )) {
-                        val dd = abs(top - want)
-                        if (dd < bestDy) { bestDy = dd; bestY = want; guide = line }
-                    }
-                }
-                if (!bestY.isNaN()) top = bestY
-                left = left.coerceIn(0f, max(0f, width - bw))
-                top = top.coerceIn(0f, max(0f, height - bh))
-                guideX = if (bestX.isNaN()) Float.NaN else bestX
-                guideY = guide
-                val key = "${if (bestX.isNaN()) "" else bestX.toInt()}|${if (bestY.isNaN()) "" else bestY.toInt()}"
-                if (key != lastSnap && key != "|") buzz(TICK)
-                lastSnap = key
-                // Snapped to the middle or the right margin: it lines up that way from now on.
-                val pl = pls[id]
-                if (!bestX.isNaN() && bestX == width / 2f && edgeX == 1) pl.align = 1
-                else if (!bestX.isNaN() && bestX == width - padX && edgeX == 2) pl.align = 2
-                else if (!bestX.isNaN() && bestX == padX && edgeX == 0) pl.align = 0
-                // The widget's anchor follows its alignment, so it grows from the right side.
-                val k = if (id == HomeWidgets.VERSE) 1f else HomeWidgets.SCALE[pl.size.coerceIn(0, 2)]
-                val baseW = wPrev[id].width() * k
-                pl.x = when (pl.align) {
-                    1 -> (left + baseW / 2f) / width
-                    2 -> (left + baseW) / width
-                    else -> left / width
-                }
-                // (Its box includes the arrival shift; at rest that's zero.)
-                pl.y = top / height
-                invalidate()
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (wDragging) {
-                    wDragging = false
-                    guideX = Float.NaN
-                    guideY = Float.NaN
-                    HomeWidgets.save(host.prefs, pls)
-                    host.widgetsChanged()
-                    host.widgetDragging(false)
-                    invalidate()
-                }
+                pieceShadeVals[uid] ?: 0f
             }
         }
-    }
-
-    /** While editing: an outline round each widget (the chosen one lit) and the lines it's snapping to. */
-    private fun drawWidgetGuides(c: Canvas) {
-        val pls = curPlaces ?: return
-        for (i in 0 until HomeWidgets.COUNT) {
-            val r = wShown[i]
-            if (r.isEmpty) continue
-            styleRect.set(r.left - 10f * d, r.top - 8f * d, r.right + 10f * d, r.bottom + 8f * d)
-            val sel = i == selectedW
-            stroke.strokeWidth = (if (sel) 1.6f else 1f) * d
-            stroke.color = if (sel) Retro.RING[1] else Retro.withAlpha(Retro.INK, if (pls[i].hidden) 0.25f else 0.45f)
-            stroke.pathEffect = if (sel) null else dash
-            c.drawRoundRect(styleRect, 12f * d, 12f * d, stroke)
-            stroke.pathEffect = null
-            if (pls[i].hidden) {
-                hintPaint.color = Retro.withAlpha(Retro.FAINT, 1f)
-                c.drawText("HIDDEN", styleRect.left + 6f * d, styleRect.top - 6f * d, hintPaint)
-            }
-        }
-        stroke.color = Retro.withAlpha(Retro.RING[1], 0.75f)
-        stroke.strokeWidth = 1f * d
-        if (!guideX.isNaN()) c.drawLine(guideX, 0f, guideX, height.toFloat(), stroke)
-        if (!guideY.isNaN()) c.drawLine(0f, guideY, width.toFloat(), guideY, stroke)
     }
 
     private var cdWasShown = false
@@ -4081,8 +3922,6 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         private const val SWEEP_MS = 700f
         /** How far the photo zooms in while you hold the dot. */
         private const val BG_ZOOM = 0.045f
-        /** The verse's width (share of the space between the side margins) for each widget size. */
-        private val VERSE_W = floatArrayOf(0.58f, 0.74f, 0.86f)
         /** How far the photo blurs while you hold the dot (dp): soft, strong. */
         private val HOLD_BLUR_DP = floatArrayOf(0f, 9f, 18f)
         private val FOLDER_DX = floatArrayOf(-1f, 1f, -1f, 1f)

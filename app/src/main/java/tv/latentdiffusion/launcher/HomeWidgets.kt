@@ -1,50 +1,135 @@
 package tv.latentdiffusion.launcher
 
+import android.content.res.Resources
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Where you've put the home screen's pieces (Settings → Home widgets): the clock, the date and
- * weather, the status row, the music/countdown line and the verse. Each has a spot (as a share
- * of the screen, so it fits any size), which way it lines up, a style and a size, and can be hidden.
+ * Your own home screen layout (Settings → Home widgets): a list of pieces — the clock, the date,
+ * the weather, the color bar, the battery, glucose, music, a countdown, the verse… — each with a spot
+ * (as a share of the screen, so it fits any size), which way it lines up, a size and its own style.
+ * Pieces are added from a library and removed again; the list order is the drawing order.
  * With nothing saved, the home screen uses its own tidy (or classic) layout.
  */
 object HomeWidgets {
     const val CLOCK = 0
     const val DATE = 1
-    const val STATUS = 2
-    const val NOW = 3
-    const val VERSE = 4
-    const val COUNT = 5
+    const val WEATHER = 2
+    const val STRIPE = 3
+    const val BATTERY = 4
+    const val GLUCOSE = 5
+    const val MUSIC = 6
+    const val COUNTDOWN = 7
+    const val NOW = 8
+    const val VERSE = 9
 
-    val NAMES = arrayOf("Clock", "Date & weather", "Battery & glucose", "Music & countdown", "Verse")
+    /** What a piece can be resized by: its corner (size) always; some also stretch wider or taller. */
+    const val GROW_SCALE = 0
+    const val GROW_WIDE = 1
+    const val GROW_BOTH = 2
+    const val GROW_TALL = 3
+
+    class Kind(
+        val type: Int,
+        val name: String,
+        val blurb: String,
+        val group: String,
+        val grow: Int = GROW_SCALE,
+        val minScale: Float = 0.5f,
+        val maxScale: Float = 3f,
+        /** Has words, so font, case and color apply. */
+        val text: Boolean = true,
+        /** Default width / height (dp) for pieces that stretch. */
+        val defW: Float = 0f,
+        val defH: Float = 0f,
+        val minW: Float = 60f,
+        val minH: Float = 24f,
+    )
+
+    val KINDS = arrayListOf(
+        Kind(CLOCK, "Clock", "The time, big", "Time", minScale = 0.3f, maxScale = 1.9f),
+        Kind(DATE, "Date", "The day and date", "Time"),
+        Kind(WEATHER, "Weather", "Now, in a few words", "Weather"),
+        Kind(STRIPE, "Color bar", "The little retro stripe", "Decor", grow = GROW_WIDE, text = false, defW = 120f, minW = 24f),
+        Kind(BATTERY, "Battery", "A small pill and its level", "Status"),
+        Kind(GLUCOSE, "Glucose", "Your Dexcom number and trend", "Status"),
+        Kind(MUSIC, "Music", "What's playing", "Now"),
+        Kind(COUNTDOWN, "Countdown", "The day you've pinned", "Now"),
+        Kind(NOW, "Music + countdown", "One line that takes turns", "Now"),
+        Kind(VERSE, "Verse", "Today's verse", "Words", grow = GROW_WIDE, minScale = 0.6f, maxScale = 2.2f, defW = 0f, minW = 120f),
+    )
+
+    fun kind(type: Int): Kind = KINDS.firstOrNull { it.type == type } ?: KINDS[0]
+
     val STYLES = arrayOf("Plain", "Pill", "Glass")
-    val SIZES = arrayOf("Small", "Medium", "Large")
     val ALIGNS = arrayOf("Left", "Center", "Right")
-
-    /** How much each size scales its widget. */
-    val SCALE = floatArrayOf(0.78f, 1f, 1.24f)
+    val FONTS = arrayOf("Default", "Soft serif", "Retro", "Grotesk", "Mono", "Thin", "Sans", "Italic")
+    val COLORS = arrayOf("Default", "Cream", "Soft", "Orange", "Mustard", "Teal", "Brick", "Avocado")
+    val CASES = arrayOf("As is", "UPPER", "lower")
 
     /**
-     * [x]: the anchor across the screen (0–1) — its left edge, middle or right edge, per [align];
-     * [y]: its top (0–1 down the screen).
+     * [x]: the anchor across the screen (0–1): its left edge, middle or right edge, per [align];
+     * [y]: its top (0–1 down the screen). [scale] sizes the whole piece; [w]/[h] (dp, 0 = its own)
+     * stretch the ones that can. [opt] holds anything particular to one kind.
      */
-    class Place(var x: Float, var y: Float, var align: Int, var style: Int, var size: Int, var hidden: Boolean)
+    class Piece(
+        var uid: Int,
+        var type: Int,
+        var x: Float,
+        var y: Float,
+        var align: Int = 0,
+        var style: Int = 0,
+        var scale: Float = 1f,
+        var w: Float = 0f,
+        var h: Float = 0f,
+        var font: Int = 0,
+        var color: Int = 0,
+        var opacity: Float = 1f,
+        var case: Int = 0,
+        var opt: JSONObject = JSONObject(),
+    ) {
+        /** Only while moving an old layout over: sit just after this piece (uid), [afterGap] dp along. */
+        var after = 0
+        var afterGap = 0f
+
+        fun copy(): Piece = Piece(uid, type, x, y, align, style, scale, w, h, font, color, opacity, case, JSONObject(opt.toString()))
+            .also { it.after = after; it.afterGap = afterGap }
+
+        fun sameAs(o: Piece) = uid == o.uid && type == o.type && x == o.x && y == o.y && align == o.align &&
+            style == o.style && scale == o.scale && w == o.w && h == o.h && font == o.font && color == o.color &&
+            opacity == o.opacity && case == o.case && opt.toString() == o.opt.toString()
+
+        fun toJson(): JSONObject = JSONObject()
+            .put("u", uid).put("t", type).put("x", x.toDouble()).put("y", y.toDouble()).put("a", align)
+            .put("s", style).put("k", scale.toDouble()).put("w", w.toDouble()).put("h", h.toDouble())
+            .put("f", font).put("c", color).put("o", opacity.toDouble()).put("cs", case).put("opt", opt)
+            .also { if (after != 0) it.put("after", after).put("ag", afterGap.toDouble()) }
+
+        companion object {
+            fun from(o: JSONObject) = Piece(
+                o.optInt("u"), o.optInt("t"), o.optDouble("x", 0.08).toFloat(), o.optDouble("y", 0.1).toFloat(),
+                o.optInt("a", 0), o.optInt("s", 0), o.optDouble("k", 1.0).toFloat(), o.optDouble("w", 0.0).toFloat(),
+                o.optDouble("h", 0.0).toFloat(), o.optInt("f", 0), o.optInt("c", 0), o.optDouble("o", 1.0).toFloat(),
+                o.optInt("cs", 0), o.optJSONObject("opt") ?: JSONObject(),
+            ).also {
+                it.after = o.optInt("after", 0)
+                it.afterGap = o.optDouble("ag", 0.0).toFloat()
+            }
+        }
+    }
 
     private var parsedFrom: String? = null
-    private var parsed: Array<Place>? = null
+    private var parsed: MutableList<Piece>? = null
 
-    /** The saved layout, or null for the built-in one. */
-    fun load(store: Store): Array<Place>? {
+    /** The saved layout, or null for the built-in one. The same list comes back until it's saved again. */
+    fun load(store: Store): MutableList<Piece>? {
         val json = store.homeWidgetsJson
         if (json == parsedFrom) return parsed
         parsedFrom = json
         parsed = if (json.isBlank()) null else try {
-            val a = JSONArray(json)
-            if (a.length() < COUNT) null else Array(COUNT) { i ->
-                val o = a.getJSONObject(i)
-                Place(o.optDouble("x", 0.08).toFloat(), o.optDouble("y", 0.1).toFloat(), o.optInt("align", 0),
-                    o.optInt("style", 0), o.optInt("size", 1), o.optBoolean("hidden", false))
+            if (json.trimStart().startsWith("[")) migrate(JSONArray(json)) else {
+                val a = JSONObject(json).getJSONArray("p")
+                MutableList(a.length()) { Piece.from(a.getJSONObject(it)) }
             }
         } catch (e: Exception) {
             null
@@ -52,14 +137,14 @@ object HomeWidgets {
         return parsed
     }
 
-    fun save(store: Store, places: Array<Place>) {
+    fun save(store: Store, pieces: List<Piece>) {
         val a = JSONArray()
-        for (p in places) a.put(JSONObject().put("x", p.x.toDouble()).put("y", p.y.toDouble()).put("align", p.align)
-            .put("style", p.style).put("size", p.size).put("hidden", p.hidden))
-        val json = a.toString()
-        store.homeWidgetsJson = json
+        for (p in pieces) a.put(p.toJson())
+        val json = JSONObject().put("v", 2).put("p", a).toString()
+        if (json == parsedFrom) return
+        parsed = if (pieces is MutableList<Piece>) pieces else pieces.toMutableList()
         parsedFrom = json
-        parsed = places
+        store.homeWidgetsJson = json
     }
 
     /** Back to the built-in layout. */
@@ -67,5 +152,50 @@ object HomeWidgets {
         store.homeWidgetsJson = ""
         parsedFrom = ""
         parsed = null
+    }
+
+    fun nextUid(pieces: List<Piece>) = (pieces.maxOfOrNull { it.uid } ?: 0) + 1
+
+    /** A deep copy (for undo). */
+    fun snapshot(pieces: List<Piece>?): List<Piece>? = pieces?.map { it.copy() }
+
+    // The first version kept five combined widgets; split each into its own pieces, in the same spots.
+    private val OLD_SCALE = floatArrayOf(0.78f, 1f, 1.24f)
+    private val OLD_VERSE_W = floatArrayOf(0.58f, 0.74f, 0.86f)
+
+    private fun migrate(a: JSONArray): MutableList<Piece>? {
+        if (a.length() < 5) return null
+        val dm = Resources.getSystem().displayMetrics
+        val screenDp = dm.widthPixels / dm.density
+        val out = ArrayList<Piece>()
+        var uid = 1
+        fun add(type: Int, o: JSONObject, scale: Float, dy: Float = 0f, after: Int = 0, gap: Float = 0f): Piece {
+            val p = Piece(uid++, type, o.optDouble("x", 0.08).toFloat(), o.optDouble("y", 0.1).toFloat() + dy,
+                o.optInt("align", 0), o.optInt("style", 0), scale)
+            p.after = after
+            p.afterGap = gap
+            out.add(p)
+            return p
+        }
+        val dpY = dm.density / dm.heightPixels
+        for (i in 0 until 5) {
+            val o = a.getJSONObject(i)
+            if (o.optBoolean("hidden", false)) continue
+            val size = o.optInt("size", 1).coerceIn(0, 2)
+            val k = OLD_SCALE[size]
+            when (i) {
+                0 -> add(CLOCK, o, k)
+                1 -> { val dte = add(DATE, o, k); add(WEATHER, o, k, after = dte.uid, gap = 14f) }
+                2 -> {
+                    // The old row's box started 8dp above the stripe.
+                    val st = add(STRIPE, o, k, dy = 8f * k * dpY)
+                    val bat = add(BATTERY, o, k, after = st.uid, gap = 14f)
+                    add(GLUCOSE, o, k, after = bat.uid, gap = 18f)
+                }
+                3 -> add(NOW, o, k)
+                4 -> add(VERSE, o, 1f).w = OLD_VERSE_W[size] * (screenDp - 64f)
+            }
+        }
+        return out
     }
 }

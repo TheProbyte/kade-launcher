@@ -162,15 +162,30 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         })
         root.addView(lookEditor, FrameLayout.LayoutParams(match, match))
         widgetBar = WidgetBar(this, store, { sheet.glassSource?.invoke() }, object : WidgetBar.Listener {
-            override fun changed() = arc.invalidate()
+            override fun pieces(): List<HomeWidgets.Piece>? = arc.widgetPieces()
+            override fun select(uid: Int) = arc.selectPiece(uid)
+            override fun changed() = arc.piecesStyled()
+            override fun add(type: Int) = arc.addPiece(type)
+            override fun remove() = arc.removePiece()
+            override fun nudge(dx: Int, dy: Int) = arc.nudgePiece(dx, dy)
+            override fun nudgeDone() = arc.nudgeDone()
+            override fun align(v: Int) = arc.alignPiece(v)
+            override fun moveTo(where: Int) = arc.movePiece(where)
             override fun reset() {
+                // Back to the built-in layout (with a way back to yours).
+                val before = store.homeWidgetsJson
+                closeWidgetEditor()
                 HomeWidgets.clear(store)
-                arc.editingWidgets = true // starts again from the built-in layout
-                widgetBar.select(-1)
+                arc.invalidate()
+                undoPill.show("Back to the built-in layout", Retro.RING[1]) {
+                    store.homeWidgetsJson = before
+                    arc.invalidate()
+                }
             }
             override fun done() = closeWidgetEditor()
         })
         root.addView(widgetBar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
+        undoPill.above = { widgetBar.coverBottom() }
         iconMenu = IconMenu(this, store)
         root.addView(iconMenu, FrameLayout.LayoutParams(match, match))
         sheet.onAppMenu = { app, fromList -> openIconMenu(app, fromList) }
@@ -595,7 +610,23 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun widgetDragging(on: Boolean) = widgetBar.dragging(on)
 
-    override fun widgetsChanged() {}
+    override fun widgetsChanged() = widgetBar.piecesChanged()
+
+    override fun widgetBox(r: android.graphics.RectF?) = widgetBar.avoid(r)
+
+    override fun widgetRemoved(p: HomeWidgets.Piece, index: Int) {
+        undoPill.show("Removed ${HomeWidgets.kind(p.type).name.lowercase()}", Retro.RING[1]) {
+            arc.restorePiece(p, index)
+        }
+    }
+
+    override fun openBattery() {
+        try {
+            startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            try { startActivity(Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)) } catch (e2: Exception) { }
+        }
+    }
 
     override fun openLookEditor() {
         setup.hide()
