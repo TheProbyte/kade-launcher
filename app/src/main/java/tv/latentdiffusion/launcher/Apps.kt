@@ -24,7 +24,12 @@ class AppEntry(
     val mono: Drawable?,
     /** The app's normal full-color icon. */
     val icon: Drawable?,
+    /** For a pinned shortcut (a web app added from Chrome, etc.): its id and the app that made it. */
+    val shortcutId: String? = null,
+    val shortcutPkg: String? = null,
 ) {
+    val isShortcut get() = shortcutId != null
+
     val letter: String = label.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 
     /** A one-color logo mask made from the real icon, for apps that don't ship a themed icon. */
@@ -57,14 +62,41 @@ class AppRepo(private val ctx: Context) {
         } catch (e: Exception) {
             emptyList()
         }
-        return raw
+        val apps = raw
             .filter { it.componentName.packageName != ctx.packageName }
             .map { info ->
                 val icon = try { info.getIcon(0) } catch (e: Exception) { null }
                 val mono = (icon as? AdaptiveIconDrawable)?.monochrome?.mutate()
                 AppEntry(info.componentName.flattenToString(), info.label.toString(), info.componentName, user, mono, icon?.mutate())
             }
-            .sortedBy { it.label.lowercase() }
+        return (apps + pinnedShortcuts(user)).sortedBy { it.label.lowercase() }
+    }
+
+    /**
+     * Shortcuts pinned to this launcher: web apps added from Chrome ("Add to home screen" when a
+     * site can't install as a full app) and other apps' pinned shortcuts. They act like apps here.
+     */
+    private fun pinnedShortcuts(user: UserHandle): List<AppEntry> {
+        if (!launcherApps.hasShortcutHostPermission()) return emptyList()
+        val list = try {
+            launcherApps.getShortcuts(
+                LauncherApps.ShortcutQuery().setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED),
+                user,
+            ) ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val dpi = ctx.resources.displayMetrics.densityDpi
+        return list.filter { it.isEnabled }.map { si ->
+            val icon = try { launcherApps.getShortcutIconDrawable(si, dpi) } catch (e: Exception) { null }
+            val mono = (icon as? AdaptiveIconDrawable)?.monochrome?.mutate()
+            val label = (si.shortLabel ?: si.longLabel ?: "Web app").toString()
+            AppEntry(
+                "shortcut:${si.`package`}/${si.id}", label,
+                si.activity ?: ComponentName(si.`package`, ""), user, mono, icon?.mutate(),
+                shortcutId = si.id, shortcutPkg = si.`package`,
+            )
+        }
     }
 
     private fun publish(list: List<AppEntry>) {
@@ -134,6 +166,7 @@ class AppRepo(private val ctx: Context) {
     private fun resolveBackground(app: AppEntry) {
         app.bgTried = true
         app.bgColor = try {
+            if (app.isShortcut) throw IllegalStateException("shortcut")
             val theme = ctx.packageManager.getActivityInfo(app.component, 0).themeResource
             val pc = ctx.createPackageContext(app.component.packageName, 0)
             if (theme != 0) pc.setTheme(theme)
@@ -167,6 +200,14 @@ class AppRepo(private val ctx: Context) {
      * options for any reason, it tries again plainly, so an app always opens.
      */
     fun launch(app: AppEntry, bounds: Rect?, opts: Bundle?, noSystemAnimation: Boolean = false) {
+        if (app.isShortcut) {
+            try {
+                launcherApps.startShortcut(app.shortcutPkg!!, app.shortcutId!!, bounds, opts, app.user)
+            } catch (e: Exception) {
+                Toast.makeText(ctx, "Couldn't open ${app.label}", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         if (noSystemAnimation && app.user == Process.myUserHandle()) {
             val i = android.content.Intent(android.content.Intent.ACTION_MAIN)
                 .addCategory(android.content.Intent.CATEGORY_LAUNCHER)

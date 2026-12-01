@@ -66,6 +66,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         override fun onPackageChanged(packageName: String?, user: UserHandle?) = refreshApps(packageName)
         override fun onPackagesAvailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps(*(packageNames ?: emptyArray()))
         override fun onPackagesUnavailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) = refreshApps(*(packageNames ?: emptyArray()))
+        // A web app (or other shortcut) was pinned, changed or removed.
+        override fun onShortcutsChanged(packageName: String, shortcuts: MutableList<android.content.pm.ShortcutInfo>, user: UserHandle) = refreshApps(packageName)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -681,7 +683,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val usm = getSystemService(UsageStatsManager::class.java)
         if (allowed && usm != null) {
             try {
-                val byPkg = repo.apps.associateBy { it.component.packageName }
+                val byPkg = repo.apps.filter { !it.isShortcut }.associateBy { it.component.packageName }
                 val end = System.currentTimeMillis()
                 val events = usm.queryEvents(end - 6L * 3600 * 1000, end)
                 val e = UsageEvents.Event()
@@ -698,7 +700,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun openAppInfo(app: AppEntry) {
-        startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + app.component.packageName)))
+        startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + (app.shortcutPkg ?: app.component.packageName))))
     }
 
     override fun clearQuick(index: Int) {
@@ -913,7 +915,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val placed = store.placedKeys()
         val hidden = store.hidden
         val ranked = repo.apps
-            .filter { it.key !in placed && it.key !in hidden }
+            .filter { it.key !in placed && it.key !in hidden && !it.isShortcut }
             .map { it to (stats[it.component.packageName]?.totalTimeInForeground ?: 0L) }
             .filter { it.second > 60_000L }
             .sortedByDescending { it.second }

@@ -602,6 +602,14 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                 }
             }
         }
+        // Typed a web address: open it. From Chrome's menu, "Add to home screen" then brings it here as an app.
+        val raw = q.trim()
+        if (Regex("^(https?://)?([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(:\\d+)?(/\\S*)?$").matches(raw)) {
+            val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+            extraRow("WEBSITE · THEN ⋮ → ADD TO HOME SCREEN FOR A WEB APP", raw, Retro.RING[2]) {
+                openIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
         extraRow("WEB", "Search the web for \u201C${q.trim()}\u201D", Retro.DIM) { webSearch(q) }
         extrasBox.visibility = VISIBLE
     }
