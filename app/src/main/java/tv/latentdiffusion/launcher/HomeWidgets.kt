@@ -22,6 +22,20 @@ object HomeWidgets {
     const val COUNTDOWN = 7
     const val NOW = 8
     const val VERSE = 9
+    const val NEXT_EVENT = 10
+    const val WEEK = 11
+    const val WEATHER_DETAIL = 12
+    const val ALARM = 13
+    const val GLUCOSE_GRAPH = 14
+    const val PLAYER = 15
+    const val TEXT = 16
+    const val MOON = 17
+    const val SUN = 18
+    const val BUTTONS = 19
+    const val STEPS = 20
+    const val APPWIDGET = 21
+    const val DIVIDER = 22
+    const val SPACER = 23
 
     /** What a piece can be resized by: its corner (size) always; some also stretch wider or taller. */
     const val GROW_SCALE = 0
@@ -47,17 +61,52 @@ object HomeWidgets {
     )
 
     val KINDS = arrayListOf(
-        Kind(CLOCK, "Clock", "The time, big", "Time", minScale = 0.3f, maxScale = 1.9f),
+        Kind(CLOCK, "Clock", "Digits, words, a dial, flip cards…", "Time", minScale = 0.3f, maxScale = 2.4f, minW = 120f),
         Kind(DATE, "Date", "The day and date", "Time"),
-        Kind(WEATHER, "Weather", "Now, in a few words", "Weather"),
-        Kind(STRIPE, "Color bar", "The little retro stripe", "Decor", grow = GROW_WIDE, text = false, defW = 120f, minW = 24f),
+        Kind(WEEK, "Week", "Seven days, busy ones dotted", "Time", grow = GROW_WIDE, defW = 300f, minW = 180f),
+        Kind(NEXT_EVENT, "Next event", "What's coming up on your calendar", "Time"),
+        Kind(ALARM, "Next alarm", "When your alarm goes off", "Time"),
+        Kind(WEATHER, "Weather", "Now, in a few words", "Weather & sky"),
+        Kind(WEATHER_DETAIL, "Weather detail", "High, low, rain and sunset", "Weather & sky"),
+        Kind(MOON, "Moon", "Tonight's phase", "Weather & sky"),
+        Kind(SUN, "Sun arc", "Where the sun is between rise and set", "Weather & sky", grow = GROW_WIDE, defW = 170f, minW = 110f),
         Kind(BATTERY, "Battery", "A small pill and its level", "Status"),
         Kind(GLUCOSE, "Glucose", "Your Dexcom number and trend", "Status"),
+        Kind(GLUCOSE_GRAPH, "Glucose graph", "The last three hours", "Status", grow = GROW_BOTH, text = false, defW = 180f, defH = 56f, minW = 100f, minH = 32f),
+        Kind(STEPS, "Steps", "Today's steps (Health Connect)", "Status"),
         Kind(MUSIC, "Music", "What's playing", "Now"),
+        Kind(PLAYER, "Mini player", "The song, with play and skip", "Now"),
         Kind(COUNTDOWN, "Countdown", "The day you've pinned", "Now"),
         Kind(NOW, "Music + countdown", "One line that takes turns", "Now"),
         Kind(VERSE, "Verse", "Today's verse", "Words", grow = GROW_WIDE, minScale = 0.6f, maxScale = 2.2f, defW = 0f, minW = 120f),
+        Kind(TEXT, "Your words", "Anything you like", "Words", grow = GROW_WIDE, minScale = 0.4f, maxScale = 4f, minW = 60f),
+        Kind(BUTTONS, "Quick buttons", "Flashlight, Do Not Disturb…", "Controls", text = false),
+        Kind(APPWIDGET, "Android widget", "Any app's widget, in a glass frame", "Widgets", grow = GROW_BOTH, text = false, defW = 220f, defH = 110f, minW = 80f, minH = 48f, minScale = 0.5f, maxScale = 1.6f),
+        Kind(STRIPE, "Color bar", "The little retro stripe", "Layout", grow = GROW_WIDE, text = false, defW = 120f, minW = 24f),
+        Kind(DIVIDER, "Divider", "A line between things", "Layout", grow = GROW_WIDE, text = false, defW = 200f, minW = 24f),
+        Kind(SPACER, "Spacer", "Invisible room to snap to", "Layout", grow = GROW_BOTH, text = false, defW = 120f, defH = 40f, minW = 12f, minH = 8f),
     )
+
+    /** How a piece can be stretched (a clock in words wraps, so it gets wider too). */
+    fun growOf(p: Piece): Int =
+        if (p.type == CLOCK && p.opt.optInt("face", 0) == FACE_WORDS) GROW_WIDE else kind(p.type).grow
+
+    // Clock faces
+    const val FACE_DIGITS = 0
+    const val FACE_WORDS = 1
+    const val FACE_DIAL = 2
+    const val FACE_FLIP = 3
+    const val FACE_STACKED = 4
+    const val FACE_RING = 5
+    val FACES = arrayOf("Digits", "Words", "Dial", "Flip cards", "Stacked", "Seconds ring")
+
+    /** Quick buttons, in the order they can appear. */
+    val BUTTON_KEYS = arrayOf("torch", "dnd", "wifi", "volume")
+    val BUTTON_NAMES = arrayOf("Flashlight", "Do not disturb", "Wi-Fi", "Volume")
+    val DIVIDER_LINES = arrayOf("Line", "Dashed", "Dots", "Fade")
+    val DIVIDER_WEIGHTS = arrayOf("Hairline", "Thin", "Bold")
+    val WEEK_STARTS = arrayOf("Today", "Sunday", "Monday")
+    val STEP_GOALS = intArrayOf(5000, 8000, 10000, 12000)
 
     fun kind(type: Int): Kind = KINDS.firstOrNull { it.type == type } ?: KINDS[0]
 

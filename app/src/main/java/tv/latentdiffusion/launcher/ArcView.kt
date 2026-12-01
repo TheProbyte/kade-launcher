@@ -64,6 +64,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         /** A piece was removed (offer to undo). */
         fun widgetRemoved(p: HomeWidgets.Piece, index: Int)
         fun openBattery()
+        /** A home piece's button: "torch", "dnd", "wifi", "volume", "steps". */
+        fun pieceAction(action: String)
+        /** Where the real Android widgets go now. */
+        fun appWidgets(spots: List<WidgetLayer.Spot>)
         /** The countdown you've pinned (soonest first), or null. */
         fun countdown(): Countdowns.Line?
         /** Tapping the countdown: the calendar, on that day. */
@@ -862,6 +866,29 @@ class ArcView(context: Context, private val host: Host) : View(context) {
 
     private fun onBackgroundTap(x: Float, y: Float, now: Long) {
         if (topFade.value < 0.05f) {
+            // Your own layout: pieces with their own buttons and taps.
+            if (HomeWidgets.load(host.prefs) != null) {
+                val hp = pieces.hit(x, y, 4f * d)
+                val act = if (hp != null) pieces.tapAction(hp, x, y) else null
+                if (act != null) {
+                    buzz(TICK)
+                    when {
+                        act == "battery" -> host.openBattery()
+                        act.startsWith("day:") -> try { host.openCountdown(java.time.LocalDate.parse(act.substring(4))) } catch (e: Exception) { }
+                        act == "prev" -> host.glance.previous()
+                        act == "play" -> host.glance.playPause()
+                        act == "next" -> host.glance.next()
+                        act == "open" -> host.openPlayer()
+                        act == "weather" -> host.openWeather()
+                        act == "clock" -> host.openClock()
+                        act == "glucose" -> host.openGlucoseApp()
+                        act.startsWith("note:") -> host.notice(act.substring(5))
+                        else -> host.pieceAction(act)
+                    }
+                    invalidate()
+                    return
+                }
+            }
             when {
                 clockRect.contains(x, y) -> { buzz(TICK); host.openClock(); return }
                 weatherRect.contains(x, y) -> { buzz(TICK); host.openWeather(); return }
@@ -871,10 +898,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 verseRect.contains(x, y) -> { buzz(TICK); host.openVerse(); return }
                 countdownRect.contains(x, y) -> { buzz(TICK); countdownDay?.let { host.openCountdown(it) }; return }
             }
-            // Your own layout: the battery opens battery use.
-            if (HomeWidgets.load(host.prefs) != null && pieces.hit(x, y, 4f * d)?.type == HomeWidgets.BATTERY) {
-                buzz(TICK); host.openBattery(); return
-            }
+
         }
         if (sDoubleTapLock && now - lastTapTime < 320L && hypot(x - lastTapX, y - lastTapY) < 60f * d) {
             lastTapTime = 0L
@@ -1839,6 +1863,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (a <= 0.01f) {
             clockRect.setEmpty(); dateRect.setEmpty(); weatherRect.setEmpty(); musicRect.setEmpty(); glucoseRect.setEmpty(); verseRect.setEmpty()
             countdownRect.setEmpty()
+            if (spotsShown) syncWidgets(0f)
             return
         }
         refreshTime()
@@ -2081,12 +2106,38 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         override fun snapshotting(): Boolean = snapshotting
         override fun redrawIn(ms: Long) {
             if (snapshotting) return
-            removeCallbacks(nowWake)
-            postDelayed(nowWake, ms)
+            // Several pieces may ask (a ticking ring, a line that takes turns): the soonest wins.
+            val at = SystemClock.uptimeMillis() + ms
+            val pending = wakeAt
+            if (pending > SystemClock.uptimeMillis() && pending <= at) return
+            wakeAt = at
+            removeCallbacks(pieceWake)
+            postDelayed(pieceWake, ms)
         }
         override fun layoutChanged() = host.widgetsChanged()
     }
     private val pieces = HomePieces(this, pieceEnv)
+    private var wakeAt = 0L
+    private val pieceWake = Runnable { wakeAt = 0L; invalidate() }
+    private val spots = ArrayList<WidgetLayer.Spot>()
+    private var spotsKey = ""
+    private var spotsShown = false
+
+    /** Moves the real Android widgets along with their pieces (only when something changed). */
+    private fun syncWidgets(a: Float) {
+        if (snapshotting) return
+        spots.clear()
+        if (a > 0.01f) pieces.widgetSpots(a, spots)
+        val sb = StringBuilder()
+        for (s in spots) sb.append(s.id).append(',').append(s.left.toInt()).append(',').append(s.top.toInt()).append(',')
+            .append(s.w).append(',').append(s.h).append(',').append((s.scale * 1000).toInt()).append(',')
+            .append((s.pop * 1000).toInt()).append(',').append((s.alpha * 100).toInt()).append(';')
+        val key = sb.toString()
+        if (key == spotsKey) return
+        spotsKey = key
+        spotsShown = spots.isNotEmpty()
+        host.appWidgets(ArrayList(spots))
+    }
 
     private val editorEnv = object : PieceEditor.Env {
         override val store: Store get() = host.prefs
@@ -2144,7 +2195,14 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         HomeWidgets.load(host.prefs)?.filter { pieces.liveOrNull(it.uid)?.removing != true }
 
     fun selectPiece(uid: Int) = editor.select(uid)
-    fun addPiece(type: Int) = editor.add(type)
+    fun addPiece(type: Int): HomeWidgets.Piece? = editor.add(type)
+    fun addAppWidgetPiece(id: Int, wDp: Float, hDp: Float, label: String) {
+        editor.add(HomeWidgets.APPWIDGET) { it.w = wDp; it.h = hDp; it.opt.put("id", id).put("label", label) }
+    }
+    fun selectedPiece(): HomeWidgets.Piece? = editor.selectedPiece()
+    /** Android widget ids your layout still uses. */
+    fun widgetIdsInUse(): Set<Int> =
+        HomeWidgets.load(host.prefs)?.filter { it.type == HomeWidgets.APPWIDGET }?.map { it.opt.optInt("id", -1) }?.toSet() ?: emptySet()
     fun removePiece() = editor.removeSelected()
     fun restorePiece(p: HomeWidgets.Piece, index: Int) { editor.restore(p, index); invalidate() }
     fun nudgePiece(dx: Int, dy: Int) = editor.nudge(dx, dy)
@@ -2160,13 +2218,15 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         // Taps and holds go by the first piece of each kind.
         if (!pieces.rectOf(HomeWidgets.CLOCK, clockRect)) clockRect.setEmpty()
         if (!pieces.rectOf(HomeWidgets.DATE, dateRect)) dateRect.setEmpty()
-        if (!pieces.rectOf(HomeWidgets.WEATHER, weatherRect)) weatherRect.setEmpty()
-        if (!pieces.rectOf(HomeWidgets.GLUCOSE, glucoseRect)) glucoseRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.WEATHER, weatherRect) && !pieces.rectOf(HomeWidgets.WEATHER_DETAIL, weatherRect)) weatherRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.GLUCOSE, glucoseRect) && !pieces.rectOf(HomeWidgets.GLUCOSE_GRAPH, glucoseRect)) glucoseRect.setEmpty()
         if (!pieces.rectOf(HomeWidgets.VERSE, verseRect)) verseRect.setEmpty()
-        if (!pieces.rectOf(HomeWidgets.MUSIC, musicRect) && !pieces.rectOf(HomeWidgets.NOW, musicRect, true)) musicRect.setEmpty()
+        if (!pieces.rectOf(HomeWidgets.MUSIC, musicRect) && !pieces.rectOf(HomeWidgets.NOW, musicRect, true) &&
+            !pieces.rectOf(HomeWidgets.PLAYER, musicRect)) musicRect.setEmpty()
         if (!pieces.rectOf(HomeWidgets.COUNTDOWN, countdownRect) && !pieces.rectOf(HomeWidgets.NOW, countdownRect, false)) countdownRect.setEmpty()
         countdownDay = host.countdown()?.day
         textBottom = pieces.bottomOfTop()
+        syncWidgets(a)
     }
 
     private val pieceShadeKeys = HashMap<Int, String>()

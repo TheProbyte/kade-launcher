@@ -230,13 +230,18 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
     }
 
     /** Adds a new piece from the library, somewhere free, and picks it. */
-    fun add(type: Int) {
-        val l = list ?: return
+    fun add(type: Int, setup: (Piece) -> Unit = {}): Piece? {
+        val l = list ?: return null
         val k = HomeWidgets.kind(type)
         val p = Piece(HomeWidgets.nextUid(l), type, padX / view.width, 0.3f)
         if (k.defW > 0f) p.w = k.defW
         if (k.defH > 0f) p.h = k.defH
-        if (type == HomeWidgets.VERSE) p.w = (view.width - 2f * padX) * 0.84f / d
+        when (type) {
+            HomeWidgets.VERSE -> p.w = (view.width - 2f * padX) * 0.84f / d
+            HomeWidgets.TEXT -> p.opt.put("text", "Your words")
+            HomeWidgets.BUTTONS -> p.opt.put("items", "torch,dnd")
+        }
+        setup(p)
         l.add(p)
         placeFree(p)
         pieces.popIn(p.uid)
@@ -245,7 +250,10 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
         env.changed()
         select(p.uid)
         view.invalidate()
+        return p
     }
+
+    fun selectedPiece(): Piece? = selPiece()
 
     fun save() {
         val l = list ?: return
@@ -577,7 +585,7 @@ class PieceEditor(private val view: View, private val pieces: HomePieces, privat
 
     private fun handlePoint(p: Piece, lv: HomePieces.Live, h: Int): FloatArray? {
         outline(lv, r1)
-        val grow = HomeWidgets.kind(p.type).grow
+        val grow = HomeWidgets.growOf(p)
         val sideX = if (p.align == 2) r1.left else r1.right
         return when (h) {
             1 -> floatArrayOf(sideX, max(r1.bottom, r1.centerY() + 22f * d))

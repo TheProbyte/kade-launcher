@@ -51,6 +51,10 @@ class WidgetBar(
         fun moveTo(where: Int)
         fun reset()
         fun done()
+        /** Change the words of a "Your words" piece. */
+        fun editText(p: HomeWidgets.Piece)
+        /** Ask for Health Connect steps. */
+        fun connectSteps()
     }
 
     private val d = resources.displayMetrics.density
@@ -367,7 +371,11 @@ class WidgetBar(
 
     private fun buildPiece(p: HomeWidgets.Piece) {
         val k = HomeWidgets.kind(p.type)
-        val tabs = if (k.text) listOf("Look", "Letters", "Place") else listOf("Look", "Place")
+        val tabs = ArrayList<String>()
+        tabs.add("Look")
+        if (k.text) tabs.add("Letters")
+        if (p.type in OPTION_KINDS) tabs.add("Options")
+        tabs.add("Place")
         if (tab >= tabs.size) tab = 0
         val tabRow = Controls.pills(context, tabs, tab, ::tick) { v ->
             tab = v
@@ -382,7 +390,7 @@ class WidgetBar(
                 body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, _ ->
                     p.opacity = v / 100f; listener.changed()
                 })
-                if (k.text || p.type == HomeWidgets.BATTERY) {
+                if (k.text || p.type in TINTED) {
                     val cols = intArrayOf(0, Retro.INK, Retro.DIM, Retro.RING[0], Retro.RING[1], Retro.RING[2], Retro.RING[3], Retro.RING[4])
                     val box = LinearLayout(context)
                     box.orientation = VERTICAL
@@ -400,8 +408,85 @@ class WidgetBar(
                     p.case = v; listener.changed()
                 })
             }
+            "Options" -> buildOptions(p)
             else -> buildPlace(p)
         }
+    }
+
+    private fun optRow(name: String, options: List<String>, current: Int, onPick: (Int) -> Unit) =
+        body.addView(Controls.pillsRow(context, name, options, current, ::tick) { v -> onPick(v); listener.changed() })
+
+    /** Things particular to one kind of piece. */
+    private fun buildOptions(p: HomeWidgets.Piece) {
+        val o = p.opt
+        when (p.type) {
+            HomeWidgets.CLOCK -> optRow("Face", HomeWidgets.FACES.toList(), o.optInt("face", 0)) { v -> o.put("face", v) }
+            HomeWidgets.NEXT_EVENT -> optRow("Show", listOf("Next one", "Next two", "Next three"), o.optInt("n", 1) - 1) { v -> o.put("n", v + 1) }
+            HomeWidgets.WEEK -> optRow("Starts on", HomeWidgets.WEEK_STARTS.toList(), o.optInt("start", 0)) { v -> o.put("start", v) }
+            HomeWidgets.MOON -> optRow("Show", listOf("With its name", "Just the moon"), if (o.optBoolean("label", true)) 0 else 1) { v -> o.put("label", v == 0) }
+            HomeWidgets.DIVIDER -> {
+                optRow("Line", HomeWidgets.DIVIDER_LINES.toList(), o.optInt("line", 0)) { v -> o.put("line", v) }
+                optRow("Weight", HomeWidgets.DIVIDER_WEIGHTS.toList(), o.optInt("weight", 1)) { v -> o.put("weight", v) }
+            }
+            HomeWidgets.STEPS -> {
+                val goals = HomeWidgets.STEP_GOALS
+                val cur = goals.indexOf(o.optInt("goal", 8000)).coerceAtLeast(0)
+                optRow("Daily goal", goals.map { String.format(java.util.Locale.getDefault(), "%,d", it) }, cur) { v -> o.put("goal", goals[v]) }
+                if (!PieceData.hasSteps(context)) body.addView(wideAction("Connect Health Connect") { listener.connectSteps() })
+            }
+            HomeWidgets.TEXT -> body.addView(wideAction("Edit the words") { listener.editText(p) })
+            HomeWidgets.BUTTONS -> {
+                val box = LinearLayout(context)
+                box.orientation = VERTICAL
+                box.setPadding(0, dp(12f), 0, 0)
+                box.addView(Controls.label(context, "Buttons · tap to add or take away"))
+                val row = LinearLayout(context)
+                row.orientation = HORIZONTAL
+                row.setPadding(0, dp(8f), 0, 0)
+                val have = o.optString("items", "torch,dnd").split(',').map { it.trim() }.toMutableList()
+                HomeWidgets.BUTTON_KEYS.forEachIndexed { i, key ->
+                    val t = TextView(context)
+                    t.text = HomeWidgets.BUTTON_NAMES[i]
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    t.setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
+                    Controls.paintPill(t, key in have, Retro.RING[1])
+                    t.setOnClickListener {
+                        tick()
+                        if (key in have) have.remove(key) else have.add(key)
+                        // Keep them in the usual order.
+                        val ordered = HomeWidgets.BUTTON_KEYS.filter { it in have }
+                        o.put("items", ordered.joinToString(","))
+                        Controls.paintPill(t, key in have, Retro.RING[1])
+                        listener.changed()
+                    }
+                    row.addView(t, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8f) })
+                }
+                val hs = HorizontalScrollView(context)
+                hs.isHorizontalScrollBarEnabled = false
+                hs.addView(row)
+                box.addView(hs)
+                body.addView(box)
+                if ("dnd" in have) body.addView(TextView(context).apply {
+                    text = "Do Not Disturb needs Bloom to be allowed to change it; the first tap takes you there."
+                    typeface = Fonts.body
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setTextColor(Retro.DIM)
+                    setPadding(0, dp(10f), 0, 0)
+                })
+            }
+        }
+    }
+
+    private fun wideAction(text: String, onTap: () -> Unit): View = TextView(context).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        typeface = Fonts.bodyMedium
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextColor(Retro.BG)
+        background = GradientDrawable().apply { cornerRadius = 40f * d; setColor(Retro.INK) }
+        setPadding(dp(16f), dp(11f), dp(16f), dp(11f))
+        setOnClickListener { tick(); onTap() }
+        layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14f) }
     }
 
     private fun buildPlace(p: HomeWidgets.Piece) {
@@ -545,5 +630,11 @@ class WidgetBar(
             }.start()
         }
         return cell
+    }
+
+    companion object {
+        private val OPTION_KINDS = setOf(HomeWidgets.CLOCK, HomeWidgets.NEXT_EVENT, HomeWidgets.WEEK, HomeWidgets.MOON,
+            HomeWidgets.DIVIDER, HomeWidgets.STEPS, HomeWidgets.TEXT, HomeWidgets.BUTTONS)
+        private val TINTED = setOf(HomeWidgets.BATTERY, HomeWidgets.GLUCOSE_GRAPH, HomeWidgets.BUTTONS, HomeWidgets.DIVIDER)
     }
 }

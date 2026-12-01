@@ -55,6 +55,28 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var calendar: CalendarPage
     private lateinit var lookEditor: LookEditor
     private lateinit var widgetBar: WidgetBar
+    private lateinit var widgetLayer: WidgetLayer
+    private val widgetHost by lazy { android.appwidget.AppWidgetHost(applicationContext, WIDGET_HOST_ID) }
+    private val widgetMgr by lazy { android.appwidget.AppWidgetManager.getInstance(this) }
+    private var pendingWidget: Pair<Int, android.appwidget.AppWidgetProviderInfo>? = null
+    private var torchId: String? = null
+    private val torchCallback = object : android.hardware.camera2.CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchId || torchId == null) {
+                PieceData.torchOn = enabled
+                if (::arc.isInitialized) arc.invalidate()
+            }
+        }
+    }
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> PieceData.dndChanged()
+                android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED -> PieceData.alarmChanged()
+            }
+            if (::arc.isInitialized) arc.invalidate()
+        }
+    }
     /** The app whose new icon picture is being picked. */
     private var iconTarget: String? = null
     @Volatile private var backdropBlur: Bitmap? = null
@@ -135,6 +157,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         night = NightOverlay(this, store)
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(arc, FrameLayout.LayoutParams(match, match))
+        // Real Android widgets sit right over their pieces.
+        widgetLayer = WidgetLayer(this, widgetHost, widgetMgr)
+        root.addView(widgetLayer, FrameLayout.LayoutParams(match, match))
         calendar = CalendarPage(this, store, { c -> drawHomeForGlass(c) }) {
             requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), REQ_CALENDAR)
         }
@@ -165,7 +190,19 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             override fun pieces(): List<HomeWidgets.Piece>? = arc.widgetPieces()
             override fun select(uid: Int) = arc.selectPiece(uid)
             override fun changed() = arc.piecesStyled()
-            override fun add(type: Int) = arc.addPiece(type)
+            override fun add(type: Int) {
+                when (type) {
+                    HomeWidgets.APPWIDGET -> pickAppWidget()
+                    HomeWidgets.TEXT -> arc.addPiece(type)?.let { editPieceText(it) }
+                    HomeWidgets.STEPS -> { arc.addPiece(type); if (!PieceData.hasSteps(this@MainActivity)) askForSteps() }
+                    HomeWidgets.NEXT_EVENT, HomeWidgets.WEEK -> {
+                        arc.addPiece(type)
+                        if (!PieceData.hasCalendar(this@MainActivity))
+                            requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), REQ_CALENDAR)
+                    }
+                    else -> arc.addPiece(type)
+                }
+            }
             override fun remove() = arc.removePiece()
             override fun nudge(dx: Int, dy: Int) = arc.nudgePiece(dx, dy)
             override fun nudgeDone() = arc.nudgeDone()
@@ -183,6 +220,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 }
             }
             override fun done() = closeWidgetEditor()
+            override fun editText(p: HomeWidgets.Piece) = editPieceText(p)
+            override fun connectSteps() = askForSteps()
         })
         root.addView(widgetBar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
         undoPill.above = { widgetBar.coverBottom() }
@@ -220,6 +259,22 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         }, Context.RECEIVER_NOT_EXPORTED)
         glanceImpl.start()
         if (glucoseImpl.enabled) glucoseImpl.start()
+        try { widgetHost.startListening() } catch (e: Exception) { }
+        registerReceiver(stateReceiver, IntentFilter().apply {
+            addAction(android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
+        }, Context.RECEIVER_EXPORTED)
+        try {
+            val cm = getSystemService(android.hardware.camera2.CameraManager::class.java)
+            if (cm != null) {
+                if (torchId == null) torchId = cm.cameraIdList.firstOrNull { id ->
+                    cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
+                cm.registerTorchCallback(torchCallback, mainHandler)
+            }
+        } catch (e: Exception) { }
+        PieceData.dndChanged()
+        PieceData.alarmChanged()
         arc.invalidate()
     }
 
@@ -233,6 +288,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         glanceImpl.stop()
         glucoseImpl.stop()
         try { unregisterReceiver(timeReceiver) } catch (e: Exception) { }
+        try { unregisterReceiver(stateReceiver) } catch (e: Exception) { }
+        try { widgetHost.stopListening() } catch (e: Exception) { }
+        try { getSystemService(android.hardware.camera2.CameraManager::class.java)?.unregisterTorchCallback(torchCallback) } catch (e: Exception) { }
     }
 
     override fun onResume() {
@@ -252,6 +310,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         checkWallpaper()
         updateSubject(false)
         DailyVerse.refresh(store) { arc.invalidate() }
+        PieceData.ensureCalendar(this, store) { arc.invalidate() }
         applyStatusBar()
         glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)
@@ -345,7 +404,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 if (granted) glanceImpl.refreshWeather(true)
                 setup.setStatus(if (granted) "Weather is on." else "Weather needs location to know where you are.")
             }
-            REQ_CALENDAR -> calendar.reload()
+            REQ_CALENDAR -> { calendar.reload(); PieceData.ensureCalendar(this, store, force = true) { arc.invalidate() } }
+            REQ_STEPS -> {
+                if (granted) PieceData.ensureSteps(this, force = true) { arc.invalidate() }
+                else toast("Steps need Health Connect permission.")
+                widgetBar.piecesChanged()
+                arc.invalidate()
+            }
             PickerSheet.REQ_CONTACTS -> {
                 if (!granted) store.contactsDeclined = true
                 sheet.refresh()
@@ -598,12 +663,148 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openWidgetEditor() {
         setup.hide()
         arc.editingWidgets = true
+        widgetLayer.passThrough = true
         widgetBar.show()
     }
 
     private fun closeWidgetEditor() {
         arc.editingWidgets = false
+        widgetLayer.passThrough = false
         widgetBar.hide()
+        // Widgets you removed (and didn't undo) give their spot back to Android a little later.
+        mainHandler.postDelayed({ cleanUpWidgets() }, 9000L)
+    }
+
+    private fun cleanUpWidgets() {
+        if (widgetBar.isOpen) return
+        val used = arc.widgetIdsInUse()
+        try {
+            for (id in widgetHost.appWidgetIds) if (id !in used) widgetHost.deleteAppWidgetId(id)
+        } catch (e: Exception) { }
+    }
+
+    override fun appWidgets(spots: List<WidgetLayer.Spot>) = widgetLayer.sync(spots)
+
+    // ---------------------------------------------------------------- home pieces: buttons, steps, widgets, words
+
+    override fun pieceAction(action: String) {
+        when (action) {
+            "torch" -> {
+                val id = torchId ?: return toast("No flashlight on this phone.")
+                try {
+                    getSystemService(android.hardware.camera2.CameraManager::class.java)?.setTorchMode(id, !PieceData.torchOn)
+                } catch (e: Exception) { toast("The flashlight is busy right now.") }
+            }
+            "dnd" -> {
+                val nm = getSystemService(android.app.NotificationManager::class.java) ?: return
+                if (!nm.isNotificationPolicyAccessGranted) {
+                    toast("Allow Bloom here to switch Do Not Disturb from the home screen.")
+                    try { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (e: Exception) { }
+                    return
+                }
+                val on = PieceData.dndOn(this)
+                nm.setInterruptionFilter(if (on) android.app.NotificationManager.INTERRUPTION_FILTER_ALL else android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                PieceData.dndChanged()
+                arc.invalidate()
+            }
+            "wifi" -> try { startActivity(Intent(Settings.Panel.ACTION_WIFI)) } catch (e: Exception) { }
+            "volume" -> try { startActivity(Intent(Settings.Panel.ACTION_VOLUME)) } catch (e: Exception) { }
+            "steps" -> askForSteps()
+        }
+    }
+
+    private fun askForSteps() {
+        if (!PieceData.stepsSupported()) return toast("Steps need Android 14 or newer.")
+        if (PieceData.hasSteps(this)) { PieceData.ensureSteps(this, force = true) { arc.invalidate() }; return }
+        try {
+            requestPermissions(arrayOf(PieceData.STEPS_PERMISSION), REQ_STEPS)
+        } catch (e: Exception) {
+            toast("Couldn't open Health Connect.")
+        }
+    }
+
+    private fun editPieceText(p: HomeWidgets.Piece) {
+        val dd = resources.displayMetrics.density
+        val field = android.widget.EditText(this).apply {
+            setText(p.opt.optString("text", ""))
+            setSelection(text.length)
+            minLines = 1
+            maxLines = 6
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        val box = FrameLayout(this).apply {
+            setPadding((22 * dd).toInt(), (8 * dd).toInt(), (22 * dd).toInt(), 0)
+            addView(field)
+        }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Your words")
+            .setView(box)
+            .setPositiveButton("Done") { _, _ ->
+                p.opt.put("text", field.text.toString().trim())
+                arc.piecesStyled()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+        field.requestFocus()
+    }
+
+    /** Every app's widgets, by app, to pick one for the home screen. */
+    private fun pickAppWidget() {
+        val pm = packageManager
+        val all = try { widgetMgr.installedProviders } catch (e: Exception) { emptyList() }
+        if (all.isEmpty()) return toast("No widgets found.")
+        val rows = all.map { info ->
+            val app = try { pm.getApplicationLabel(pm.getApplicationInfo(info.provider.packageName, 0)).toString() } catch (e: Exception) { info.provider.packageName }
+            val name = try { info.loadLabel(pm) } catch (e: Exception) { "Widget" }
+            Triple(app, name, info)
+        }.sortedWith(compareBy({ it.first.lowercase() }, { it.second.lowercase() }))
+        val labels = rows.map { (app, name, _) -> if (name.equals(app, true)) app else "$app · $name" }.toTypedArray()
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Add a widget")
+            .setItems(labels) { _, i ->
+                val info = rows[i].third
+                val id = widgetHost.allocateAppWidgetId()
+                val ok = try { widgetMgr.bindAppWidgetIdIfAllowed(id, info.provider) } catch (e: Exception) { false }
+                if (ok) {
+                    configureOrAddWidget(id, info)
+                } else {
+                    pendingWidget = id to info
+                    try {
+                        startActivityForResult(Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_BIND)
+                            .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                            .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider), REQ_BIND_WIDGET)
+                    } catch (e: Exception) {
+                        pendingWidget = null
+                        widgetHost.deleteAppWidgetId(id)
+                        toast("Couldn't add that widget.")
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun configureOrAddWidget(id: Int, info: android.appwidget.AppWidgetProviderInfo) {
+        if (info.configure != null) {
+            pendingWidget = id to info
+            try {
+                widgetHost.startAppWidgetConfigureActivityForResult(this, id, 0, REQ_CONFIG_WIDGET, null)
+                return
+            } catch (e: Exception) {
+                pendingWidget = null
+            }
+        }
+        addWidgetPiece(id, info)
+    }
+
+    private fun addWidgetPiece(id: Int, info: android.appwidget.AppWidgetProviderInfo) {
+        val dd = resources.displayMetrics.density
+        val screenDp = resources.displayMetrics.widthPixels / dd
+        val w = (info.minWidth / dd).coerceIn(140f, screenDp - 56f)
+        val h = (info.minHeight / dd).coerceIn(60f, 360f)
+        val name = try { info.loadLabel(packageManager) } catch (e: Exception) { "Widget" }
+        arc.addAppWidgetPiece(id, w, h, name)
     }
 
     override fun widgetSelected(id: Int) = widgetBar.select(id)
@@ -788,6 +989,18 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             REQ_EXPORT -> { data?.data?.let { writeBackup(it) }; return }
             REQ_IMPORT -> { data?.data?.let { readBackup(it) }; return }
             REQ_ICON -> { val key = iconTarget; iconTarget = null; val u = data?.data; if (key != null && u != null) useIconPicture(key, u); return }
+            REQ_BIND_WIDGET -> {
+                val pw = pendingWidget
+                pendingWidget = null
+                if (pw != null) { if (resultCode == RESULT_OK) configureOrAddWidget(pw.first, pw.second) else widgetHost.deleteAppWidgetId(pw.first) }
+                return
+            }
+            REQ_CONFIG_WIDGET -> {
+                val pw = pendingWidget
+                pendingWidget = null
+                if (pw != null) { if (resultCode == RESULT_OK) addWidgetPiece(pw.first, pw.second) else widgetHost.deleteAppWidgetId(pw.first) }
+                return
+            }
         }
         if (requestCode != REQ_PHOTO) return
         val uri: Uri = data?.data ?: return
@@ -1452,5 +1665,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         private const val REQ_IMPORT = 45
         private const val REQ_ICON = 46
         private const val REQ_CALENDAR = 47
+        private const val REQ_BIND_WIDGET = 48
+        private const val REQ_CONFIG_WIDGET = 49
+        private const val REQ_STEPS = 50
+        private const val WIDGET_HOST_ID = 0x0B10
     }
 }

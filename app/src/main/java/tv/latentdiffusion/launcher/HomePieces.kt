@@ -66,6 +66,18 @@ class HomePieces(private val view: View, private val env: Env) {
         var day: java.time.LocalDate? = null
         var lay: StaticLayout? = null
         var layKey = ""
+        var lay2: StaticLayout? = null
+        /** Tap areas inside the piece (its own coordinates) and what each does. */
+        val hits = ArrayList<RectF>()
+        val keys = ArrayList<String>()
+        var pressKey = ""
+        var pressAt = 0L
+        // Clock faces: what was showing before the minute changed, and when it changed.
+        var shown = ""
+        var prev = ""
+        var changedAt = 0L
+        var fadeShader: android.graphics.Shader? = null
+        var fadeKey = ""
     }
 
     private val d = view.resources.displayMetrics.density
@@ -195,6 +207,7 @@ class HomePieces(private val view: View, private val env: Env) {
                 render(null, p, 1f, lv)
                 place(p, lv)
                 if (lv.nw <= 0f || lv.nh <= 0f) continue
+                if (p.type == HomeWidgets.SPACER && !editing) continue
                 val ap = lv.appear.value
                 val alpha = a * p.opacity.coerceIn(0.05f, 1f) * ap.coerceIn(0f, 1f)
                 if (alpha < 0.01f) continue
@@ -314,16 +327,7 @@ class HomePieces(private val view: View, private val env: Env) {
         lv.empty = false
         val g = env.glance
         when (p.type) {
-            HomeWidgets.CLOCK -> {
-                val cf = env.store.clockFont
-                val idx = if (p.font == 0) cf else p.font - 1
-                clockPaint.typeface = if (p.font == 0) Fonts.clock(cf) else face(p, Fonts.displayBig)
-                clockPaint.textSize = (if (idx == 1 || idx == 3) 76f else 88f) * d
-                val asc = clockPaint.textSize * 0.74f
-                lv.nw = clockPaint.measureText(timeStr)
-                lv.nh = asc + 2f * d
-                if (c != null) return drawClock(c, asc, tint(p, Retro.INK), a, lv.nw)
-            }
+            HomeWidgets.CLOCK -> return renderClock(c, p, a, lv)
             HomeWidgets.DATE -> {
                 style(text, p, Fonts.body, 16f * d)
                 val s = cased(p, dateStr)
@@ -475,6 +479,20 @@ class HomePieces(private val view: View, private val env: Env) {
                     c.drawText(ref, rx, refBase, small)
                 }
             }
+            HomeWidgets.WEEK -> return renderWeek(c, p, a, lv)
+            HomeWidgets.NEXT_EVENT -> return renderEvents(c, p, a, lv)
+            HomeWidgets.ALARM -> return renderAlarm(c, p, a, lv)
+            HomeWidgets.WEATHER_DETAIL -> return renderWeatherDetail(c, p, a, lv)
+            HomeWidgets.MOON -> return renderMoon(c, p, a, lv)
+            HomeWidgets.SUN -> return renderSun(c, p, a, lv)
+            HomeWidgets.GLUCOSE_GRAPH -> return renderGlucoseGraph(c, p, a, lv)
+            HomeWidgets.STEPS -> return renderSteps(c, p, a, lv)
+            HomeWidgets.PLAYER -> return renderPlayer(c, p, a, lv)
+            HomeWidgets.TEXT -> return renderText(c, p, a, lv)
+            HomeWidgets.BUTTONS -> return renderButtons(c, p, a, lv)
+            HomeWidgets.APPWIDGET -> return renderAppWidget(c, p, a, lv)
+            HomeWidgets.DIVIDER -> return renderDivider(c, p, a, lv)
+            HomeWidgets.SPACER -> return renderSpacer(c, p, a, lv)
             else -> return placeholder(c, p, lv, a, HomeWidgets.kind(p.type).name)
         }
         return false
@@ -637,6 +655,949 @@ class HomePieces(private val view: View, private val env: Env) {
         return true
     }
 
+    // ================================================================ clock faces
+
+    private val faceText = TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+    private fun renderClock(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val cf = env.store.clockFont
+        val face = p.opt.optInt("face", HomeWidgets.FACE_DIGITS)
+        val color = tint(p, Retro.INK)
+        when (face) {
+            HomeWidgets.FACE_WORDS -> {
+                style(faceText, p, Fonts.display, 34f * d)
+                val words = cased(p, clockWords())
+                val w = if (p.w > 0f) p.w * d else 250f * d
+                if (words != lv.shown) {
+                    if (lv.shown.isNotEmpty()) { lv.prev = lv.shown; lv.changedAt = frameNow; lv.lay2 = lv.lay }
+                    lv.shown = words
+                    lv.lay = null
+                }
+                val key = "$words|${w.toInt()}|${p.align}|${System.identityHashCode(faceText.typeface)}"
+                var lay = lv.lay
+                if (lay == null || lv.layKey != key) {
+                    lay = textLayout(words, faceText, w, p.align, 4)
+                    lv.lay = lay
+                    lv.layKey = key
+                }
+                lv.nw = w
+                lv.nh = max(lay!!.height.toFloat(), lv.lay2?.height?.toFloat() ?: 0f)
+                if (c == null) return false
+                val t = ((frameNow - lv.changedAt) / 700f).coerceIn(0f, 1f)
+                val e = easeOut(t)
+                val old = lv.lay2
+                if (t >= 1f) lv.lay2 = null
+                if (t < 1f && old != null) {
+                    faceText.color = Retro.withAlpha(color, a * (1f - e))
+                    c.save(); c.translate(0f, -10f * d * e); old.draw(c); c.restore()
+                }
+                faceText.color = Retro.withAlpha(color, a * (if (old != null && t < 1f) e else 1f))
+                c.save(); c.translate(0f, 10f * d * (1f - (if (old != null) e else 1f))); lay.draw(c); c.restore()
+                return t < 1f && old != null
+            }
+            HomeWidgets.FACE_DIAL -> {
+                val size = 120f * d
+                lv.nw = size
+                lv.nh = size
+                if (c == null) return false
+                val cx = size / 2f
+                val cy = size / 2f
+                val r = size / 2f - 3f * d
+                stroke.strokeWidth = 1.5f * d
+                stroke.color = Retro.withAlpha(color, a * 0.26f)
+                c.drawCircle(cx, cy, r, stroke)
+                stroke.strokeCap = Paint.Cap.ROUND
+                for (k in 0 until 12) {
+                    val ang = Math.toRadians(k * 30.0 - 90.0)
+                    val major = k % 3 == 0
+                    val r0 = r - (if (major) 11f else 7f) * d
+                    stroke.strokeWidth = (if (major) 2.2f else 1.3f) * d
+                    stroke.color = Retro.withAlpha(color, a * (if (major) 0.75f else 0.4f))
+                    c.drawLine(cx + r0 * kotlin.math.cos(ang).toFloat(), cy + r0 * kotlin.math.sin(ang).toFloat(),
+                        cx + (r - 3f * d) * kotlin.math.cos(ang).toFloat(), cy + (r - 3f * d) * kotlin.math.sin(ang).toFloat(), stroke)
+                }
+                val cal = java.util.Calendar.getInstance()
+                val mins = cal.get(java.util.Calendar.MINUTE).toFloat()
+                val hours = (cal.get(java.util.Calendar.HOUR) + mins / 60f)
+                // The minute hand eases on to each new minute.
+                if (timeStr != lv.shown) {
+                    if (lv.shown.isNotEmpty()) lv.changedAt = frameNow
+                    lv.shown = timeStr
+                }
+                val t = ((frameNow - lv.changedAt) / 600f).coerceIn(0f, 1f)
+                val mAng = (mins - (1f - easeOutBack(t)).coerceIn(-0.2f, 1f)) * 6f
+                hand(c, cx, cy, hours * 30f, r * 0.52f, 4.2f * d, Retro.withAlpha(color, a))
+                hand(c, cx, cy, mAng, r * 0.8f, 2.6f * d, Retro.withAlpha(color, a * 0.92f))
+                stroke.strokeCap = Paint.Cap.BUTT
+                fill.color = Retro.withAlpha(if (p.color == 0) Retro.RING[1] else color, a)
+                c.drawCircle(cx, cy, 4f * d, fill)
+                return t < 1f && lv.changedAt > 0L
+            }
+            HomeWidgets.FACE_FLIP -> {
+                faceText.typeface = if (p.font == 0) Fonts.displayBig else face(p, Fonts.displayBig)
+                faceText.textSize = 58f * d
+                faceText.letterSpacing = 0f
+                val parts = timeStr.split(':')
+                val hh = parts.getOrElse(0) { "" }
+                val mm = parts.getOrElse(1) { "" }
+                val cw = faceText.measureText("88") + 22f * d
+                val ch = 80f * d
+                val gap = 8f * d
+                lv.nw = cw * 2 + gap
+                lv.nh = ch
+                if (c == null) return false
+                if (timeStr != lv.shown) {
+                    if (lv.shown.isNotEmpty()) { lv.prev = lv.shown; lv.changedAt = frameNow }
+                    lv.shown = timeStr
+                }
+                val old = lv.prev.split(':')
+                val t = ((frameNow - lv.changedAt) / 520f).coerceIn(0f, 1f)
+                var moving = false
+                for (k in 0..1) {
+                    val x0 = k * (cw + gap)
+                    tmp.set(x0, 0f, x0 + cw, ch)
+                    fill.color = Retro.withAlpha(Retro.BG, 0.5f * a)
+                    c.drawRoundRect(tmp, 12f * d, 12f * d, fill)
+                    stroke.strokeWidth = 1f * d
+                    stroke.color = Retro.withAlpha(Retro.INK, 0.12f * a)
+                    c.drawRoundRect(tmp, 12f * d, 12f * d, stroke)
+                    val now = if (k == 0) hh else mm
+                    val before = old.getOrElse(k) { now }
+                    faceText.getFontMetrics(fm)
+                    val base = ch / 2f - (fm.ascent + fm.descent) / 2f
+                    c.save()
+                    c.clipRect(tmp)
+                    if (before != now && t < 1f && lv.changedAt > 0L) {
+                        val e = easeOutBack(t)
+                        faceText.color = Retro.withAlpha(color, a * (1f - t))
+                        c.drawText(before, x0 + (cw - faceText.measureText(before)) / 2f, base - ch * 0.6f * e, faceText)
+                        faceText.color = Retro.withAlpha(color, a * min(1f, t * 1.6f))
+                        c.drawText(now, x0 + (cw - faceText.measureText(now)) / 2f, base + ch * 0.6f * (1f - e), faceText)
+                        moving = true
+                    } else {
+                        faceText.color = Retro.withAlpha(color, a)
+                        c.drawText(now, x0 + (cw - faceText.measureText(now)) / 2f, base, faceText)
+                    }
+                    c.restore()
+                    // The fold across the middle.
+                    fill.color = Retro.withAlpha(Retro.BG, 0.55f * a)
+                    c.drawRect(x0, ch / 2f - 0.8f * d, x0 + cw, ch / 2f + 0.8f * d, fill)
+                }
+                return moving
+            }
+            HomeWidgets.FACE_STACKED -> {
+                faceText.typeface = if (p.font == 0) Fonts.clock(cf) else face(p, Fonts.displayBig)
+                faceText.textSize = 80f * d
+                faceText.letterSpacing = -0.02f
+                val parts = timeStr.split(':')
+                val hh = parts.getOrElse(0) { "" }.padStart(2, '0')
+                val mm = parts.getOrElse(1) { "" }
+                val asc = faceText.textSize * 0.74f
+                val step = faceText.textSize * 0.84f
+                val wh = faceText.measureText(hh)
+                val wm = faceText.measureText(mm)
+                lv.nw = max(wh, wm)
+                lv.nh = asc + step + 2f * d
+                if (c == null) return false
+                fun x(w: Float) = when (p.align) { 1 -> (lv.nw - w) / 2f; 2 -> lv.nw - w; else -> 0f }
+                faceText.color = Retro.withAlpha(color, a)
+                c.drawText(hh, x(wh), asc, faceText)
+                faceText.color = Retro.withAlpha(if (p.color == 0) Retro.RING[1] else color, a)
+                c.drawText(mm, x(wm), asc + step, faceText)
+                return false
+            }
+            HomeWidgets.FACE_RING -> {
+                val size = 124f * d
+                lv.nw = size
+                lv.nh = size
+                if (c == null) return false
+                val cx = size / 2f
+                val cy = size / 2f
+                val r = size / 2f - 4f * d
+                stroke.strokeWidth = 3f * d
+                stroke.strokeCap = Paint.Cap.ROUND
+                stroke.color = Retro.withAlpha(color, a * 0.15f)
+                c.drawCircle(cx, cy, r, stroke)
+                val ms = System.currentTimeMillis()
+                val sec = (ms / 1000L % 60L).toInt()
+                stroke.color = Retro.withAlpha(if (p.color == 0) Retro.RING[1] else color, a)
+                arc.set(cx - r, cy - r, cx + r, cy + r)
+                c.drawArc(arc, -90f, 6f * max(0.5f, sec.toFloat()), false, stroke)
+                stroke.strokeCap = Paint.Cap.BUTT
+                faceText.typeface = if (p.font == 0) Fonts.clock(cf) else face(p, Fonts.displayBig)
+                faceText.textSize = 36f * d
+                faceText.letterSpacing = 0f
+                faceText.color = Retro.withAlpha(color, a)
+                faceText.getFontMetrics(fm)
+                c.drawText(timeStr, cx - faceText.measureText(timeStr) / 2f, cy - (fm.ascent + fm.descent) / 2f, faceText)
+                // Ticks over once a second; nothing redraws in between.
+                if (!env.snapshotting()) env.redrawIn(1000L - ms % 1000L + 5L)
+                return false
+            }
+            else -> {
+                val idx = if (p.font == 0) cf else p.font - 1
+                clockPaint.typeface = if (p.font == 0) Fonts.clock(cf) else face(p, Fonts.displayBig)
+                clockPaint.textSize = (if (idx == 1 || idx == 3) 76f else 88f) * d
+                val asc = clockPaint.textSize * 0.74f
+                lv.nw = clockPaint.measureText(timeStr)
+                lv.nh = asc + 2f * d
+                if (c != null) return drawClock(c, asc, color, a, lv.nw)
+                return false
+            }
+        }
+    }
+
+    private fun hand(c: Canvas, cx: Float, cy: Float, deg: Float, len: Float, w: Float, col: Int) {
+        val ang = Math.toRadians(deg - 90.0)
+        stroke.strokeWidth = w
+        stroke.color = col
+        stroke.strokeCap = Paint.Cap.ROUND
+        c.drawLine(cx - len * 0.12f * kotlin.math.cos(ang).toFloat(), cy - len * 0.12f * kotlin.math.sin(ang).toFloat(),
+            cx + len * kotlin.math.cos(ang).toFloat(), cy + len * kotlin.math.sin(ang).toFloat(), stroke)
+    }
+
+    private val ONES = arrayOf("", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+    private val TENS = arrayOf("", "", "twenty", "thirty", "forty", "fifty")
+
+    private fun num(n: Int): String = if (n < 20) ONES[n] else TENS[n / 10] + (if (n % 10 != 0) "-" + ONES[n % 10] else "")
+
+    /** "quarter past nine", "twenty-one to ten", "nine o'clock". */
+    private fun clockWords(): String {
+        val cal = java.util.Calendar.getInstance()
+        val h = cal.get(java.util.Calendar.HOUR)
+        val m = cal.get(java.util.Calendar.MINUTE)
+        fun hour(x: Int) = num(((x % 12) + 12) % 12).ifEmpty { "twelve" }
+        return when {
+            m == 0 -> "${hour(h)} o'clock"
+            m == 15 -> "quarter past ${hour(h)}"
+            m == 30 -> "half past ${hour(h)}"
+            m == 45 -> "quarter to ${hour(h + 1)}"
+            m < 30 -> "${num(m)} past ${hour(h)}"
+            else -> "${num(60 - m)} to ${hour(h + 1)}"
+        }
+    }
+
+    private fun textLayout(text: String, tp: TextPaint, w: Float, align: Int, lines: Int): StaticLayout =
+        StaticLayout.Builder.obtain(text, 0, text.length, tp, max(1, w.toInt()))
+            .setAlignment(when (align) { 1 -> Layout.Alignment.ALIGN_CENTER; 2 -> Layout.Alignment.ALIGN_OPPOSITE; else -> Layout.Alignment.ALIGN_NORMAL })
+            .setLineSpacing(2f * d, 1f)
+            .setMaxLines(lines)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+
+    // ================================================================ calendar pieces
+
+    private fun calReady(): Boolean {
+        val ctx = view.context
+        if (!PieceData.hasCalendar(ctx)) return false
+        PieceData.ensureCalendar(ctx, env.store) { view.invalidate() }
+        return true
+    }
+
+    private val timeOnly: java.time.format.DateTimeFormatter
+        get() = java.time.format.DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(view.context)) "H:mm" else "h:mm a")
+
+    private fun eventWhen(e: PieceData.Ev): String {
+        val now = System.currentTimeMillis()
+        val today = java.time.LocalDate.now()
+        val day = e.day()
+        val dayName = when (day) {
+            today -> "Today"
+            today.plusDays(1) -> "Tomorrow"
+            else -> day.format(java.time.format.DateTimeFormatter.ofPattern("EEE", Locale.getDefault()))
+        }
+        if (e.allDay) return dayName
+        if (now >= e.begin && now < e.end) return "Now"
+        val t = java.time.Instant.ofEpochMilli(e.begin).atZone(java.time.ZoneId.systemDefault()).format(timeOnly)
+        return if (day == today) t else "$dayName $t"
+    }
+
+    private fun renderEvents(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        if (!calReady()) return placeholder(c, p, lv, a, "Open the calendar page once to allow events")
+        val n = p.opt.optInt("n", 1).coerceIn(1, 3)
+        val evs = PieceData.upcoming(n)
+        if (evs.isEmpty()) return placeholder(c, p, lv, a, "Nothing coming up this week")
+        style(text, p, Fonts.body, 14f * d)
+        val lineH = 24f * d
+        var w = 0f
+        val maxW = lineMax(p)
+        if (c != null) { lv.hits.clear(); lv.keys.clear() }
+        for ((i, e) in evs.withIndex()) {
+            val y = 15f * d + i * lineH
+            val whenS = cased(p, eventWhen(e))
+            val ww = text.measureText(whenS)
+            val title = ell(cased(p, e.title), text, max(40f * d, maxW - ww - 22f * d))
+            val lw = 16f * d + ww + 7f * d + text.measureText(title)
+            w = max(w, lw)
+            if (c != null) {
+                fill.color = Retro.withAlpha(e.color, a)
+                c.drawCircle(5f * d, y - 5f * d, 3.6f * d, fill)
+                text.color = Retro.withAlpha(tint(p, Retro.DIM), a)
+                c.drawText(whenS, 16f * d, y, text)
+                text.color = Retro.withAlpha(tint(p, Retro.INK), a * 0.92f)
+                c.drawText(title, 16f * d + ww + 7f * d, y, text)
+                lv.hits.add(RectF(-6f * d, y - 18f * d, lw + 6f * d, y + 6f * d))
+                lv.keys.add("day:${e.day()}")
+            }
+        }
+        lv.nw = w
+        lv.nh = 19f * d + (evs.size - 1) * lineH
+        return false
+    }
+
+    private fun weekStart(p: Piece): java.time.LocalDate {
+        val today = java.time.LocalDate.now()
+        return when (p.opt.optInt("start", 0)) {
+            1 -> today.minusDays((today.dayOfWeek.value % 7).toLong())
+            2 -> today.minusDays((today.dayOfWeek.value - 1).toLong())
+            else -> today
+        }
+    }
+
+    private fun renderWeek(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val w = (if (p.w > 0f) p.w else 300f) * d
+        lv.nw = w
+        lv.nh = 54f * d
+        if (c == null) return false
+        calReady()
+        lv.hits.clear(); lv.keys.clear()
+        val start = weekStart(p)
+        val today = java.time.LocalDate.now()
+        val col = w / 7f
+        val busy = PieceData.busy
+        for (k in 0 until 7) {
+            val day = start.plusDays(k.toLong())
+            val cx = col * k + col / 2f
+            val past = day.isBefore(today)
+            val da = a * (if (past) 0.45f else 1f)
+            style(small, p, Fonts.bodyMedium, 10.5f * d)
+            small.letterSpacing = 0.1f
+            val letter = cased(p, day.dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault()))
+            small.color = Retro.withAlpha(tint(p, Retro.DIM), da)
+            c.drawText(letter, cx - small.measureText(letter) / 2f, 11f * d, small)
+            val numS = day.dayOfMonth.toString()
+            if (day == today) {
+                fill.color = Retro.withAlpha(tint(p, Retro.INK), a * 0.92f)
+                c.drawCircle(cx, 28f * d, 13.5f * d, fill)
+                style(text, p, Fonts.bodyMedium, 15f * d)
+                text.color = Retro.withAlpha(Retro.BG, a)
+            } else {
+                style(text, p, Fonts.body, 15f * d)
+                text.color = Retro.withAlpha(tint(p, Retro.INK), da * 0.9f)
+            }
+            text.getFontMetrics(fm)
+            c.drawText(numS, cx - text.measureText(numS) / 2f, 28f * d - (fm.ascent + fm.descent) / 2f, text)
+            val n = min(3, busy[day] ?: 0)
+            if (n > 0) {
+                fill.color = Retro.withAlpha(if (p.color == 0) Retro.RING[1] else tint(p, Retro.RING[1]), da)
+                val x0 = cx - (n - 1) * 2.75f * d
+                for (j in 0 until n) c.drawCircle(x0 + j * 5.5f * d, 49f * d, 1.7f * d, fill)
+            }
+            lv.hits.add(RectF(col * k, -6f * d, col * (k + 1), 58f * d))
+            lv.keys.add("day:$day")
+        }
+        return false
+    }
+
+    // ================================================================ time and sky
+
+    private fun renderAlarm(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val at = PieceData.nextAlarm(view.context) ?: return placeholder(c, p, lv, a, "No alarm set")
+        val z = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+        val day = z.toLocalDate()
+        val today = java.time.LocalDate.now()
+        val t = z.format(timeOnly)
+        val label = cased(p, when (day) {
+            today, today.plusDays(1) -> t
+            else -> day.format(java.time.format.DateTimeFormatter.ofPattern("EEE", Locale.getDefault())) + " " + t
+        })
+        style(text, p, Fonts.body, 15f * d)
+        lv.nw = 22f * d + text.measureText(label)
+        lv.nh = 18f * d
+        if (c == null) return false
+        val col = tint(p, Retro.INK)
+        // A little alarm clock: a round face with two bells on top.
+        val cx = 8f * d
+        val cy = 10f * d
+        stroke.strokeWidth = 1.5f * d
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.color = Retro.withAlpha(col, a * 0.85f)
+        c.drawCircle(cx, cy, 6f * d, stroke)
+        c.drawLine(cx, cy, cx, cy - 3.2f * d, stroke)
+        c.drawLine(cx, cy, cx + 2.4f * d, cy + 1.4f * d, stroke)
+        c.drawLine(cx - 6.4f * d, cy - 5.4f * d, cx - 3.6f * d, cy - 7.6f * d, stroke)
+        c.drawLine(cx + 6.4f * d, cy - 5.4f * d, cx + 3.6f * d, cy - 7.6f * d, stroke)
+        stroke.strokeCap = Paint.Cap.BUTT
+        text.color = Retro.withAlpha(col, a * 0.9f)
+        c.drawText(label, 22f * d, 14.5f * d, text)
+        return false
+    }
+
+    private fun sunTimes(): Pair<Float, Float> {
+        val st = env.store
+        return Night.sunTimes(st.lastLat, st.lastLon, java.util.Calendar.getInstance())
+    }
+
+    private fun minutesLabel(m: Float): String {
+        val mm = ((m % 1440f) + 1440f) % 1440f
+        val t = java.time.LocalTime.of((mm / 60f).toInt() % 24, (mm % 60f).toInt())
+        return t.format(timeOnly)
+    }
+
+    private fun nowMinutes(): Float {
+        val cal = java.util.Calendar.getInstance()
+        return cal.get(java.util.Calendar.HOUR_OF_DAY) * 60f + cal.get(java.util.Calendar.MINUTE)
+    }
+
+    private fun renderWeatherDetail(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val g = env.glance
+        val w = if (env.showWeather()) g.weather else null
+        if (w == null) return placeholder(c, p, lv, a, "Weather detail")
+        val temp = w.substringBefore("°", "") + "°"
+        val word = cased(p, g.nowWord.ifEmpty { w.substringAfter("° ", "") })
+        val hl = cased(p, listOfNotNull(g.high?.let { "H $it°" }, g.low?.let { "L $it°" }).joinToString("  ·  "))
+        val rain = g.hours.drop(1).firstOrNull { it.rain >= 30 }
+        val (rise, sunset) = sunTimes()
+        val nowM = nowMinutes()
+        val sun = when {
+            nowM < rise -> "Sunrise ${minutesLabel(rise)}"
+            nowM < sunset -> "Sunset ${minutesLabel(sunset)}"
+            else -> "Sunrise ${minutesLabel(rise)}"
+        }
+        val bottom = cased(p, (if (rain != null) "Rain ${rain.rain}% · ${rain.label}" else "No rain soon") + "  ·  " + sun)
+        faceText.typeface = face(p, Fonts.display)
+        faceText.textSize = 46f * d
+        faceText.letterSpacing = 0f
+        val tw = faceText.measureText(temp)
+        val asc = faceText.textSize * 0.74f
+        style(text, p, Fonts.body, 15f * d)
+        val wordW = text.measureText(word)
+        style(small, p, Fonts.bodyMedium, 11.5f * d)
+        val hlW = small.measureText(hl)
+        val bw = small.measureText(bottom)
+        lv.nw = max(tw + 12f * d + max(wordW, hlW), bw)
+        lv.nh = asc + 26f * d
+        if (c == null) return false
+        val fresh = g.weatherAge < 2L * 60 * 60 * 1000
+        val fa = a * (if (fresh) 1f else 0.5f)
+        faceText.color = Retro.withAlpha(tint(p, Retro.INK), fa)
+        c.drawText(temp, 0f, asc, faceText)
+        style(text, p, Fonts.body, 15f * d)
+        text.color = Retro.withAlpha(tint(p, Retro.INK), fa * 0.92f)
+        c.drawText(word, tw + 12f * d, asc * 0.48f, text)
+        style(small, p, Fonts.bodyMedium, 11.5f * d)
+        small.color = Retro.withAlpha(tint(p, Retro.DIM), fa)
+        c.drawText(hl, tw + 12f * d, asc, small)
+        c.drawText(bottom, 0f, asc + 22f * d, small)
+        return false
+    }
+
+    private val moonPath = Path()
+
+    private fun renderMoon(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val age = PieceData.moonAge()
+        val showName = p.opt.optBoolean("label", true)
+        val r = 13f * d
+        val name = cased(p, PieceData.moonName(age))
+        val lit = cased(p, "${(PieceData.moonLit(age) * 100).toInt()}% lit")
+        style(text, p, Fonts.body, 14f * d)
+        val nw = text.measureText(name)
+        style(small, p, Fonts.bodyMedium, 11f * d)
+        val lw = small.measureText(lit)
+        lv.nw = 2f * r + (if (showName) 11f * d + max(nw, lw) else 0f)
+        lv.nh = 2f * r
+        if (c == null) return false
+        val col = tint(p, Retro.INK)
+        val cx = r
+        val cy = r
+        fill.color = Retro.withAlpha(col, a * 0.1f)
+        c.drawCircle(cx, cy, r, fill)
+        stroke.strokeWidth = 1f * d
+        stroke.color = Retro.withAlpha(col, a * 0.28f)
+        c.drawCircle(cx, cy, r, stroke)
+        // The lit part: a half disc on the lit side, closed off by the terminator (an ellipse).
+        val theta = 2.0 * Math.PI * age / 29.530588853
+        val waxing = age < 29.530588853 / 2.0
+        val th = if (waxing) theta else 2.0 * Math.PI - theta
+        val rx = (r * kotlin.math.cos(th)).toFloat()
+        moonPath.reset()
+        arc.set(cx - r, cy - r, cx + r, cy + r)
+        moonPath.arcTo(arc, -90f, 180f, true)
+        tmp.set(cx - kotlin.math.abs(rx), cy - r, cx + kotlin.math.abs(rx), cy + r)
+        if (rx >= 0f) moonPath.arcTo(tmp, 90f, -180f) else moonPath.arcTo(tmp, 90f, 180f)
+        moonPath.close()
+        c.save()
+        if (!waxing) c.scale(-1f, 1f, cx, cy)
+        fill.color = Retro.withAlpha(col, a * 0.92f)
+        c.drawPath(moonPath, fill)
+        c.restore()
+        if (showName) {
+            style(text, p, Fonts.body, 14f * d)
+            text.color = Retro.withAlpha(col, a * 0.9f)
+            c.drawText(name, 2f * r + 11f * d, 11.5f * d, text)
+            style(small, p, Fonts.bodyMedium, 11f * d)
+            small.color = Retro.withAlpha(tint(p, Retro.DIM), a)
+            c.drawText(lit, 2f * r + 11f * d, 25f * d, small)
+        }
+        return false
+    }
+
+    private val sunDash = android.graphics.DashPathEffect(floatArrayOf(3f, 5f), 0f)
+
+    private fun renderSun(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val w = (if (p.w > 0f) p.w else 170f) * d
+        lv.nw = w
+        lv.nh = 62f * d
+        if (c == null) return false
+        val (rise, sunset) = sunTimes()
+        val nowM = nowMinutes()
+        val col = tint(p, Retro.INK)
+        val accent = if (p.color == 0) Retro.RING[1] else col
+        val horizon = 44f * d
+        val rx = w / 2f - 6f * d
+        val ry = 34f * d
+        val cx = w / 2f
+        arc.set(cx - rx, horizon - ry, cx + rx, horizon + ry)
+        stroke.strokeWidth = 1.4f * d
+        stroke.pathEffect = sunDash
+        stroke.color = Retro.withAlpha(col, a * 0.32f)
+        c.drawArc(arc, 180f, 180f, false, stroke)
+        stroke.pathEffect = null
+        stroke.color = Retro.withAlpha(col, a * 0.18f)
+        c.drawLine(0f, horizon, w, horizon, stroke)
+        val day = nowM in rise..sunset
+        if (day) {
+            val f = ((nowM - rise) / max(1f, sunset - rise)).coerceIn(0f, 1f)
+            stroke.color = Retro.withAlpha(accent, a * 0.75f)
+            stroke.strokeWidth = 2f * d
+            c.drawArc(arc, 180f, 180f * f, false, stroke)
+            val ang = Math.PI * (1.0 - f)
+            val sx = cx + rx * kotlin.math.cos(ang).toFloat()
+            val sy = horizon - ry * kotlin.math.sin(ang).toFloat()
+            fill.color = Retro.withAlpha(accent, a * 0.22f)
+            c.drawCircle(sx, sy, 10f * d, fill)
+            fill.color = Retro.withAlpha(accent, a)
+            c.drawCircle(sx, sy, 5f * d, fill)
+        } else {
+            // Night: the sun waits just under the horizon on the side it'll rise.
+            fill.color = Retro.withAlpha(accent, a * 0.35f)
+            c.drawCircle(cx - rx, horizon + 4f * d, 4f * d, fill)
+        }
+        style(small, p, Fonts.bodyMedium, 11f * d)
+        small.color = Retro.withAlpha(tint(p, Retro.DIM), a)
+        val rs = cased(p, minutesLabel(rise))
+        val ss = cased(p, minutesLabel(sunset))
+        c.drawText(rs, 0f, 60f * d, small)
+        c.drawText(ss, w - small.measureText(ss), 60f * d, small)
+        return false
+    }
+
+    // ================================================================ status
+
+    private val graph = Path()
+
+    private fun renderGlucoseGraph(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        if (!env.glucoseOn()) return placeholder(c, p, lv, a, "Glucose graph")
+        val w = (if (p.w > 0f) p.w else 180f) * d
+        val h = (if (p.h > 0f) p.h else 56f) * d
+        lv.nw = w
+        lv.nh = h
+        if (c == null) return false
+        val gl = env.glucose
+        val gv = gl.value
+        val ageMin = if (gv == null) 0 else ((System.currentTimeMillis() - gl.takenAt) / 60000L).toInt()
+        val stale = gv == null || ageMin >= 15
+        style(text, p, Fonts.bodyMedium, 16f * d)
+        val label = glucoseText(gl, stale, ageMin)
+        val lw = text.measureText(label)
+        val gx1 = w - lw - 12f * d
+        val hist = gl.history
+        val now = System.currentTimeMillis()
+        val t0 = now - 3L * 60 * 60 * 1000
+        var vmin = (gl.low - 20).toFloat()
+        var vmax = (gl.high + 20).toFloat()
+        for ((_, v) in hist) { vmin = min(vmin, v - 10f); vmax = max(vmax, v + 10f) }
+        fun yOf(v: Float) = h - 4f * d - (v - vmin) / (vmax - vmin) * (h - 8f * d)
+        fun xOf(t: Long) = (t - t0).toFloat() / (now - t0) * gx1
+        // Your in-range band.
+        fill.color = Retro.withAlpha(Retro.RING[2], a * 0.13f)
+        c.drawRect(0f, yOf(gl.high.toFloat()), gx1, yOf(gl.low.toFloat()), fill)
+        graph.reset()
+        var first = true
+        var lx = 0f
+        var ly = 0f
+        for ((t, v) in hist) {
+            if (t < t0) continue
+            val x = xOf(t)
+            val y = yOf(v.toFloat())
+            if (first) graph.moveTo(x, y) else graph.lineTo(x, y)
+            first = false
+            lx = x; ly = y
+        }
+        val col = env.glucoseColor(gv)
+        if (!first) {
+            stroke.strokeWidth = 2f * d
+            stroke.strokeJoin = Paint.Join.ROUND
+            stroke.color = Retro.withAlpha(tint(p, Retro.INK), a * 0.8f)
+            c.drawPath(graph, stroke)
+            fill.color = Retro.withAlpha(col, a)
+            c.drawCircle(lx, ly, 3.4f * d, fill)
+        }
+        text.color = Retro.withAlpha(if (col == Retro.INK) tint(p, Retro.INK) else col, a * (if (stale) 0.5f else 1f))
+        text.getFontMetrics(fm)
+        c.drawText(label, w - lw, h / 2f - (fm.ascent + fm.descent) / 2f, text)
+        return false
+    }
+
+    private fun renderSteps(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val ctx = view.context
+        if (!PieceData.stepsSupported()) return placeholder(c, p, lv, a, "Steps need Android 14 or newer")
+        style(text, p, Fonts.body, 15f * d)
+        val granted = PieceData.hasSteps(ctx)
+        if (granted) PieceData.ensureSteps(ctx) { view.invalidate() }
+        val n = PieceData.steps
+        val goal = p.opt.optInt("goal", 8000).coerceAtLeast(1000)
+        val label = cased(p, when {
+            !granted -> "Tap to show your steps"
+            n == null -> "Steps…"
+            else -> String.format(Locale.getDefault(), "%,d steps", n)
+        })
+        lv.nw = 24f * d + text.measureText(label)
+        lv.nh = 18f * d
+        if (c == null) return false
+        val col = tint(p, Retro.INK)
+        val accent = if (p.color == 0) Retro.RING[1] else col
+        val rr = 7f * d
+        stroke.strokeWidth = 2f * d
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.color = Retro.withAlpha(col, a * 0.2f)
+        c.drawCircle(rr + 1f * d, 9f * d, rr, stroke)
+        if (n != null) {
+            stroke.color = Retro.withAlpha(accent, a)
+            arc.set(1f * d, 9f * d - rr, 1f * d + 2f * rr, 9f * d + rr)
+            c.drawArc(arc, -90f, 360f * (n.toFloat() / goal).coerceIn(0.02f, 1f), false, stroke)
+        }
+        stroke.strokeCap = Paint.Cap.BUTT
+        text.color = Retro.withAlpha(col, a * (if (granted) 0.9f else 0.6f))
+        c.drawText(label, 24f * d, 14.5f * d, text)
+        return false
+    }
+
+    // ================================================================ music and controls
+
+    /** A press on a button inside a piece: it dips and springs back. */
+    private fun pressScale(lv: Live, key: String): Float {
+        if (lv.pressKey != key) return 1f
+        val t = ((frameNow - lv.pressAt) / 300f).coerceIn(0f, 1f)
+        if (t >= 1f) return 1f
+        return 1f - 0.16f * kotlin.math.sin(t * Math.PI).toFloat()
+    }
+
+    private fun pressing(lv: Live) = lv.pressKey.isNotEmpty() && frameNow - lv.pressAt < 320L
+
+    private fun renderPlayer(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val g = env.glance
+        if (!g.hasPlayer || g.trackTitle.isNullOrBlank()) return placeholder(c, p, lv, a, "Mini player (shows when music plays)")
+        val w = 268f * d
+        val h = 50f * d
+        lv.nw = w
+        lv.nh = h
+        if (c == null) return false
+        lv.hits.clear(); lv.keys.clear()
+        val bx0 = w - 3 * 40f * d
+        style(text, p, Fonts.bodyMedium, 14f * d)
+        val title = ell(cased(p, g.trackTitle ?: ""), text, bx0 - 10f * d)
+        text.color = Retro.withAlpha(tint(p, Retro.INK), a * (if (g.playing) 1f else 0.7f))
+        c.drawText(title, 0f, 20f * d, text)
+        val artist = g.trackArtist
+        if (!artist.isNullOrBlank()) {
+            style(small, p, Fonts.body, 12f * d)
+            small.letterSpacing = 0f
+            small.color = Retro.withAlpha(tint(p, Retro.DIM), a)
+            c.drawText(ell(cased(p, artist), small, bx0 - 10f * d), 0f, 38f * d, small)
+        }
+        val keys = arrayOf("prev", "play", "next")
+        for (k in 0..2) {
+            val cx = bx0 + k * 40f * d + 20f * d
+            val cy = h / 2f
+            val s = pressScale(lv, keys[k])
+            c.save()
+            c.scale(s, s, cx, cy)
+            if (k == 1) {
+                fill.color = Retro.withAlpha(tint(p, Retro.INK), a)
+                c.drawCircle(cx, cy, 17f * d, fill)
+            }
+            mediaGlyph(c, k, cx, cy, if (k == 1) Retro.withAlpha(Retro.BG, a) else Retro.withAlpha(tint(p, Retro.INK), a * 0.85f), g.playing)
+            c.restore()
+            lv.hits.add(RectF(cx - 20f * d, -4f * d, cx + 20f * d, h + 4f * d))
+            lv.keys.add(keys[k])
+        }
+        return pressing(lv)
+    }
+
+    private val glyph = Path()
+
+    /** 0 previous, 1 play/pause, 2 next. */
+    private fun mediaGlyph(c: Canvas, kind: Int, cx: Float, cy: Float, col: Int, playing: Boolean) {
+        fill.color = col
+        val s = 6f * d
+        glyph.reset()
+        when (kind) {
+            1 -> if (playing) {
+                c.drawRoundRect(cx - s * 0.75f, cy - s, cx - s * 0.2f, cy + s, 1.2f * d, 1.2f * d, fill)
+                c.drawRoundRect(cx + s * 0.2f, cy - s, cx + s * 0.75f, cy + s, 1.2f * d, 1.2f * d, fill)
+                return
+            } else {
+                glyph.moveTo(cx - s * 0.55f, cy - s); glyph.lineTo(cx + s, cy); glyph.lineTo(cx - s * 0.55f, cy + s); glyph.close()
+            }
+            0 -> {
+                glyph.moveTo(cx + s * 0.8f, cy - s * 0.8f); glyph.lineTo(cx - s * 0.4f, cy); glyph.lineTo(cx + s * 0.8f, cy + s * 0.8f); glyph.close()
+                c.drawRect(cx - s * 0.85f, cy - s * 0.8f, cx - s * 0.45f, cy + s * 0.8f, fill)
+            }
+            else -> {
+                glyph.moveTo(cx - s * 0.8f, cy - s * 0.8f); glyph.lineTo(cx + s * 0.4f, cy); glyph.lineTo(cx - s * 0.8f, cy + s * 0.8f); glyph.close()
+                c.drawRect(cx + s * 0.45f, cy - s * 0.8f, cx + s * 0.85f, cy + s * 0.8f, fill)
+            }
+        }
+        c.drawPath(glyph, fill)
+    }
+
+    private fun renderButtons(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val items = buttonItems(p)
+        val size = 42f * d
+        val gap = 10f * d
+        lv.nw = items.size * size + (items.size - 1).coerceAtLeast(0) * gap
+        lv.nh = size
+        if (items.isEmpty()) return placeholder(c, p, lv, a, "Pick some buttons")
+        if (c == null) return false
+        lv.hits.clear(); lv.keys.clear()
+        val ctx = view.context
+        for ((i, key) in items.withIndex()) {
+            val cx = i * (size + gap) + size / 2f
+            val cy = size / 2f
+            val on = when (key) { "torch" -> PieceData.torchOn; "dnd" -> PieceData.dndOn(ctx); else -> false }
+            val s = pressScale(lv, key)
+            c.save()
+            c.scale(s, s, cx, cy)
+            if (on) {
+                fill.color = Retro.withAlpha(if (p.color == 0) Retro.RING[1] else tint(p, Retro.RING[1]), a)
+                c.drawCircle(cx, cy, size / 2f, fill)
+            } else {
+                fill.color = Retro.withAlpha(Retro.BG, a * 0.4f)
+                c.drawCircle(cx, cy, size / 2f, fill)
+                stroke.strokeWidth = 1f * d
+                stroke.color = Retro.withAlpha(Retro.INK, a * 0.2f)
+                c.drawCircle(cx, cy, size / 2f - 0.5f * d, stroke)
+            }
+            buttonGlyph(c, key, cx, cy, if (on) Retro.withAlpha(Retro.BG, a) else Retro.withAlpha(tint(p, Retro.INK), a * 0.9f))
+            c.restore()
+            lv.hits.add(RectF(cx - size / 2f - gap / 2f, -6f * d, cx + size / 2f + gap / 2f, size + 6f * d))
+            lv.keys.add(key)
+        }
+        return pressing(lv)
+    }
+
+    fun buttonItems(p: Piece): List<String> =
+        p.opt.optString("items", "torch,dnd").split(',').map { it.trim() }.filter { it in HomeWidgets.BUTTON_KEYS }
+
+    private fun buttonGlyph(c: Canvas, key: String, cx: Float, cy: Float, col: Int) {
+        stroke.color = col
+        stroke.strokeWidth = 1.7f * d
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeJoin = Paint.Join.ROUND
+        fill.color = col
+        val u = d
+        when (key) {
+            "torch" -> {
+                glyph.reset()
+                glyph.moveTo(cx - 5f * u, cy - 8f * u); glyph.lineTo(cx + 5f * u, cy - 8f * u)
+                glyph.lineTo(cx + 3f * u, cy - 3f * u); glyph.lineTo(cx + 3f * u, cy + 8f * u)
+                glyph.lineTo(cx - 3f * u, cy + 8f * u); glyph.lineTo(cx - 3f * u, cy - 3f * u); glyph.close()
+                c.drawPath(glyph, stroke)
+                c.drawLine(cx, cy, cx, cy + 2.5f * u, stroke)
+            }
+            "dnd" -> {
+                glyph.reset()
+                tmp.set(cx - 7f * u, cy - 7f * u, cx + 7f * u, cy + 7f * u)
+                glyph.addArc(tmp, 0f, 360f)
+                c.drawCircle(cx, cy, 7f * u, stroke)
+                c.drawLine(cx - 3.8f * u, cy, cx + 3.8f * u, cy, stroke)
+            }
+            "wifi" -> {
+                for (k in 1..3) {
+                    val r = k * 3.6f * u
+                    tmp.set(cx - r, cy + 4f * u - r, cx + r, cy + 4f * u + r)
+                    c.drawArc(tmp, 225f, 90f, false, stroke)
+                }
+                c.drawCircle(cx, cy + 4f * u, 1.4f * u, fill)
+            }
+            else -> {
+                glyph.reset()
+                glyph.moveTo(cx - 7f * u, cy - 2.5f * u); glyph.lineTo(cx - 4f * u, cy - 2.5f * u); glyph.lineTo(cx, cy - 6f * u)
+                glyph.lineTo(cx, cy + 6f * u); glyph.lineTo(cx - 4f * u, cy + 2.5f * u); glyph.lineTo(cx - 7f * u, cy + 2.5f * u); glyph.close()
+                c.drawPath(glyph, stroke)
+                tmp.set(cx - 2f * u, cy - 5f * u, cx + 6f * u, cy + 5f * u)
+                c.drawArc(tmp, -50f, 100f, false, stroke)
+            }
+        }
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeJoin = Paint.Join.MITER
+    }
+
+    // ================================================================ words, widgets, layout
+
+    private fun renderText(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val raw = p.opt.optString("text", "").ifBlank { "Your words" }
+        style(faceText, p, Fonts.display, 22f * d)
+        val shown = cased(p, raw)
+        val w = if (p.w > 0f) p.w * d else {
+            var mw = 0f
+            for (line in shown.split('\n')) mw = max(mw, faceText.measureText(line))
+            mw + 2f * d
+        }
+        val key = "$shown|${w.toInt()}|${p.align}|${System.identityHashCode(faceText.typeface)}|${p.case}"
+        var lay = lv.lay
+        if (lay == null || lv.layKey != key) {
+            lay = textLayout(shown, faceText, w, p.align, 12)
+            lv.lay = lay
+            lv.layKey = key
+        }
+        lv.nw = w
+        lv.nh = lay!!.height.toFloat()
+        if (c == null) return false
+        faceText.color = Retro.withAlpha(tint(p, Retro.INK), a)
+        lay.draw(c)
+        return false
+    }
+
+    private fun renderAppWidget(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        lv.nw = (if (p.w > 0f) p.w else 220f) * d
+        lv.nh = (if (p.h > 0f) p.h else 110f) * d
+        // The widget itself is a real view laid over this spot; while editing, say what it is.
+        if (c != null && editing) {
+            style(small, p, Fonts.bodyMedium, 11f * d)
+            small.color = Retro.withAlpha(Retro.FAINT, a)
+            val name = p.opt.optString("label", "Widget")
+            c.drawText(name.uppercase(), 6f * d, lv.nh - 6f * d, small)
+        }
+        return false
+    }
+
+    private fun renderDivider(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        val w = (if (p.w > 0f) p.w else 200f) * d
+        lv.nw = w
+        lv.nh = 12f * d
+        if (c == null) return false
+        val weight = floatArrayOf(0.7f, 1.3f, 2.6f)[p.opt.optInt("weight", 1).coerceIn(0, 2)] * d
+        val col = Retro.withAlpha(tint(p, Retro.INK), a * 0.4f)
+        val y = 6f * d
+        when (p.opt.optInt("line", 0)) {
+            1 -> {
+                stroke.strokeWidth = weight
+                stroke.color = col
+                stroke.pathEffect = android.graphics.DashPathEffect(floatArrayOf(7f * d, 5f * d), 0f)
+                c.drawLine(0f, y, w, y, stroke)
+                stroke.pathEffect = null
+            }
+            2 -> {
+                fill.color = col
+                var x = weight
+                while (x < w) { c.drawCircle(x, y, weight * 0.9f + 0.4f * d, fill); x += 7f * d }
+            }
+            3 -> {
+                val key = "${w.toInt()}|$col"
+                if (lv.fadeKey != key) {
+                    lv.fadeKey = key
+                    lv.fadeShader = android.graphics.LinearGradient(0f, 0f, w, 0f,
+                        intArrayOf(android.graphics.Color.TRANSPARENT, col, android.graphics.Color.TRANSPARENT), null, android.graphics.Shader.TileMode.CLAMP)
+                }
+                fill.shader = lv.fadeShader
+                c.drawRect(0f, y - weight / 2f, w, y + weight / 2f, fill)
+                fill.shader = null
+            }
+            else -> {
+                fill.color = col
+                c.drawRect(0f, y - weight / 2f, w, y + weight / 2f, fill)
+            }
+        }
+        return false
+    }
+
+    private fun renderSpacer(c: Canvas?, p: Piece, a: Float, lv: Live): Boolean {
+        lv.nw = (if (p.w > 0f) p.w else 120f) * d
+        lv.nh = (if (p.h > 0f) p.h else 40f) * d
+        lv.empty = !editing
+        if (c == null || !editing) return false
+        // Only while editing: faint stripes, so you can see the room it keeps.
+        c.save()
+        tmp.set(0f, 0f, lv.nw, lv.nh)
+        c.clipRect(tmp)
+        stroke.strokeWidth = 1f * d
+        stroke.color = Retro.withAlpha(Retro.INK, a * 0.12f)
+        var x = -lv.nh
+        while (x < lv.nw) { c.drawLine(x, lv.nh, x + lv.nh, 0f, stroke); x += 10f * d }
+        c.restore()
+        style(small, p, Fonts.bodyMedium, 10f * d)
+        small.color = Retro.withAlpha(Retro.FAINT, a)
+        c.drawText("SPACER", 6f * d, 14f * d, small)
+        return false
+    }
+
+    /**
+     * What a tap at (x, y) on piece [p] should do, or null to let the home screen handle it
+     * (the original pieces keep their own tap areas). Buttons inside a piece dip when pressed.
+     */
+    fun tapAction(p: Piece, x: Float, y: Float): String? {
+        val lv = live[p.uid] ?: return null
+        val lx = (x - lv.box.left) / p.scale
+        val ly = (y - lv.box.top) / p.scale
+        for (i in lv.hits.indices) {
+            if (lv.hits[i].contains(lx, ly)) {
+                val k = lv.keys.getOrElse(i) { "" }
+                lv.pressKey = k
+                lv.pressAt = android.os.SystemClock.uptimeMillis()
+                view.invalidate()
+                return k
+            }
+        }
+        return when (p.type) {
+            HomeWidgets.BATTERY -> "battery"
+            HomeWidgets.NEXT_EVENT -> PieceData.upcoming(1).firstOrNull()?.let { "day:${it.day()}" } ?: "day:${java.time.LocalDate.now()}"
+            HomeWidgets.PLAYER -> "open"
+            HomeWidgets.WEATHER_DETAIL -> "weather"
+            HomeWidgets.ALARM -> "clock"
+            HomeWidgets.GLUCOSE_GRAPH -> "glucose"
+            HomeWidgets.MOON -> {
+                val age = PieceData.moonAge()
+                val toFull = ((14.765 - age + 29.53) % 29.53).toInt()
+                "note:${PieceData.moonName(age)} · ${(PieceData.moonLit(age) * 100).toInt()}% lit · full moon in $toFull day${if (toFull == 1) "" else "s"}"
+            }
+            HomeWidgets.SUN -> {
+                val (rise, sunset) = sunTimes()
+                val len = (sunset - rise).toInt()
+                "note:Sunrise ${minutesLabel(rise)} · sunset ${minutesLabel(sunset)} · ${len / 60}h ${len % 60}m of daylight"
+            }
+            HomeWidgets.STEPS -> if (PieceData.hasSteps(view.context)) "note:${PieceData.steps ?: 0} steps today" else "steps"
+            else -> null
+        }
+    }
+
+    /** Where each Android widget piece sits now, for the layer of real widget views over the home screen. */
+    fun widgetSpots(a: Float, out: MutableList<WidgetLayer.Spot>) {
+        val list = pieces ?: return
+        for (p in list) {
+            if (p.type != HomeWidgets.APPWIDGET) continue
+            val id = p.opt.optInt("id", -1)
+            if (id < 0) continue
+            val lv = live[p.uid] ?: continue
+            val b = lv.box
+            val k = (0.72f + 0.28f * lv.appear.value) * (1f + 0.035f * lv.lift.value)
+            out.add(WidgetLayer.Spot(id, b.left, b.top, lv.nw.toInt(), lv.nh.toInt(), p.scale, k,
+                (a * p.opacity * lv.appear.value).coerceIn(0f, 1f), (lv.nw / d).toInt(), (lv.nh / d).toInt()))
+        }
+    }
+
     private var gKey = ""
     private var gText = ""
     private fun glucoseText(gl: Glucose, stale: Boolean, ageMin: Int): String {
@@ -692,6 +1653,7 @@ class HomePieces(private val view: View, private val env: Env) {
                 if ((p.type == HomeWidgets.CLOCK) != (pass == 1)) continue
                 val lv = live[p.uid] ?: continue
                 if (lv.removing || lv.box.isEmpty) continue
+                if (!editing && (p.type == HomeWidgets.SPACER || lv.empty)) continue
                 val b = lv.box
                 val sx = max(slop, (44f * d - b.width()) / 2f)
                 val sy = max(slop, (44f * d - b.height()) / 2f)
