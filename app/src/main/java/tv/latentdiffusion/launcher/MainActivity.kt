@@ -526,6 +526,22 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         glanceImpl.openPlayer()
     }
 
+    override fun appBackground(app: AppEntry): Int {
+        if (!app.bgTried) repo.backgroundAsync(app) { arc.invalidate() }
+        if (app.bgColor != 0) return app.bgColor
+        // Not known (yet): most apps start on near-black in dark mode and near-white in light mode.
+        val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        return if (night) android.graphics.Color.rgb(14, 14, 14) else android.graphics.Color.rgb(248, 248, 248)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Dark mode switched: apps start on different colors now.
+        repo.forgetBackgrounds()
+        repo.prewarm(store.placedKeys())
+    }
+
     override fun lastApp(): AppEntry? {
         // With usage access we know the app you were really in, even if you got there another way.
         val ops = getSystemService(AppOpsManager::class.java)

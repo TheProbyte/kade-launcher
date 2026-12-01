@@ -33,6 +33,10 @@ class AppEntry(
 
     /** True when the icon is mostly light, so the duotone flips to keep a dark background. */
     @Volatile var lightIcon: Boolean? = null
+
+    /** The app's own background (what it shows while starting), so opening it can blend into it. 0 = unknown. */
+    @Volatile var bgColor: Int = 0
+    @Volatile var bgTried = false
 }
 
 class AppRepo(private val ctx: Context) {
@@ -102,7 +106,57 @@ class AppRepo(private val ctx: Context) {
      */
     fun prewarm(first: Set<String>) {
         val list = apps.sortedBy { if (it.key in first) 0 else 1 }
-        worker.execute { for (a in list) Glyph.prepare(a) }
+        worker.execute {
+            for (a in list) {
+                Glyph.prepare(a)
+                if (a.key in first && !a.bgTried) resolveBackground(a)
+            }
+        }
+    }
+
+    /** Looks up [app]'s background color in the background, then calls [done] on the main thread. */
+    fun backgroundAsync(app: AppEntry, done: () -> Unit) {
+        if (app.bgTried) return
+        app.bgTried = true
+        Thread {
+            resolveBackground(app)
+            main.post(done)
+        }.start()
+    }
+
+    /** Dark mode changed: every app's background may have too. */
+    fun forgetBackgrounds() = apps.forEach { it.bgTried = false; it.bgColor = 0 }
+
+    /**
+     * Reads the color an app paints behind itself while it starts: its splash background, or its
+     * window background if that's a plain color, from the app's own theme (in the current light/dark mode).
+     */
+    private fun resolveBackground(app: AppEntry) {
+        app.bgTried = true
+        app.bgColor = try {
+            val theme = ctx.packageManager.getActivityInfo(app.component, 0).themeResource
+            val pc = ctx.createPackageContext(app.component.packageName, 0)
+            if (theme != 0) pc.setTheme(theme)
+            val a = pc.theme.obtainStyledAttributes(intArrayOf(
+                android.R.attr.windowSplashScreenBackground,
+                android.R.attr.windowBackground,
+                android.R.attr.colorBackground,
+            ))
+            var c = 0
+            try {
+                if (a.hasValue(0)) c = a.getColor(0, 0)
+                if (android.graphics.Color.alpha(c) < 200) {
+                    val dr = try { a.getDrawable(1) } catch (e: Exception) { null }
+                    if (dr is android.graphics.drawable.ColorDrawable) c = dr.color
+                }
+                if (android.graphics.Color.alpha(c) < 200 && a.hasValue(2)) c = a.getColor(2, 0)
+            } finally {
+                a.recycle()
+            }
+            if (android.graphics.Color.alpha(c) >= 200) c or 0xFF000000.toInt() else 0
+        } catch (e: Exception) {
+            0
+        }
     }
 
     fun get(key: String?): AppEntry? = if (key == null) null else byKey[key]

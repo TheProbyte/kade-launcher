@@ -74,6 +74,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         fun iconStyleLabel(app: AppEntry): String
         /** The app you were in most recently (for double-tapping the dot). */
         fun lastApp(): AppEntry?
+        /** The color [app] starts on, so the open animation can end on it. */
+        fun appBackground(app: AppEntry): Int
     }
 
     class FolderInfo(val id: Int, val name: String, val apps: List<AppEntry>)
@@ -898,6 +900,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             host.openApp(app, Rect((origin.x - size / 2).toInt(), (origin.y - size / 2).toInt(), (origin.x + size / 2).toInt(), (origin.y + size / 2).toInt()))
             return
         }
+        host.appBackground(app) // start looking up its color now, if it isn't known yet
         revealing = true
         revealLaunched = false
         revealStart = now
@@ -2440,6 +2443,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
     }
 
+    /** The screen's own corner radius, so a full-screen pane matches the display's rounded corners. */
+    private fun screenCorner(): Float {
+        val r = rootWindowInsets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+        return if (r > 0) r.toFloat() else 40f * d
+    }
+
     /** Returns true while the reveal is animating. */
     private fun drawReveal(c: Canvas, now: Long): Boolean {
         val app = revealApp ?: return false
@@ -2447,12 +2456,17 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         if (alpha <= 0.01f) return false
         val zoom = sOpenAnim == 5
         val dip = sOpenAnim == 2 || sOpenAnim == 4
-        val ms = (if (zoom) 360f else if (dip) 200f else 300f) / speed
+        val ms = (if (zoom) 440f else if (dip) 230f else 340f) / speed
         val t = if (revealing) ((now - revealStart) / ms).coerceIn(0f, 1f) else 1f
         val eased = 1f - (1f - t).pow(3)
+        // The last stretch of every style blends into the color the app starts on, so the switch
+        // to the app lands on (nearly) the same color instead of popping.
+        val appBg = host.appBackground(app)
+        val endT = ((t - (if (zoom) 0.5f else 0.62f)) / (if (zoom) 0.5f else 0.38f)).coerceIn(0f, 1f)
+        val blend = endT * endT * (3f - 2f * endT)
         if (dip) {
-            // Fade: the home screen dips to dark, then the app cuts in.
-            fill.color = Retro.withAlpha(Retro.BG, alpha * eased)
+            // Fade: the home screen fades into the app's own background, then the app appears.
+            fill.color = Retro.withAlpha(appBg, alpha * (t * t * (3f - 2f * t)))
             c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
         } else if (zoom) {
             // Glass zoom: the bubble swells into a frosted pane that fills the screen, the app's
@@ -2462,16 +2476,23 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                 lerp(revealX - r0, 0f, eased), lerp(revealY - r0, 0f, eased),
                 lerp(revealX + r0, width.toFloat(), eased), lerp(revealY + r0, height.toFloat(), eased),
             )
-            val rad = lerp(r0, 40f * d, eased)
+            val rad = lerp(r0, screenCorner(), eased)
             drawGlassPanel(c, zoomRect, rad, alpha)
             fill.color = Retro.withAlpha(revealColor, 0.12f * alpha * eased)
             c.drawRoundRect(zoomRect, rad, rad, fill)
+            // The frosted pane turns into the app's own background...
+            fill.color = Retro.withAlpha(appBg, alpha * blend)
+            c.drawRoundRect(zoomRect, rad, rad, fill)
+            // ...while the icon rides to the middle, swells a little and fades away.
+            val ia = alpha * (1f - blend)
             val cx = lerp(revealX, width / 2f, eased)
             val cy = lerp(revealY, height / 2f - 20f * d, eased)
-            val ir = lerp(24f * d, 46f * d, eased)
-            drawDisc(c, cx, cy, ir, alpha, 0.3f, revealColor, photoGlass)
-            Glyph.drawInside(c, app, cx, cy, ir, alpha, revealColor, 0.3f)
-            val ta = ((t - 0.45f) / 0.55f).coerceIn(0f, 1f) * alpha
+            val ir = lerp(24f * d, 46f * d, eased) * (1f + 0.18f * blend)
+            if (ia > 0.01f) {
+                drawDisc(c, cx, cy, ir, ia, 0.3f, revealColor, photoGlass)
+                Glyph.drawInside(c, app, cx, cy, ir, ia, revealColor, 0.3f)
+            }
+            val ta = ((t - 0.3f) / 0.3f).coerceIn(0f, 1f) * ia
             if (ta > 0f) {
                 datePaint.textAlign = Paint.Align.CENTER
                 datePaint.textSize = 17f * d
@@ -2483,9 +2504,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             }
         } else {
             val maxR = hypot(max(revealX, width - revealX), max(revealY, height - revealY))
-            fill.color = Retro.withAlpha(revealColor, alpha)
+            fill.color = Retro.withAlpha(Retro.blend(revealColor, appBg, blend), alpha)
             c.drawCircle(revealX, revealY, lerp(28f * d, maxR, eased), fill)
-            val ta = ((t - 0.4f) / 0.6f).coerceIn(0f, 1f) * alpha
+            val ta = ((t - 0.35f) / 0.3f).coerceIn(0f, 1f) * alpha * (1f - blend)
             if (ta > 0f && sOpenAnim == 0) {
                 revealPaint.color = Retro.withAlpha(Retro.BG, ta)
                 val shown = TextUtils.ellipsize(app.label, revealPaint, width - 64f * d, TextUtils.TruncateAt.END).toString()
