@@ -158,6 +158,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         arc.onReturned()
         if (wasStopped) {
             wasStopped = false
+            returnedAt = android.os.SystemClock.uptimeMillis()
+            homeIntentSinceReturn = false
             if (!sheet.isOpen && !setup.isShowing) arc.arrive()
         }
         night.update()
@@ -179,11 +181,38 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val now = android.os.SystemClock.uptimeMillis()
+        // After you swipe home, Android sends its own "go home" a moment later, once its animation
+        // finishes. That one isn't you pressing home, so it mustn't cancel or bury an app you just opened.
+        val late = !homeIntentSinceReturn && now - returnedAt < SETTLE_MS
+        homeIntentSinceReturn = true
+        pendingOpen?.let {
+            // An app was waiting for exactly this: open it now.
+            pendingOpen = null
+            mainHandler.removeCallbacks(it)
+            it.run()
+            return
+        }
+        val just = lastLaunched
+        if (just != null && now - lastLaunchedAt < 700L && lastLaunchedWhileSettling) {
+            // Android's late "go home" landed right on top of the app we opened: put the app back.
+            lastLaunched = null
+            repo.launch(just, null, null, noSystemAnimation = true)
+            return
+        }
+        if (late && arc.isOpening) return
         // Home pressed (or swiped) while already home: close whatever is open.
         if (sheet.isOpen) sheet.hide()
         if (setup.isShowing && store.setupDone) setup.hide()
         arc.reset()
     }
+
+    private var returnedAt = 0L
+    private var homeIntentSinceReturn = true
+    private var pendingOpen: Runnable? = null
+    private var lastLaunched: AppEntry? = null
+    private var lastLaunchedAt = 0L
+    private var lastLaunchedWhileSettling = false
 
     override fun onDestroy() {
         getSystemService(LauncherApps::class.java)?.unregisterCallback(appsCallback)
@@ -424,6 +453,24 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     }
 
     override fun openApp(app: AppEntry, bounds: Rect) {
+        val now = android.os.SystemClock.uptimeMillis()
+        // Just came home and Android's late "go home" hasn't arrived yet: wait for it (or a short
+        // deadline) so it can't land on top of this app.
+        val wait = if (homeIntentSinceReturn) 0L else returnedAt + SETTLE_MS - now
+        if (wait > 0L) {
+            pendingOpen?.let { mainHandler.removeCallbacks(it) }
+            val r = Runnable {
+                pendingOpen = null
+                homeIntentSinceReturn = true
+                openApp(app, bounds)
+            }
+            pendingOpen = r
+            mainHandler.postDelayed(r, wait)
+            return
+        }
+        lastLaunched = app
+        lastLaunchedAt = now
+        lastLaunchedWhileSettling = now - returnedAt < SETTLE_MS + 600L
         store.pushRecent(app.key)
         store.bumpLaunch(app.key)
         // Android replaces any opening animation a non-system launcher asks for with its own sideways
@@ -865,6 +912,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         private const val REQ_LOCATION = 43
         /** A wallpaper is being set (kept across a restart caused by new system colors). */
         @Volatile private var wallpaperBusy = false
+        /** How long after coming home Android may still send its own late "go home". */
+        private const val SETTLE_MS = 900L
         private const val REQ_EXPORT = 44
         private const val REQ_IMPORT = 45
     }

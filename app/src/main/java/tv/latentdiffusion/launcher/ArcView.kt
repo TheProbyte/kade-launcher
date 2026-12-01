@@ -982,6 +982,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         }
     }
 
+    /** An app is being opened (its animation is playing or it was just handed to Android). */
+    val isOpening get() = revealing
+
     /** Called when the launcher comes back to the front: never replay the open animation. */
     fun onReturned() {
         if (revealLaunched) clearReveal()
