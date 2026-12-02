@@ -231,6 +231,11 @@ object Updater {
 }
 
 class InstallReceiver : BroadcastReceiver() {
+    companion object {
+        /** Which app the install was for, when it isn't Bloom itself (Vault). */
+        const val EXTRA_APP = "tv.latentdiffusion.launcher.INSTALL_APP"
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -243,7 +248,9 @@ class InstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> Unit
             else -> {
                 val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "unknown error"
-                Toast.makeText(context, "Update didn't install: $msg", Toast.LENGTH_LONG).show()
+                val app = intent.getStringExtra(EXTRA_APP)
+                val what = if (app != null) "$app's update" else "Update"
+                Toast.makeText(context, "$what didn't install: $msg", Toast.LENGTH_LONG).show()
             }
         }
     }

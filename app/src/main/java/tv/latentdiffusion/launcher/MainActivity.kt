@@ -393,6 +393,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         if (store.setupDone) {
             matchWallpaperOnce()
             Updater.check(this, force = false, auto = store.autoUpdate) { f -> offerUpdate(f) }
+            // Vault has no internet of its own: Bloom fetches its updates, and installs them while home is showing.
+            VaultUpdates.installWaiting(this, store)
+            VaultUpdates.check(this, store)
             sayUpdated()
         }
     }

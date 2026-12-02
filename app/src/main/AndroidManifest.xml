@@ -32,6 +32,8 @@
         </intent>
         <!-- Daily Portrait: whether today's pic is in. -->
         <package android:name="com.latentdiffusion.dailyportrait" />
+        <!-- Vault: keeping it up to date (it has no internet of its own). -->
+        <package android:name="com.theprobyte.vault" />
     </queries>
 
     <application

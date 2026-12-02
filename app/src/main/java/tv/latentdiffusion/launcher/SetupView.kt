@@ -1117,6 +1117,10 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         linkRow({ "Check for updates" }, { "Version ${Updater.versionName(context)}" }, "update version new") { actions.checkUpdates(report()) }
         switchRow("Update by itself", { "New builds install on their own while you're in another app, then Bloom says it updated" },
             "update automatic auto install", get = { store.autoUpdate }, set = { store.autoUpdate = it })
+        if (VaultUpdates.installedBuild(context) != null) {
+            switchRow("Keep Vault up to date", { "Vault has no internet, so Bloom fetches its new builds and installs them while you're on the home screen" },
+                "vault password update", get = { store.vaultUpdates }, set = { store.vaultUpdates = it })
+        }
         linkRow({ "Match home wallpaper to the launcher" }, null, "wallpaper sync") { actions.matchWallpaper(report()) }
         group("BACKUP")
         linkRow({ "Save my layout to a file" }, null, "export backup") { saveNames(); actions.exportBackup(report()) }

@@ -180,6 +180,14 @@ class Store(ctx: Context) {
     var autoUpdate: Boolean
         get() = bool("auto_update", false)
         set(v) = setBool("auto_update", v)
+    /** Keep Vault (the password manager) up to date: it has no internet, so Bloom fetches and installs its updates. */
+    var vaultUpdates: Boolean
+        get() = bool("vault_updates", true)
+        set(v) = setBool("vault_updates", v)
+    /** When Bloom last looked for a newer Vault. */
+    var vaultCheckedAt: Long
+        get() = prefs.getLong("vault_checked_at", 0L)
+        set(v) = prefs.edit().putLong("vault_checked_at", v).apply()
     /** The build that last ran, to say "Updated to build N" once after an update. */
     var seenBuild: Long
         get() = prefs.getLong("seen_build", 0L)
