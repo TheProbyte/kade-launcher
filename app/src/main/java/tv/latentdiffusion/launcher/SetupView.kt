@@ -52,6 +52,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun onDone()
         fun settingsChanged()
         fun checkUpdates(report: (String) -> Unit)
+        fun confirmUpdate(f: Updater.Found, report: (String) -> Unit)
         fun matchWallpaper(report: (String) -> Unit)
         fun moveDot()
         fun openHidden()
@@ -129,6 +130,11 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
     private val results = LinearLayout(ctx)
     private val tiles = LinearLayout(ctx)
     private val hubStatus = TextView(ctx)
+    // The updates card on the front page of Settings.
+    private val updTitle = TextView(ctx)
+    private val updSub = TextView(ctx)
+    private val updAction = TextView(ctx)
+    private val updReport: (String) -> Unit = { msg -> refreshUpdateCard(); updSub.text = msg }
 
     // ---------------------------------------------------------------- pages
 
@@ -322,6 +328,37 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         })
         hubCol.addView(bar, lp().apply { topMargin = dp(18) })
 
+        // Updates, right on the front page: one tap checks, and a waiting build says so here.
+        val upd = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(12), dp(12))
+        }
+        cards.add(upd)
+        val updTexts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        updTitle.typeface = Fonts.bodyMedium
+        updTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        updTitle.setTextColor(Retro.INK)
+        updSub.typeface = Fonts.body
+        updSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        updSub.setTextColor(Retro.DIM)
+        updSub.setPadding(0, dp(2), 0, 0)
+        updTexts.addView(updTitle)
+        updTexts.addView(updSub)
+        upd.addView(updTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) })
+        updAction.typeface = Fonts.bodyMedium
+        updAction.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        updAction.setTextColor(Retro.RING[1])
+        updAction.setPadding(dp(10), dp(8), dp(4), dp(8))
+        upd.addView(updAction)
+        upd.setOnClickListener {
+            tick()
+            val f = Updater.found
+            if (f != null && f.build > Updater.build(context)) actions.confirmUpdate(f, updReport) else actions.checkUpdates(updReport)
+        }
+        hubCol.addView(upd, lp().apply { topMargin = dp(10) })
+        refreshUpdateCard()
+
         results.orientation = LinearLayout.VERTICAL
         results.visibility = GONE
         hubCol.addView(results, lp().apply { topMargin = dp(12) })
@@ -348,6 +385,14 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         hubStatus.setPadding(dp(6), dp(22), dp(6), 0)
         hubCol.addView(hubStatus, lp())
         hub.addView(hubCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun refreshUpdateCard() {
+        val now = Updater.build(context)
+        val f = Updater.found?.takeIf { it.build > now }
+        updTitle.text = if (f != null) "Build ${f.build} is ready" else "Updates"
+        updSub.text = if (f != null) "You're on build $now · tap to update" else "Bloom build $now · tap to check for a newer one"
+        updAction.text = if (f != null) "Update" else "Check"
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1066,10 +1111,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         pillRow("Animation", listOf("Calm", "Normal", "Snappy"), "speed motion", get = { store.animSpeed.coerceIn(0, 2) }, set = { store.animSpeed = it })
         pages.last().col.addView(pages.last().status)
 
-        // ---- Backup & updates
+        // ---- Updates & backup
         page(6)
         group()
         linkRow({ "Check for updates" }, { "Version ${Updater.versionName(context)}" }, "update version new") { actions.checkUpdates(report()) }
+        switchRow("Update by itself", { "New builds install on their own while you're in another app, then Bloom says it updated" },
+            "update automatic auto install", get = { store.autoUpdate }, set = { store.autoUpdate = it })
         linkRow({ "Match home wallpaper to the launcher" }, null, "wallpaper sync") { actions.matchWallpaper(report()) }
         group("BACKUP")
         linkRow({ "Save my layout to a file" }, null, "export backup") { saveNames(); actions.exportBackup(report()) }
@@ -1405,6 +1452,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             ringFields[i].setText(store.rawName(i))
         }
         hubStatus.text = "Version ${Updater.versionName(context)} · hold the home screen for the quick menu"
+        refreshUpdateCard()
         applyLook()
         refreshAll()
         hub.scrollTo(0, 0)
@@ -1619,7 +1667,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             Triple("Apps & icons", "Icon style, hidden apps and web apps", 3),
             Triple("Info", "Weather, battery, glucose and music", 4),
             Triple("Gestures & feel", "Swipes, taps, vibration and speed", 5),
-            Triple("Backup & updates", "Save, restore and update Bloom", 6),
+            Triple("Updates & backup", "Get the newest Bloom, save or restore your layout", 6),
         )
     }
 }

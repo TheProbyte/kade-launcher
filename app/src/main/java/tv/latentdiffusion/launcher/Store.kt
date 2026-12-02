@@ -176,6 +176,14 @@ class Store(ctx: Context) {
     var developDay: String
         get() = prefs.getString("develop_day", "") ?: ""
         set(v) = prefs.edit().putString("develop_day", v).apply()
+    /** Install new builds found in the background on its own (when you're away from the home screen). */
+    var autoUpdate: Boolean
+        get() = bool("auto_update", false)
+        set(v) = setBool("auto_update", v)
+    /** The build that last ran, to say "Updated to build N" once after an update. */
+    var seenBuild: Long
+        get() = prefs.getLong("seen_build", 0L)
+        set(v) = prefs.edit().putLong("seen_build", v).apply()
     /** App opened by tapping the weather (a component key), or null = ask. */
     var weatherApp: String?
         get() = prefs.getString("weather_app", null)

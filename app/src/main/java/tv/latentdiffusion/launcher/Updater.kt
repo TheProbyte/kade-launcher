@@ -20,7 +20,9 @@ import java.net.URL
 
 /**
  * Checks this repo's GitHub Releases for a newer build, downloads it, and installs it over itself.
- * The first update asks you to confirm; after that Android lets the launcher update itself quietly.
+ * Bloom declares UPDATE_PACKAGES_WITHOUT_USER_ACTION and installs with USER_ACTION_NOT_REQUIRED, so Android lets
+ * it update itself with no install screen (once "Install unknown apps" is allowed for it). If Android still wants
+ * a tap (an older build doing the installing, or a rule change), InstallReceiver shows the system's screen.
  * Needs the repo's releases to be readable without signing in (a public repo).
  */
 object Updater {
@@ -44,8 +46,21 @@ object Updater {
     private fun versionCode(ctx: Context): Long =
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode
 
-    /** [report] gets a short status line (only when the user asked). */
-    fun check(ctx: Context, force: Boolean, report: ((String) -> Unit)? = null) {
+    /** A newer build on GitHub: its number and where its APK is. */
+    class Found(val build: Long, val url: String)
+
+    /** The newest build seen on the last check, when it's newer than this one (shown in Settings). */
+    @Volatile var found: Found? = null
+        private set
+
+    fun build(ctx: Context): Long = versionCode(ctx)
+
+    /**
+     * Looks for a newer build. Asked for ([report] given): says what it found and hands a newer build to
+     * [onFound] (Settings asks "Update?"). On its own: every few hours; [auto] = download it now and install it
+     * the next time you leave the home screen, otherwise just tell [onFound].
+     */
+    fun check(ctx: Context, force: Boolean, report: ((String) -> Unit)? = null, auto: Boolean = false, onFound: ((Found) -> Unit)? = null) {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences("kade_launcher", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -60,7 +75,8 @@ object Updater {
                 val json = JSONObject(get(LATEST))
                 val remote = json.optString("tag_name").substringAfter("build-").toLongOrNull() ?: 0L
                 if (remote <= versionCode(app)) {
-                    main.post { report?.invoke("You're on the latest version.") }
+                    found = null
+                    main.post { report?.invoke("You're on the latest version (build ${versionCode(app)}).") }
                 } else {
                     val assets = json.getJSONArray("assets")
                     var url: String? = null
@@ -69,15 +85,42 @@ object Updater {
                         if (a.optString("name").endsWith(".apk")) url = a.optString("browser_download_url")
                     }
                     if (url == null) throw IllegalStateException("no apk")
-                    main.post { report?.invoke("Downloading 0.1.$remote…") }
-                    val file = File(app.cacheDir, "update.apk")
-                    download(url, file)
-                    // Asked for: install now. Found on its own: wait until the home screen isn't showing,
-                    // so the launcher never restarts while you're using it.
-                    main.post { if (report != null) install(app, file, report) else pending = file }
+                    val f = Found(remote, url)
+                    found = f
+                    if (report == null && auto) {
+                        // Found on its own with "Update by itself" on: fetch it now, install when you're away from home.
+                        val file = File(app.cacheDir, "update.apk")
+                        download(url, file)
+                        main.post { pending = file }
+                    } else {
+                        main.post {
+                            report?.invoke("Build $remote is ready.")
+                            onFound?.invoke(f)
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 main.post { report?.invoke("Couldn't reach the updates page.") }
+            } finally {
+                busy = false
+            }
+        }.start()
+    }
+
+    /** "Update": downloads [f] and installs it over Bloom, which then restarts by itself. */
+    fun update(ctx: Context, f: Found, report: ((String) -> Unit)? = null) {
+        if (busy) return
+        busy = true
+        val app = ctx.applicationContext
+        val main = Handler(Looper.getMainLooper())
+        report?.invoke("Downloading build ${f.build}…")
+        Thread {
+            try {
+                val file = File(app.cacheDir, "update.apk")
+                download(f.url, file)
+                main.post { install(app, file, report ?: {}) }
+            } catch (e: Exception) {
+                main.post { report?.invoke("The download didn't finish. Try again in a moment.") }
             } finally {
                 busy = false
             }
@@ -151,7 +194,7 @@ object Updater {
                 )
                 session.commit(pending.intentSender)
             }
-            report?.invoke("Installing… the launcher will restart.")
+            report?.invoke("Installing… Bloom restarts by itself in a moment.")
         } catch (e: Exception) {
             report?.invoke("Update failed to install.")
         }

@@ -392,7 +392,26 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         if (setup.isShowing) setup.refreshAll()
         if (store.setupDone) {
             matchWallpaperOnce()
-            Updater.check(this, force = false)
+            Updater.check(this, force = false, auto = store.autoUpdate) { f -> offerUpdate(f) }
+            sayUpdated()
+        }
+    }
+
+    /** Once, right after an update: a quiet "Updated to build N", so a silent update is still noticed. */
+    private fun sayUpdated() {
+        val now = Updater.build(this)
+        val before = store.seenBuild
+        if (before == now) return
+        store.seenBuild = now
+        if (before == 0L || before > now || !::undoPill.isInitialized) return
+        mainHandler.postDelayed({ undoPill.show("Updated to build $now", Retro.RING[1], "OK", 4000L) {} }, 700L)
+    }
+
+    /** Found in the background (not updating by itself): a one-tap pill on the home screen. */
+    private fun offerUpdate(f: Updater.Found) {
+        if (!::undoPill.isInitialized || setup.isShowing) return
+        undoPill.show("Build ${f.build} is ready", Retro.RING[1], "UPDATE", 9000L) {
+            Updater.update(this, f) { m -> toast(m) }
         }
     }
 
@@ -1755,7 +1774,18 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         arc.applySettings()
     }
 
-    override fun checkUpdates(report: (String) -> Unit) = Updater.check(this, force = true, report = report)
+    override fun checkUpdates(report: (String) -> Unit) = Updater.check(this, force = true, report = report) { f -> confirmUpdate(f, report) }
+
+    /** "Check for updates" found one: one confirm, then it downloads, installs and restarts on its own. */
+    override fun confirmUpdate(f: Updater.Found, report: (String) -> Unit) {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Update Bloom?")
+            .setMessage("Build ${f.build} is out (you're on build ${Updater.build(this)}). Bloom downloads it, installs it and restarts by itself. " +
+                "Your layout and settings stay as they are.")
+            .setPositiveButton("Update") { _, _ -> Updater.update(this, f, report) }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
 
     override fun matchWallpaper(report: (String) -> Unit) {
         syncWallpaper(force = true) { ok ->
