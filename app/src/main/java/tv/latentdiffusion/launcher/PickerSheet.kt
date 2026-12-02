@@ -173,8 +173,14 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                 val q = search.text.toString()
                 val timer = if (mode == Mode.SEARCH) SearchSmarts.timerSeconds(q) else null
                 val first = filtered.firstOrNull()
+                val sum = if (mode == Mode.SEARCH && first == null) Calc.answer(q) else null
                 if (timer != null) startTimer(timer)
-                else if (first != null) choose(first) else if (mode == Mode.SEARCH) webSearch(q)
+                else if (first != null) choose(first)
+                else if (sum != null) {
+                    // Math with no app match: Go copies the answer.
+                    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("result", sum.copy))
+                    hide()
+                } else if (mode == Mode.SEARCH) webSearch(q)
                 true
             } else {
                 false
@@ -596,10 +602,9 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                 hide()
             }
         }
-        Calc.eval(needle)?.let { v ->
-            val text = Calc.format(v)
-            extraRow("MATH · TAP TO COPY", "= $text", Retro.RING[1]) {
-                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("result", text))
+        Calc.answer(q)?.let { ans ->
+            extraRow("MATH · TAP TO COPY", ans.text, Retro.RING[1]) {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("result", ans.copy))
                 hide()
             }
         }
