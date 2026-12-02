@@ -100,10 +100,50 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
     private var running = false
     @Volatile private var busy = false
     private val loop = Runnable { refresh() }
-    /** Dexcom rejected the login: stop asking (repeated failures can lock the account) until it's re-entered. */
-    @Volatile var authFailed = false
-        private set
+    /**
+     * Dexcom turned the sign-in down twice in a row: no more automatic tries (each one can lengthen a lockout)
+     * until it's retried by hand or signed in again. Kept across updates, so a restart doesn't knock again.
+     */
+    val authFailed get() = store.dexcomPaused
     private var failures = 0
+    /**
+     * After a first "wrong password", when to try once more by itself. Dexcom gives that same answer during a
+     * temporary lockout (too many sign-ins), which clears after 10–15 quiet minutes.
+     */
+    @Volatile var retryAt: Long = 0L
+        private set
+
+    init {
+        // An update restarts the app: carry on with the same Dexcom session and show the last reading right away,
+        // instead of signing in again (frequent sign-ins are what get an account locked).
+        session = Secret.decrypt(store.dexcomSession)
+        restoreLast()
+        if (store.dexcomStrikes > 0 && !store.dexcomPaused) retryAt = store.dexcomLoginAt + COOL_OFF
+    }
+
+    private fun restoreLast() {
+        val o = try { JSONObject(store.dexcomLast ?: return) } catch (e: Exception) { return }
+        val at = o.optLong("at")
+        if (!o.has("v") || System.currentTimeMillis() - at > 24L * 3600_000L) return
+        value = o.getInt("v")
+        trend = o.optString("t")
+        takenAt = at
+        val h = o.optJSONArray("h") ?: return
+        history = (0 until h.length() / 2).map { h.getLong(2 * it) to h.getInt(2 * it + 1) }
+    }
+
+    private fun saveLast() {
+        val v = value
+        if (v == null) { store.dexcomLast = null; return }
+        val h = JSONArray()
+        for ((t, g) in history) { h.put(t); h.put(g) }
+        store.dexcomLast = JSONObject().put("v", v).put("t", trend).put("at", takenAt).put("h", h).toString()
+    }
+
+    private fun forgetSession() {
+        session = null
+        store.dexcomSession = null
+    }
 
     /**
      * The sensor sends a reading every 5 minutes; ask just after the next one should land
@@ -113,6 +153,12 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
         main.removeCallbacks(loop)
         if (!running || authFailed) return
         val now = System.currentTimeMillis()
+        // Not allowed to sign in yet (cooling off after a "no", or a sign-in moments ago): wait for that first.
+        val gate = maxOf(retryAt, if (session == null) store.dexcomLoginAt + LOGIN_GAP else 0L)
+        if (gate > now) {
+            main.postDelayed(loop, maxOf(15_000L, gate - now + 1_000L))
+            return
+        }
         if (failures > 0) {
             // Offline or Dexcom down: back off (2, 4, 8… up to 15 minutes) instead of hammering it.
             main.postDelayed(loop, minOf(15L * 60 * 1000, 60_000L shl minOf(failures, 4)))
@@ -144,16 +190,36 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
 
     /** A new login was entered: allowed to try again. */
     fun credentialsChanged() {
-        authFailed = false
+        clearStrikes()
+        store.dexcomLoginAt = 0L
+        store.dexcomAccount = null
         failures = 0
-        session = null
+        forgetSession()
+    }
+
+    /** "Try again" after Dexcom turned it down: same saved login, one fresh attempt now. */
+    fun tryAgain(report: ((String) -> Unit)? = null) {
+        clearStrikes()
+        store.dexcomLoginAt = 0L
+        failures = 0
+        refresh(report)
+    }
+
+    private fun clearStrikes() {
+        store.dexcomStrikes = 0
+        store.dexcomPaused = false
+        retryAt = 0L
     }
 
     fun signOut() {
         store.dexcomUser = null
         store.dexcomPass = null
-        session = null
+        store.dexcomAccount = null
+        store.dexcomLast = null
+        clearStrikes()
+        forgetSession()
         value = null
+        history = emptyList()
         lastError = null
         onChange()
     }
@@ -167,17 +233,38 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
                 fetch()
                 lastError = null
                 failures = 0
+                if (store.dexcomStrikes != 0 || retryAt != 0L) clearStrikes()
+                saveLast()
                 val v = value
                 if (v == null) "Signed in to Dexcom, but there's no reading from the last 24 hours. Check that Share is on in her Dexcom app."
                 else "Connected: $v mg/dL ${arrow(trend)}"
+            } catch (e: TooSoon) {
+                // Not an error: just holding off so sign-ins don't pile up. scheduleNext waits for the right moment.
+                "Waiting until ${clock(System.currentTimeMillis() + e.waitMs)} before signing in to Dexcom again."
             } catch (e: Exception) {
                 lastError = e.message ?: "couldn't reach Dexcom"
-                failures++
                 if ((lastError ?: "").startsWith("wrong")) {
-                    authFailed = true
-                    "Dexcom didn't accept that login. Try her Dexcom username instead of her email (or the other way round); " +
-                        "a phone number needs +1 in front. Share must be on with at least one follower."
+                    forgetSession()
+                    store.dexcomAccount = null
+                    val strikes = store.dexcomStrikes + 1
+                    store.dexcomStrikes = strikes
+                    if (strikes >= 2) {
+                        store.dexcomPaused = true
+                        retryAt = 0L
+                        "Dexcom turned the login down twice, so Bloom stopped trying. If her password changed, sign out and connect with the new one; " +
+                            "if not, wait 15 minutes and tap Try again."
+                    } else {
+                        retryAt = System.currentTimeMillis() + COOL_OFF
+                        "Dexcom said the password was wrong. It says that during a short lockout too, so Bloom will try once more at ${clock(retryAt)}." +
+                            (if (report != null) " If you just typed it in, check it: her Dexcom username, email, or phone with +1 in front." else "")
+                    }
+                } else if ((lastError ?: "").startsWith("locked")) {
+                    // Dexcom said outright that it's locked: any try now only extends it.
+                    forgetSession()
+                    retryAt = System.currentTimeMillis() + LOCK_WAIT
+                    "Dexcom has locked sign-ins for a while (too many tries). Bloom will leave it alone and try again at ${clock(retryAt)}."
                 } else {
+                    failures++
                     "Dexcom: $lastError"
                 }
             } finally {
@@ -196,23 +283,39 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
         try {
             readLatest()
         } catch (e: SessionExpired) {
+            forgetSession()
             login()
             readLatest()
         }
     }
 
     private class SessionExpired : Exception()
+    private class TooSoon(val waitMs: Long) : Exception()
 
+    /**
+     * Signs in, at most once every [LOGIN_GAP] and never while cooling off after a "no". Dexcom locks an account
+     * for a while when it sees too many sign-ins, and then answers "wrong password" even when it's right.
+     */
     private fun login() {
         val user = store.dexcomUser ?: throw IllegalStateException("not signed in")
         val pass = Secret.decrypt(store.dexcomPass) ?: throw IllegalStateException("password unreadable, sign in again")
-        val accountId = unquote(post("General/AuthenticatePublisherAccount", JSONObject()
+        val now = System.currentTimeMillis()
+        val wait = maxOf(retryAt, store.dexcomLoginAt + LOGIN_GAP) - now
+        if (wait > 0) throw TooSoon(wait)
+        store.dexcomLoginAt = now
+        val accountId = store.dexcomAccount ?: unquote(post("General/AuthenticatePublisherAccount", JSONObject()
             .put("accountName", user).put("password", pass).put("applicationId", APP_ID).toString()))
         val s = unquote(post("General/LoginPublisherAccountById", JSONObject()
             .put("accountId", accountId).put("password", pass).put("applicationId", APP_ID).toString()))
         if (s.isBlank() || s == NULL_ID) throw IllegalStateException("sign-in failed")
+        if (accountId.isNotBlank() && accountId != NULL_ID) store.dexcomAccount = accountId
         session = s
+        store.dexcomSession = try { Secret.encrypt(s) } catch (e: Exception) { null }
     }
+
+    private fun clock(ms: Long): String =
+        java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+            .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a"))
 
     private fun read(minutes: Int, count: Int): JSONArray {
         val q = "?sessionId=" + URLEncoder.encode(session, "UTF-8") + "&minutes=$minutes&maxCount=$count"
@@ -260,6 +363,8 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
                 val codeName = try { JSONObject(text).optString("Code") } catch (e: Exception) { "" }
                 throw IllegalStateException(when {
                     codeName.contains("Session") -> "Session expired"
+                    codeName.contains("MaxAttempts", ignoreCase = true) || codeName.contains("Locked", ignoreCase = true) ->
+                        "locked for a while after too many sign-ins ($codeName)"
                     codeName.contains("Password") || codeName.contains("AccountNotFound") -> "wrong username or password ($codeName)"
                     codeName.isNotEmpty() -> codeName + (try { ": " + JSONObject(text).optString("Message") } catch (e: Exception) { "" })
                     else -> "HTTP $code"
@@ -278,6 +383,12 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
         private const val APP_ID = "d89443d2-327c-4a6f-89e5-496bbb0317db"
         private const val NULL_ID = "00000000-0000-0000-0000-000000000000"
         private val FALLING = setOf("SingleDown", "DoubleDown", "6", "7")
+        /** The shortest time between two sign-ins. With the session kept across updates, real sign-ins are rare. */
+        private const val LOGIN_GAP = 10L * 60 * 1000
+        /** How long to leave Dexcom alone after a "wrong password" before the one automatic retry. */
+        private const val COOL_OFF = 20L * 60 * 1000
+        /** How long to wait when Dexcom says outright that sign-ins are locked. */
+        private const val LOCK_WAIT = 45L * 60 * 1000
 
         fun arrow(trend: String): String = when (trend) {
             "DoubleUp", "1" -> "⇈"

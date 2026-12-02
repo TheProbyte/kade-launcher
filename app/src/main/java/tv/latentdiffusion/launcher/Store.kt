@@ -9,7 +9,10 @@ class Store(ctx: Context) {
     /** Goes up by one on every change, so views can keep a cheap snapshot and refresh it only when needed. */
     var version = 0
         private set
-    private val changeListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> version++ }
+    private val changeListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+        // Dexcom bookkeeping (session, last reading) changes every few minutes and never affects the layout.
+        if (k?.startsWith("dexcom_") != true) version++
+    }
     init { prefs.registerOnSharedPreferenceChangeListener(changeListener) }
 
     private fun bool(key: String, def: Boolean) = prefs.getBoolean(key, def)
@@ -185,6 +188,30 @@ class Store(ctx: Context) {
     var dexcomPass: String?
         get() = prefs.getString("dexcom_pass", null)
         set(v) = put("dexcom_pass", v)
+    /** The Dexcom session (encrypted), kept so an update or restart doesn't have to sign in again. */
+    var dexcomSession: String?
+        get() = prefs.getString("dexcom_session", null)
+        set(v) = put("dexcom_session", v)
+    /** Dexcom's id for the account, so signing in again is one request instead of two. */
+    var dexcomAccount: String?
+        get() = prefs.getString("dexcom_account", null)
+        set(v) = put("dexcom_account", v)
+    /** The last reading and its graph (JSON), shown right away after a restart. */
+    var dexcomLast: String?
+        get() = prefs.getString("dexcom_last", null)
+        set(v) = put("dexcom_last", v)
+    /** When Bloom last tried to sign in to Dexcom (ms), so sign-ins can't pile up. */
+    var dexcomLoginAt: Long
+        get() = prefs.getLong("dexcom_login_at", 0L)
+        set(v) = prefs.edit().putLong("dexcom_login_at", v).apply()
+    /** Sign-ins Dexcom turned down in a row. */
+    var dexcomStrikes: Int
+        get() = int("dexcom_strikes", 0)
+        set(v) = setInt("dexcom_strikes", v)
+    /** Turned down twice: no more automatic tries until it's retried by hand or signed in again. */
+    var dexcomPaused: Boolean
+        get() = bool("dexcom_paused", false)
+        set(v) = setBool("dexcom_paused", v)
 
     // Gestures and layout
     var swipeDownShade: Boolean
