@@ -1061,7 +1061,8 @@ class HomePieces(private val view: View, private val env: Env) {
     private var clockPrev = ""
     private var clockRollAt = 0L
 
-    private fun drawClock(c: Canvas, base: Float, color: Int, a: Float, w: Float): Boolean {
+    /** Notices the minute changing (before layout, so the width can ease over too). */
+    private fun noteClock() {
         val time = timeStr
         if (time != clockShown) {
             if (clockShown.isNotEmpty()) {
@@ -1070,6 +1071,37 @@ class HomePieces(private val view: View, private val env: Env) {
             }
             clockShown = time
         }
+    }
+
+    /** 0→1 over a roll; 1 when the clock is still. */
+    private fun clockRoll(): Float =
+        if (clockPrev.isEmpty()) 1f else ((frameNow - clockRollAt) / ROLL_MS.toFloat()).coerceIn(0f, 1f)
+
+    /**
+     * The clock's halo at [f] of its strength. Android doesn't fade a see-through shadow with the text's
+     * alpha, so a rolling digit fading out kept its full dark halo (a smudge sliding up) and the incoming
+     * one's halo showed up before the digit did.
+     */
+    private fun clockHalo(f: Float) {
+        if (shadowS <= 0.01f) return
+        clockPaint.setShadowLayer(9f * d, 0f, 1.5f * d, Retro.withAlpha(Retro.BG, min(0.8f, shadowS * 1.5f) * f.coerceIn(0f, 1f)))
+    }
+
+    /**
+     * Where digit [i] of [s] sits when the whole time is drawn in one go (kerning included), so the
+     * digits drawn one by one during a roll land exactly where the still clock puts them: no nudge at the end.
+     */
+    private fun xAt(s: String, i: Int): Float = clockPaint.getRunAdvance(s, 0, s.length, 0, s.length, false, i)
+
+    /** The same for the other clock faces' paint. */
+    private fun faceHalo(f: Float) {
+        if (shadowS <= 0.01f) return
+        faceText.setShadowLayer(8f * d, 0f, 1f * d, Retro.withAlpha(Retro.BG, min(0.8f, shadowS * 1.5f) * f.coerceIn(0f, 1f)))
+    }
+
+    private fun drawClock(c: Canvas, base: Float, color: Int, a: Float, w: Float): Boolean {
+        noteClock()
+        val time = timeStr
         clockPaint.color = Retro.withAlpha(color, a)
         val el = frameNow - clockRollAt
         if (clockPrev.isEmpty() || el >= ROLL_MS) {
@@ -1079,33 +1111,43 @@ class HomePieces(private val view: View, private val env: Env) {
         clockPaint.getFontMetrics(fm)
         val h = -fm.ascent * 0.92f
         val n = max(time.length, clockPrev.length)
+        // Digits that stay put are drawn outside the clip, so their halo is never cut off mid-roll
+        // (it used to pop back in when the minute finished).
+        for (k in 0 until n) {
+            val ni = k - (n - time.length)
+            val oi = k - (n - clockPrev.length)
+            if (ni >= 0 && oi >= 0 && time[ni] == clockPrev[oi]) c.drawText(time, ni, ni + 1, xAt(time, ni), base, clockPaint)
+        }
+        // Rolling digits stay inside the clock's band, with room for their halo.
+        val pad = if (shadowS > 0.01f) 12f * d else 0f
         c.save()
-        c.clipRect(-12f * d, base + fm.ascent - 2f * d, w + 80f * d, base + fm.descent)
+        c.clipRect(-12f * d - pad, base + fm.ascent - 2f * d - pad, w + 80f * d, base + fm.descent + pad)
         for (k in 0 until n) {
             // Line both times up on the right, so "9:59" → "10:00" rolls the right digits.
             val ni = k - (n - time.length)
             val oi = k - (n - clockPrev.length)
             val nc = if (ni >= 0) time[ni] else ' '
             val oc = if (oi >= 0) clockPrev[oi] else ' '
-            val nx = if (ni >= 0) clockPaint.measureText(time, 0, ni) else 0f
-            val ox = if (oi >= 0) clockPaint.measureText(clockPrev, 0, oi) else 0f
-            if (nc == oc) {
-                if (ni >= 0) c.drawText(time, ni, ni + 1, nx, base, clockPaint)
-                continue
-            }
+            if (nc == oc) continue
+            val nx = if (ni >= 0) xAt(time, ni) else 0f
+            val ox = if (oi >= 0) xAt(clockPrev, oi) else 0f
             val delay = (n - 1 - k) * 90L
             val t = ((el - delay) / 430f).coerceIn(0f, 1f)
             val e = easeOutBack(t)
             if (oi >= 0 && oc != ' ') {
                 clockPaint.color = Retro.withAlpha(color, a * (1f - t))
+                clockHalo(1f - t)
                 c.drawText(clockPrev, oi, oi + 1, ox, base - h * e, clockPaint)
             }
             if (ni >= 0 && nc != ' ') {
-                clockPaint.color = Retro.withAlpha(color, a * min(1f, t * 1.6f))
+                val ia = min(1f, t * 1.6f)
+                clockPaint.color = Retro.withAlpha(color, a * ia)
+                clockHalo(ia)
                 c.drawText(time, ni, ni + 1, nx, base + h * (1f - e), clockPaint)
             }
             clockPaint.color = Retro.withAlpha(color, a)
         }
+        clockHalo(1f)
         c.restore()
         return true
     }
@@ -1144,10 +1186,14 @@ class HomePieces(private val view: View, private val env: Env) {
                 if (t >= 1f) lv.lay2 = null
                 if (t < 1f && old != null) {
                     faceText.color = Retro.withAlpha(color, a * (1f - e))
+                    faceHalo(1f - e)
                     c.save(); c.translate(0f, -10f * d * e); old.draw(c); c.restore()
                 }
-                faceText.color = Retro.withAlpha(color, a * (if (old != null && t < 1f) e else 1f))
+                val na = if (old != null && t < 1f) e else 1f
+                faceText.color = Retro.withAlpha(color, a * na)
+                faceHalo(na)
                 c.save(); c.translate(0f, 10f * d * (1f - (if (old != null) e else 1f))); lay.draw(c); c.restore()
+                faceHalo(1f)
                 return t < 1f && old != null
             }
             HomeWidgets.FACE_DIAL -> {
@@ -1225,9 +1271,12 @@ class HomePieces(private val view: View, private val env: Env) {
                     if (before != now && t < 1f && lv.changedAt > 0L) {
                         val e = easeOutBack(t)
                         faceText.color = Retro.withAlpha(color, a * (1f - t))
+                        faceHalo(1f - t)
                         c.drawText(before, x0 + (cw - faceText.measureText(before)) / 2f, base - ch * 0.6f * e, faceText)
                         faceText.color = Retro.withAlpha(color, a * min(1f, t * 1.6f))
+                        faceHalo(min(1f, t * 1.6f))
                         c.drawText(now, x0 + (cw - faceText.measureText(now)) / 2f, base + ch * 0.6f * (1f - e), faceText)
+                        faceHalo(1f)
                         moving = true
                     } else {
                         faceText.color = Retro.withAlpha(color, a)
@@ -1294,7 +1343,14 @@ class HomePieces(private val view: View, private val env: Env) {
                 clockPaint.typeface = if (p.font == 0) Fonts.clock(cf) else face(p, Fonts.displayBig)
                 clockPaint.textSize = (if (idx == 1 || idx == 3) 76f else 88f) * d
                 val asc = clockPaint.textSize * 0.74f
-                lv.nw = clockPaint.measureText(timeStr)
+                noteClock()
+                // "9:59" → "10:00" is wider: ease the width (and the shade behind it) over with the roll instead of jumping.
+                val newW = clockPaint.measureText(timeStr)
+                val r = clockRoll()
+                lv.nw = if (r < 1f) {
+                    val oldW = clockPaint.measureText(clockPrev)
+                    oldW + (newW - oldW) * easeOut(min(1f, r * 1.6f))
+                } else newW
                 lv.nh = asc + 2f * d
                 if (c != null) return drawClock(c, asc, color, a, lv.nw)
                 return false

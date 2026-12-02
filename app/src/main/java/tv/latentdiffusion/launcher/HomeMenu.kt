@@ -47,6 +47,8 @@ class HomeMenu(private val view: View, private val env: Env) {
     private val openP = Spring(0f, 380f, 0.7f)
     private val hlY = Spring(0f, 700f, 0.82f)
     private val hlA = Spring(0f, 520f, 1f)
+    /** "SLIDE TO PICK": fades out when you let go instead of vanishing. */
+    private val hintA = Spring(0f, 160f, 1f)
     private val toggleP = Array(3) { Spring(0f, 420f, 0.62f) }
     private val togglePress = Array(3) { Spring(0f, 600f, 0.5f) }
 
@@ -86,6 +88,7 @@ class HomeMenu(private val view: View, private val env: Env) {
         openP.snap(0f)
         openP.to(1f)
         hlA.snap(0f)
+        hintA.snap(1f)
         for (i in 0..2) toggleP[i].snap(if (toggleOn(i)) 1f else 0f)
         layout()
         view.invalidate()
@@ -95,6 +98,7 @@ class HomeMenu(private val view: View, private val env: Env) {
         if (!isOpen) return
         isOpen = false
         sliding = false
+        hintA.to(0f)
         hover = NONE
         hlA.to(0f)
         openP.to(0f)
@@ -157,6 +161,7 @@ class HomeMenu(private val view: View, private val env: Env) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 sliding = false
+                hintA.to(0f)
                 val h = at(e.x, e.y)
                 if (h == OUTSIDE) {
                     // A tap outside just closes it (and does nothing else).
@@ -191,6 +196,7 @@ class HomeMenu(private val view: View, private val env: Env) {
                 for (t in togglePress) t.to(0f)
                 if (sliding) {
                     sliding = false
+                    hintA.to(0f)
                     // Slid onto something and let go: do it. Let go where you started: stay open for a tap.
                     if (slid && h >= 0) pick(h) else { hover = NONE; moveHighlight(NONE) }
                 } else if (h >= 0 && h == downAt) {
@@ -204,6 +210,7 @@ class HomeMenu(private val view: View, private val env: Env) {
             MotionEvent.ACTION_CANCEL -> {
                 swallowing = false
                 sliding = false
+                hintA.to(0f)
                 downAt = NONE
                 for (t in togglePress) t.to(0f)
                 moveHighlight(NONE)
@@ -242,6 +249,7 @@ class HomeMenu(private val view: View, private val env: Env) {
         moving = openP.step(dt, now) or moving
         moving = hlY.step(dt, now) or moving
         moving = hlA.step(dt, now) or moving
+        moving = hintA.step(dt, now) or moving
         for (s in toggleP) moving = s.step(dt, now) or moving
         for (s in togglePress) moving = s.step(dt, now) or moving
         val p = openP.value
@@ -262,8 +270,9 @@ class HomeMenu(private val view: View, private val env: Env) {
         small.textSize = 11f * d
         small.color = Retro.withAlpha(Retro.DIM, a)
         c.drawText("HOME", rect.left + 20f * d, rect.top + 24f * d, small)
-        if (sliding) {
-            small.color = Retro.withAlpha(Retro.FAINT, a)
+        val hA = hintA.value.coerceIn(0f, 1f)
+        if (hA > 0.01f) {
+            small.color = Retro.withAlpha(Retro.FAINT, a * hA)
             val hint = "SLIDE TO PICK"
             c.drawText(hint, rect.right - 20f * d - small.measureText(hint), rect.top + 24f * d, small)
         }
