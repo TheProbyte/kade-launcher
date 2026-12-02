@@ -82,6 +82,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         val glance: Glance
         val glucose: Glucose
         fun openGlucoseApp()
+        /** Today's Daily Portrait status, and opening its camera. */
+        fun portraitToday(): DailyPortrait.Today?
+        fun openPortrait()
         fun slotFolder(ring: Int, slot: Int): FolderInfo?
         fun editFolder(ring: Int, slot: Int)
         fun expandShade()
@@ -928,6 +931,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                         act == "weather" -> host.openWeather()
                         act == "clock" -> host.openClock()
                         act == "glucose" -> host.openGlucoseApp()
+                        act == "portrait" -> host.openPortrait()
                         act.startsWith("note:") -> host.notice(act.substring(5))
                         else -> host.pieceAction(act)
                     }
@@ -2147,6 +2151,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         override fun showBattery() = sShowBattery
         override fun showMusic() = sShowMusic
         override fun glucoseOn() = sGlucoseOn
+        override fun portrait(): DailyPortrait.Today? = host.portraitToday()
         override fun glucoseColor(v: Int?): Int = this@ArcView.glucoseColor(v)
         override fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float) = drawGlassPanel(c, r, rad, a)
         override fun glassPath(c: Canvas, path: android.graphics.Path, bounds: RectF, a: Float) = drawGlassPath(c, path, bounds, a)

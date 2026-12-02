@@ -623,6 +623,16 @@ class WidgetBar(
             HomeWidgets.NEXT_EVENT -> optRow("Show", listOf("Next one", "Next two", "Next three"), o.optInt("n", 1) - 1) { v -> o.put("n", v + 1) }
             HomeWidgets.WEEK -> optRow("Starts on", HomeWidgets.WEEK_STARTS.toList(), o.optInt("start", 0)) { v -> o.put("start", v) }
             HomeWidgets.MOON -> optRow("Show", listOf("With its name", "Just the moon"), if (o.optBoolean("label", true)) 0 else 1) { v -> o.put("label", v == 0) }
+            HomeWidgets.PORTRAIT -> {
+                optRow("Once it's in", listOf("Hide", "Show the day"), if (o.optBoolean("done", false)) 1 else 0) { v -> o.put("done", v == 1) }
+                optRow("Remind me when I come home", DailyPortrait.NUDGE_NAMES.toList(),
+                    DailyPortrait.NUDGE_HOURS.indexOf(o.optInt("nudge", 0)).coerceAtLeast(0)) { v -> o.put("nudge", DailyPortrait.NUDGE_HOURS[v]) }
+                body.addView(note("A small note slides up when you come home after that time and today's pic isn't in. Tap it for the camera."))
+            }
+            HomeWidgets.GLUCOSE, HomeWidgets.GLUCOSE_GRAPH -> {
+                optRow("Glass shows it", listOf("Off", "When high or low"), if (o.optBoolean("tint", false)) 1 else 0) { v -> o.put("tint", v == 1) }
+                body.addView(note("With a Pill or Glass backing, it warms amber when you're high and turns red when you're low, so you can tell at a glance."))
+            }
             HomeWidgets.DIVIDER -> {
                 optRow("Line", HomeWidgets.DIVIDER_LINES.toList(), o.optInt("line", 0)) { v -> o.put("line", v) }
                 optRow("Weight", HomeWidgets.DIVIDER_WEIGHTS.toList(), o.optInt("weight", 1)) { v -> o.put("weight", v) }
@@ -1141,7 +1151,8 @@ class WidgetBar(
 
     companion object {
         private val OPTION_KINDS = setOf(HomeWidgets.CLOCK, HomeWidgets.NEXT_EVENT, HomeWidgets.WEEK, HomeWidgets.MOON,
-            HomeWidgets.DIVIDER, HomeWidgets.STEPS, HomeWidgets.TEXT, HomeWidgets.BUTTONS)
+            HomeWidgets.DIVIDER, HomeWidgets.STEPS, HomeWidgets.TEXT, HomeWidgets.BUTTONS, HomeWidgets.PORTRAIT,
+            HomeWidgets.GLUCOSE, HomeWidgets.GLUCOSE_GRAPH)
         private val TINTED = setOf(HomeWidgets.BATTERY, HomeWidgets.GLUCOSE_GRAPH, HomeWidgets.BUTTONS, HomeWidgets.DIVIDER)
     }
 }

@@ -38,6 +38,8 @@ class HomePieces(private val view: View, private val env: Env) {
         fun showBattery(): Boolean
         fun showMusic(): Boolean
         fun glucoseOn(): Boolean
+        /** Today's Daily Portrait status (null: not installed, or not known yet). */
+        fun portrait(): DailyPortrait.Today?
         fun glucoseColor(v: Int?): Int
         fun glassPanel(c: Canvas, r: RectF, rad: Float, a: Float)
         /** Glass in any shape (two pills flowing into one). */
@@ -128,6 +130,7 @@ class HomePieces(private val view: View, private val env: Env) {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fm = Paint.FontMetrics()
     private val tmp = RectF()
+    private val tmp2 = RectF()
     private val back = RectF()
     private val drop = Path()
     private val arc = RectF()
@@ -257,6 +260,7 @@ class HomePieces(private val view: View, private val env: Env) {
                 if (lv.offX != 0f || lv.offY != 0f) c.translate(lv.offX, lv.offY)
                 if (k != 1f) c.scale(k, k, b.centerX(), b.centerY())
                 val sh = if (g != 0) groupShade(c, p, lv, alpha) else backing(c, p, lv, alpha)
+                if ((p.type == HomeWidgets.GLUCOSE || p.type == HomeWidgets.GLUCOSE_GRAPH) && p.opt.optBoolean("tint", false)) glucoseGlass(c, list, p, lv, g, alpha)
                 if (sh > 0.01f) setShadows(sh)
                 c.translate(inner.left, inner.top)
                 when (lv.rot) {
@@ -398,6 +402,34 @@ class HomePieces(private val view: View, private val env: Env) {
     }
 
     /** Pieces in a plain group keep their own soft shade. */
+    /**
+     * "Glass shows it": the pill this glucose sits in (or the whole joined pill) warms amber when
+     * high and turns red when low, gently breathing when it's urgent.
+     */
+    private fun glucoseGlass(c: Canvas, list: List<Piece>, p: Piece, lv: Live, g: Int, a: Float) {
+        val lead = if (g != 0) leader(list, g) else p
+        if (lead == null || lead.style == 0 || !env.glucoseOn()) return
+        val gl = env.glucose
+        val v = gl.value ?: return
+        if ((System.currentTimeMillis() - gl.takenAt) / 60000L >= 15) return
+        val col = env.glucoseColor(v)
+        if (col == Retro.INK) return
+        val low = col == Retro.RETRO_RING[3]
+        var k = if (low) 0.26f else 0.18f
+        if (gl.urgent) {
+            val ph = (frameNow % 1600L) / 1600f
+            k *= 0.7f + 0.6f * (0.5f - 0.5f * cos(ph * 2.0 * Math.PI).toFloat())
+            urgent = true
+        }
+        if (g != 0 && groupBox(list, g, tmp2)) Unit else tmp2.set(lv.box)
+        val rad = min(tmp2.height() / 2f, 24f * d * lead.scale.coerceIn(0.7f, 1.6f))
+        fill.color = Retro.withAlpha(col, k * a)
+        c.drawRoundRect(tmp2, rad, rad, fill)
+        stroke.color = Retro.withAlpha(col, 0.5f * a)
+        stroke.strokeWidth = 1.2f * d
+        c.drawRoundRect(tmp2, rad, rad, stroke)
+    }
+
     private fun groupShade(c: Canvas, p: Piece, lv: Live, a: Float): Float {
         val list = pieces ?: return 0f
         val lead = leader(list, backGroup(p, lv)) ?: return 0f
@@ -669,6 +701,40 @@ class HomePieces(private val view: View, private val env: Env) {
                     c.drawRoundRect(tmp, 1.5f * d, 1.5f * d, fill)
                     small.color = Retro.withAlpha(tint(p, Retro.DIM), a)
                     c.drawText(pct, bw + 9f * d, bh - 0.5f * d, small)
+                }
+            }
+            HomeWidgets.PORTRAIT -> {
+                val t = env.portrait() ?: return placeholder(c, p, lv, a, "Daily Portrait")
+                val showDone = p.opt.optBoolean("done", false)
+                if (t.done && !showDone) return placeholder(c, p, lv, a, "Today's portrait (it's in)")
+                style(text, p, Fonts.body, 15f * d)
+                val txt = cased(p, when {
+                    t.taken -> "Day ${"%,d".format(t.dayNumber)}"
+                    t.skipped -> "Skipped today"
+                    else -> "No portrait yet"
+                })
+                val r = 5.2f * d
+                val cy = 9f * d
+                val tx = 2f * r + 8f * d
+                lv.nw = tx + text.measureText(txt)
+                lv.nh = 17f * d
+                if (c != null) {
+                    // A little lens: open while it's waiting (warmer once it's getting late), filled in once it's in.
+                    val hour = java.time.LocalTime.now().hour
+                    val nudge = p.opt.optInt("nudge", 0)
+                    val late = !t.done && nudge > 0 && hour >= nudge
+                    val ring = when {
+                        t.taken -> Retro.RETRO_RING[2]
+                        late -> Retro.RETRO_RING[1]
+                        else -> tint(p, Retro.DIM)
+                    }
+                    stroke.color = Retro.withAlpha(ring, a)
+                    stroke.strokeWidth = 1.6f * d
+                    c.drawCircle(r, cy, r, stroke)
+                    fill.color = Retro.withAlpha(ring, a * (if (t.taken) 1f else 0.85f))
+                    c.drawCircle(r, cy, if (t.taken) r * 0.55f else r * 0.28f, fill)
+                    text.color = Retro.withAlpha(tint(p, Retro.INK), a * (if (t.done) 0.7f else 1f))
+                    c.drawText(txt, tx, 14f * d, text)
                 }
             }
             HomeWidgets.GLUCOSE -> {
@@ -1866,6 +1932,7 @@ class HomePieces(private val view: View, private val env: Env) {
         }
         return when (p.type) {
             HomeWidgets.BATTERY -> "battery"
+            HomeWidgets.PORTRAIT -> "portrait"
             HomeWidgets.NEXT_EVENT -> PieceData.upcoming(1).firstOrNull()?.let { "day:${it.day()}" } ?: "day:${java.time.LocalDate.now()}"
             HomeWidgets.PLAYER -> "open"
             HomeWidgets.WEATHER_DETAIL -> "weather"

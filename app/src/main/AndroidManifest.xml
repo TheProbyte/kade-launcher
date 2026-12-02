@@ -28,6 +28,8 @@
         <intent>
             <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
         </intent>
+        <!-- Daily Portrait: whether today's pic is in. -->
+        <package android:name="com.latentdiffusion.dailyportrait" />
     </queries>
 
     <application

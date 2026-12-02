@@ -21,6 +21,7 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
     private val d = resources.displayMetrics.density
     private var onUndo: (() -> Unit)? = null
     private val hideLater = Runnable { dismiss() }
+    private var stayMs = HIDE_MS
 
     init {
         typeface = Fonts.bodyMedium
@@ -48,11 +49,12 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
     /** Something covering the bottom of the screen (the widget bar): sit above it. */
     var above: () -> Int = { 0 }
 
-    fun show(message: String, color: Int, undo: () -> Unit) {
+    fun show(message: String, color: Int, action: String = "UNDO", forMs: Long = HIDE_MS, undo: () -> Unit) {
         onUndo = undo
+        stayMs = forMs
         val s = SpannableStringBuilder(message).append("    ")
         val start = s.length
-        s.append("UNDO")
+        s.append(action)
         s.setSpan(ForegroundColorSpan(color), start, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         text = s
         reposition()
@@ -64,7 +66,7 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
             visibility = VISIBLE
         }
         animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
-        postDelayed(hideLater, 5000L)
+        postDelayed(hideLater, stayMs)
     }
 
     /** Clear of the gesture bar, or above whatever covers the bottom (the widget bar, as it changes). */
@@ -86,5 +88,9 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
         if (visibility != VISIBLE) return
         animate().cancel()
         animate().alpha(0f).translationY(14f * d).setDuration(180).withEndAction { visibility = GONE }.start()
+    }
+
+    companion object {
+        const val HIDE_MS = 5000L
     }
 }

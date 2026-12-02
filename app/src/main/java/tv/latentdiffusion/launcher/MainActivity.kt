@@ -45,6 +45,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private lateinit var sheet: PickerSheet
     private lateinit var setup: SetupView
     private lateinit var glanceImpl: Glance
+    /** Whether today's Daily Portrait pic is in (for its piece and the note on coming home). */
+    private lateinit var portrait: DailyPortrait
+    private var portraitNudgePending = false
+    private var lastPortraitNudge = 0L
+    private var tickDay = java.time.LocalDate.now()
     private lateinit var glucoseImpl: Glucose
     private var backdrop: Bitmap? = null
     /** What the photo in [backdrop] was made from (the file, its color tone and blur). */
@@ -91,6 +96,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_TIME_TICK) {
                 arc.invalidate()
+                // A new day: ask Daily Portrait again.
+                val today = java.time.LocalDate.now()
+                if (today != tickDay) { tickDay = today; if (::portrait.isInitialized) portrait.refresh() }
                 // Keeps the weather (and the rain on the glass) fresh while the home screen stays up; it's at most every half hour.
                 if (::glanceImpl.isInitialized) glanceImpl.refreshWeather(false)
             } else arc.timeChanged()
@@ -147,6 +155,14 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         checkWallpaper()
         glanceImpl = Glance(this, store) { if (::arc.isInitialized) arc.invalidate() }
         glucoseImpl = Glucose(store) { onGlucose() }
+        portrait = DailyPortrait(this) {
+            if (::arc.isInitialized) arc.invalidate()
+            // Just came home: maybe the little note, once things have settled.
+            if (portraitNudgePending) {
+                portraitNudgePending = false
+                mainHandler.postDelayed({ maybePortraitNudge() }, 900L)
+            }
+        }
 
         val root = FrameLayout(this)
         arc = ArcView(this, this)
@@ -341,6 +357,10 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         updateSubject(false)
         DailyVerse.refresh(store) { arc.invalidate() }
         PieceData.ensureCalendar(this, store) { arc.invalidate() }
+        if (::portrait.isInitialized) {
+            if (returnedAt != 0L && android.os.SystemClock.uptimeMillis() - returnedAt < 1500L) portraitNudgePending = true
+            portrait.refresh()
+        }
         applyStatusBar()
         glanceImpl.startMedia()
         glanceImpl.refreshWeather(false)
@@ -1295,6 +1315,29 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun openWeather() {
         val app = repo.get(store.weatherApp)
         if (app != null) openApp(app, Rect()) else pickWeatherApp()
+    }
+
+    override fun portraitToday(): DailyPortrait.Today? = if (::portrait.isInitialized) portrait.today else null
+
+    override fun openPortrait() {
+        if (!portrait.openCamera(this)) toast("Install Daily Portrait to take today's pic from here.")
+    }
+
+    /**
+     * Coming home after the time you chose without today's pic: a small note slides up once ("No
+     * portrait yet today · TAKE IT"), at most every few hours, never over Settings or arranging.
+     */
+    private fun maybePortraitNudge() {
+        if (!isResumedNow || setup.isShowing || widgetBar.isOpen || sheet.isOpen || undoPill.showing) return
+        val t = portrait.today ?: return
+        if (t.done) return
+        val piece = HomeWidgets.load(store)?.firstOrNull { it.type == HomeWidgets.PORTRAIT } ?: return
+        val hour = piece.opt.optInt("nudge", 0)
+        if (hour <= 0 || java.time.LocalTime.now().hour < hour) return
+        val now = System.currentTimeMillis()
+        if (lastPortraitNudge != 0L && now - lastPortraitNudge < 3L * 3600_000L) return
+        lastPortraitNudge = now
+        undoPill.show("No portrait yet today", Retro.RING[1], "TAKE IT", 9000L) { openPortrait() }
     }
 
     override fun openGlucoseApp() {

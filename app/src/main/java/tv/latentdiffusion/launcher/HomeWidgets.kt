@@ -36,6 +36,7 @@ object HomeWidgets {
     const val APPWIDGET = 21
     const val DIVIDER = 22
     const val SPACER = 23
+    const val PORTRAIT = 24
 
     /** What a piece can be resized by: its corner (size) always; some also stretch wider or taller. */
     const val GROW_SCALE = 0
@@ -74,6 +75,7 @@ object HomeWidgets {
         Kind(GLUCOSE, "Glucose", "Your Dexcom number and trend", "Status"),
         Kind(GLUCOSE_GRAPH, "Glucose graph", "The last three hours", "Status", grow = GROW_BOTH, text = false, defW = 180f, defH = 56f, minW = 100f, minH = 32f),
         Kind(STEPS, "Steps", "Today's steps (Health Connect)", "Status"),
+        Kind(PORTRAIT, "Today's portrait", "A quiet note until today's Daily Portrait is in", "Status"),
         Kind(MUSIC, "Music", "What's playing", "Now"),
         Kind(PLAYER, "Mini player", "The song, with play and skip", "Now"),
         Kind(COUNTDOWN, "Countdown", "The day you've pinned", "Now"),
