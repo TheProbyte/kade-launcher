@@ -91,6 +91,10 @@ class Store(ctx: Context) {
     var haptics: Int
         get() = int("haptics", 1)
         set(v) = setInt("haptics", v)
+    /** Opening a ring buzzes once per bubble as they rise (a ripple), rather than once. */
+    var hapticRipple: Boolean
+        get() = bool("haptic_ripple", false)
+        set(v) = setBool("haptic_ripple", v)
 
     /** 0 calm, 1 normal, 2 snappy. */
     var animSpeed: Int

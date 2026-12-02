@@ -261,6 +261,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var sLock = false
     private var sIconFit = 0
     private var sHaptics = 1
+    private var sRipple = false
     private var sDoubleTapLock = true
     private var sDoubleTapDot = true
     private var sSwipeDown = true
@@ -303,6 +304,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         sLock = p.lockLayout
         sIconFit = p.iconFit
         sHaptics = p.haptics
+        sRipple = p.hapticRipple
         sDoubleTapLock = p.doubleTapLock
         sDoubleTapDot = p.doubleTapDot
         sSwipeDown = p.swipeDownShade
@@ -1155,7 +1157,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             if (newCat >= 0) {
                 catHi[newCat].to(1f)
                 for (j in 0 until slots) slotP[newCat][j].to(1f, j * 30L, now)
-                tickRise(slots, 30L)
+                // One buzz for the ring, or a little ripple, one per bubble as they rise.
+                if (sRipple) tickRise(slots, 30L) else { tickHandler.removeCallbacksAndMessages(null); buzz(TICK) }
             } else {
                 tickHandler.removeCallbacksAndMessages(null)
                 buzz(TICK)

@@ -1057,6 +1057,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         switchRow("Double-tap the dot for the last app", null, "recent previous switch", get = { store.doubleTapDot }, set = { store.doubleTapDot = it })
         group("FEEL")
         pillRow("Vibration", listOf("Off", "Light", "Strong"), "haptics buzz", get = { store.haptics.coerceIn(0, 2) }, set = { store.haptics = it })
+        pillRow("Opening a ring", listOf("One buzz", "A ripple"), "haptics buzz vibration ripple category",
+            sub = { "A ripple buzzes once for each app bubble as it rises" },
+            get = { if (store.hapticRipple) 1 else 0 }, set = { store.hapticRipple = it == 1 })
         val openVals = intArrayOf(0, 1, 2, 3, 5)
         pillRow("Opening apps", listOf("Color + name", "Color", "Fade", "Zoom from icon", "Glass zoom"), "launch animation",
             get = { openVals.indexOf(if (store.openAnim == 4) 2 else store.openAnim).coerceAtLeast(0) }, set = { store.openAnim = openVals[it] })
