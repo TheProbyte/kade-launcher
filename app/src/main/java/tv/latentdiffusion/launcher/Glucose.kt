@@ -82,11 +82,17 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
             return v < 55 || (v < low && trend in FALLING)
         }
 
-    /** What the home screen shows: "142 →", plus how old it is once it's stale. */
+    /** What the home screen shows: "142 →", plus how old it is once it's stale ("142 →  40m ago", "142 →  8h ago"). */
     fun label(stale: Boolean, ageMin: Int): String {
         val v = value ?: return "– –"
         val base = "$v ${arrow(trend)}".trim()
-        return if (stale) "$base  ${ageMin}m" else base
+        return if (stale) "$base  ${age(ageMin)} ago" else base
+    }
+
+    private fun age(min: Int): String = when {
+        min < 60 -> "${min}m"
+        min < 48 * 60 -> "${min / 60}h"
+        else -> "${min / (24 * 60)}d"
     }
 
     private val main = Handler(Looper.getMainLooper())
