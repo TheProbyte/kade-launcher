@@ -56,6 +56,13 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun moveDot()
         fun openHidden()
         fun pickPhoto()
+        /** Photos that take turns as the backdrop (up to 20), oldest first. */
+        fun albumFiles(): List<java.io.File>
+        fun addAlbumPhotos()
+        fun removeAlbumPhoto(name: String)
+        fun useAlbumPhoto(name: String)
+        /** Shows this morning's develop now (Settings closes first). */
+        fun previewDevelop()
         fun fillRings(report: (String) -> Unit)
         fun requestWeather(report: (String) -> Unit)
         fun pickWeatherApp()
@@ -473,6 +480,101 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         return p
     }
 
+    /** Photos that take turns: a strip of them to add to, show now, or take out. */
+    private fun albumRow(): View {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(14))
+        }
+        box.addView(TextView(context).apply {
+            text = "Photos that take turns"
+            typeface = Fonts.bodyMedium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Retro.INK)
+        })
+        box.addView(subView().apply { text = "Up to 20. Tap one to show it now, or × to take it out." })
+        val hs = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+        }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        hs.addView(row)
+        box.addView(hs)
+        // Small copies of each, made once.
+        val thumbs = HashMap<String, android.graphics.Bitmap>()
+        val tw = 58
+        val th = 100
+        fun frame(selected: Boolean) = GradientDrawable().apply {
+            cornerRadius = 12f * d
+            setColor(Retro.withAlpha(Retro.INK, 0.07f))
+            setStroke(dp(if (selected) 2 else 1), if (selected) Retro.RING[0] else Retro.withAlpha(Retro.INK, 0.16f))
+        }
+        lateinit var fill: () -> Unit
+        fill = {
+            row.removeAllViews()
+            val files = actions.albumFiles()
+            if (files.size < 20) {
+                row.addView(TextView(context).apply {
+                    text = "+"
+                    gravity = Gravity.CENTER
+                    typeface = Fonts.bodyMedium
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                    setTextColor(Retro.INK)
+                    background = frame(false)
+                    setOnClickListener { tick(); actions.addAlbumPhotos() }
+                }, LinearLayout.LayoutParams(dp(tw), dp(th)).apply { rightMargin = dp(10) })
+            }
+            for (f in files) {
+                val name = f.name
+                val cell = FrameLayout(context)
+                val img = android.widget.ImageView(context).apply {
+                    scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                    background = frame(name == store.albumCurrent)
+                    clipToOutline = true
+                    val pad = dp(if (name == store.albumCurrent) 2 else 1)
+                    setPadding(pad, pad, pad, pad)
+                }
+                val key = "$name|${f.lastModified()}"
+                val have = thumbs[key]
+                if (have != null) img.setImageBitmap(have) else Thread {
+                    val bm = try {
+                        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeFile(f.absolutePath, o)
+                        var sample = 1
+                        while (o.outHeight / (sample * 2) >= dp(th) && o.outWidth / (sample * 2) >= dp(tw)) sample *= 2
+                        android.graphics.BitmapFactory.decodeFile(f.absolutePath, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                    } catch (e: Exception) { null }
+                    if (bm != null) img.post { thumbs[key] = bm; img.setImageBitmap(bm) }
+                }.start()
+                img.setOnClickListener { tick(); actions.useAlbumPhoto(name) }
+                cell.addView(img, FrameLayout.LayoutParams(dp(tw), dp(th)))
+                cell.addView(TextView(context).apply {
+                    text = "×"
+                    gravity = Gravity.CENTER
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(Retro.INK)
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Retro.withAlpha(Retro.SHEET, 0.92f))
+                        setStroke(dp(1), Retro.withAlpha(Retro.INK, 0.2f))
+                    }
+                    setOnClickListener {
+                        tick()
+                        actions.removeAlbumPhoto(name)
+                        fill()
+                    }
+                }, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END).apply { topMargin = dp(4); rightMargin = dp(4) })
+                row.addView(cell, LinearLayout.LayoutParams(dp(tw), dp(th)).apply { rightMargin = dp(10) })
+            }
+        }
+        fill()
+        refreshers.add { fill() }
+        return addRow(box, "Photos that take turns", "album rotate shuffle slideshow wallpapers rotation photos twenty")
+    }
+
     /** Ready-made home layouts: a little picture of each to tap. */
     private fun layoutRow() {
         val box = LinearLayout(context).apply {
@@ -838,6 +940,13 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             Unit
         }
         val change = linkRow({ "Change the photo" }, null, "picture image wallpaper") { actions.pickPhoto() }
+        val album = albumRow()
+        val every = pillRow("Next photo", listOf("Off", "Each unlock", "Hourly", "Every 3 hours", "Daily", "Weekly"),
+            "rotate change cycle interval wallpapers slideshow",
+            sub = { if (actions.albumFiles().size < 2) "Add two or more photos above" else "It changes while the screen is off or you're in an app, so you never see it swap" },
+            get = { store.albumEvery.coerceIn(0, 5) }, set = { store.albumEvery = it })
+        val order = pillRow("Order", listOf("In order", "Shuffle"), "random shuffle order",
+            get = { if (store.albumShuffle) 1 else 0 }, set = { store.albumShuffle = it == 1 })
         val live = linkRow({ "Edit the look live" }, { "Dim, blur, color, grain, shade and weather, as you go" }, "dim blur grain vignette tone shade") {
             actions.openLookEditor()
         }
@@ -847,7 +956,10 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             get = { store.weatherGlass }, set = { store.weatherGlass = it })
         val behind = switchRow("Clock behind the subject", { "The clock tucks behind whoever's in your photo" }, "subject person depth clock behind",
             get = { store.clockBehind }) { v -> store.clockBehind = v; actions.clockBehindChanged() }
-        photoRows = listOf(change, live, rain, behind)
+        val develop = switchRow("Develop in the morning", { "The first unlock each day, home develops like a Polaroid" },
+            "polaroid develop morning fade unlock instant film", get = { store.developMorning }, set = { store.developMorning = it })
+        linkRow({ "See it develop" }, null, "preview polaroid develop") { actions.previewDevelop() }
+        photoRows = listOf(change, album, every, order, live, rain, behind)
         linkRow({ if (actions.liveWallpaperOn()) "Smooth home wallpaper: on" else "Turn on the smooth home wallpaper" },
             { "No zoom when you swipe home" }, "live wallpaper zoom smooth") { actions.setupLiveWallpaper(report()) }
         group("LETTERS")

@@ -172,6 +172,66 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var demoWeather = -1
     private val rainDemoEnd = Runnable { demoWeather = -1; invalidate() }
 
+    // ---------------------------------------------------------------- Develop
+    /** When this morning's develop began (0: not developing). */
+    private var developAt = 0L
+    private val developPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /**
+     * The first unlock of the morning: home arrives like a Polaroid. Milky and soft at first, then
+     * warm, then sharp, with one light leak drifting across.
+     */
+    fun develop() {
+        if (width == 0 || height == 0) return
+        developAt = SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    private fun smooth(a: Float, b: Float, x: Float): Float {
+        val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun drawDevelop(c: Canvas, now: Long): Boolean {
+        if (developAt == 0L) return false
+        val t = ((now - developAt) / DEVELOP_MS.toFloat()).coerceAtLeast(0f)
+        if (t >= 1f) {
+            developAt = 0L
+            setRenderEffect(null)
+            return false
+        }
+        // Soft focus that sharpens (everything Bloom draws: the pieces, the dot, the photo when it's ours).
+        val blur = 26f * d * (1f - smooth(0.05f, 0.75f, t))
+        setRenderEffect(if (blur > 0.5f) android.graphics.RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP) else null)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        // The milky cream of a fresh print.
+        val milk = 1f - smooth(0f, 0.6f, t)
+        if (milk > 0.003f) {
+            developPaint.shader = null
+            developPaint.color = Color.argb((235 * milk).toInt(), 238, 230, 214)
+            c.drawRect(0f, 0f, w, h, developPaint)
+        }
+        // Then a warm cast that cools away.
+        val warm = smooth(0.1f, 0.4f, t) * (1f - smooth(0.45f, 1f, t))
+        if (warm > 0.003f) {
+            developPaint.shader = null
+            developPaint.color = Color.argb((70 * warm).toInt(), 232, 146, 72)
+            c.drawRect(0f, 0f, w, h, developPaint)
+        }
+        // One light leak, drifting in from the edge.
+        val leak = smooth(0.15f, 0.45f, t) * (1f - smooth(0.55f, 0.95f, t))
+        if (leak > 0.003f) {
+            val x = -0.4f * w + 1.6f * w * smooth(0.1f, 1f, t)
+            developPaint.shader = android.graphics.LinearGradient(x - 0.45f * w, 0f, x + 0.45f * w, h * 0.35f,
+                intArrayOf(Color.TRANSPARENT, Color.argb((150 * leak).toInt(), 255, 112, 52), Color.argb((90 * leak).toInt(), 255, 190, 110), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.42f, 0.6f, 1f), Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, h, developPaint)
+            developPaint.shader = null
+        }
+        return true
+    }
+
     /** Held on a real Android widget: the home menu opens there, like holding the home screen. */
     fun openHomeMenuAt(x: Float, y: Float) {
         if (placing || editingWidgets || homeMenu.isOpen) return
@@ -1689,6 +1749,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         drawMusicCard(canvas)
         drawWeatherCard(canvas)
         if (drawReveal(canvas, now)) moving = true
+        if (drawDevelop(canvas, now)) moving = true
         // Keep going while the hold ring fills, a bubble wobbles, the clock rolls or light sweeps the band.
         if (dragging && cat >= 0 && slot >= 0 && !editArmed && now - selSince[cat][slot] < HOLD_MS + 60L) moving = true
         if (folderInDrag && folderSel >= 0 && now - folderSelSince[folderSel] < 700L) moving = true
@@ -4129,6 +4190,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         /** The progress ring only starts filling after this, so sweeping past never shows it. */
         private const val HOLD_GRACE = 260L
         private const val CLOCK_ROLL_MS = 900L
+        /** How long this morning's develop takes. */
+        private const val DEVELOP_MS = 2600L
         /** Hold this long on a folder mid-drag and it opens right there. */
         private const val FOLDER_HOLD = 500L
         private const val SWEEP_MS = 700f

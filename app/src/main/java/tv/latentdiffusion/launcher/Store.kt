@@ -142,6 +142,33 @@ class Store(ctx: Context) {
     var weatherTime: Long
         get() = prefs.getLong("weather_time", 0L)
         set(v) = prefs.edit().putLong("weather_time", v).apply()
+
+    // ---- Photos that take turns as the backdrop
+    /** How often the next one comes in: 0 off, 1 each unlock, 2 hourly, 3 every 3 hours, 4 daily, 5 weekly. */
+    var albumEvery: Int
+        get() = int("album_every", 0)
+        set(v) = setInt("album_every", v)
+    /** A random one each time, rather than in order. */
+    var albumShuffle: Boolean
+        get() = bool("album_shuffle", false)
+        set(v) = setBool("album_shuffle", v)
+    /** The file name of the album photo showing now. */
+    var albumCurrent: String
+        get() = prefs.getString("album_current", "") ?: ""
+        set(v) = prefs.edit().putString("album_current", v).apply()
+    /** When the photo last changed (ms). */
+    var albumAt: Long
+        get() = prefs.getLong("album_at", 0L)
+        set(v) = prefs.edit().putLong("album_at", v).apply()
+
+    // ---- Develop: the first unlock each morning, home develops like a Polaroid
+    var developMorning: Boolean
+        get() = bool("develop_morning", true)
+        set(v) = setBool("develop_morning", v)
+    /** The last day it developed (yyyy-mm-dd). */
+    var developDay: String
+        get() = prefs.getString("develop_day", "") ?: ""
+        set(v) = prefs.edit().putString("develop_day", v).apply()
     /** App opened by tapping the weather (a component key), or null = ask. */
     var weatherApp: String?
         get() = prefs.getString("weather_app", null)

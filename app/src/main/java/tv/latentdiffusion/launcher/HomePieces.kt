@@ -176,6 +176,20 @@ class HomePieces(private val view: View, private val env: Env) {
             tp === small -> 0.16f
             p.case == 1 -> 0.06f
             else -> 0f
+        } + HomeWidgets.SPACINGS.getOrElse(p.opt.optInt("ls", 1)) { 0f }
+    }
+
+    // A date written your way (once a minute per way).
+    private val dateFmts = HashMap<Int, SimpleDateFormat>()
+    private val dateByFmt = HashMap<Int, String>()
+    private var dateByKey = -1L
+
+    private fun dateFor(p: Piece): String {
+        val f = p.opt.optInt("fmt", 0)
+        if (f <= 0 || f >= HomeWidgets.DATE_PATTERNS.size) return dateStr
+        if (dateByKey != timeKey) { dateByKey = timeKey; dateByFmt.clear() }
+        return dateByFmt.getOrPut(f) {
+            dateFmts.getOrPut(f) { SimpleDateFormat(HomeWidgets.DATE_PATTERNS[f], Locale.getDefault()) }.format(Date())
         }
     }
 
@@ -643,7 +657,7 @@ class HomePieces(private val view: View, private val env: Env) {
             HomeWidgets.CLOCK -> return renderClock(c, p, a, lv)
             HomeWidgets.DATE -> {
                 style(text, p, Fonts.body, 16f * d)
-                val s = cased(p, dateStr)
+                val s = cased(p, dateFor(p))
                 lv.nw = text.measureText(s)
                 lv.nh = 17f * d
                 if (c != null) {
@@ -655,7 +669,13 @@ class HomePieces(private val view: View, private val env: Env) {
                 val w = if (env.showWeather()) g.weather else null
                 if (w == null) return placeholder(c, p, lv, a, "Weather")
                 style(text, p, Fonts.body, 16f * d)
-                val s = cased(p, w)
+                val temp = w.substringBefore(' ')
+                val words = w.substringAfter(' ', "")
+                val s = cased(p, when (p.opt.optInt("fmt", 0)) {
+                    1 -> temp
+                    2 -> if (words.isEmpty()) w else "${words.replaceFirstChar { it.uppercase() }} · $temp"
+                    else -> w
+                })
                 lv.nw = text.measureText(s)
                 lv.nh = 17f * d
                 if (c != null) {
@@ -678,14 +698,53 @@ class HomePieces(private val view: View, private val env: Env) {
             }
             HomeWidgets.BATTERY -> {
                 if (!env.showBattery() || g.batteryPct < 0) return placeholder(c, p, lv, a, "Battery")
+                val look = p.opt.optInt("look", 0)
+                val lowNow = g.batteryPct <= 15 && !g.charging
+                val levelCol = when { g.charging -> Retro.RETRO_RING[2]; lowNow -> Retro.RETRO_RING[3]; else -> tint(p, Retro.INK) }
+                if (look == 1) {
+                    // Just the number.
+                    style(text, p, Fonts.bodyMedium, 15f * d)
+                    val pct = cased(p, g.batteryText)
+                    lv.nw = text.measureText(pct)
+                    lv.nh = 16f * d
+                    if (c != null) {
+                        text.color = Retro.withAlpha(if (lowNow || g.charging) levelCol else tint(p, Retro.INK), a)
+                        c.drawText(pct, 0f, 13f * d, text)
+                    }
+                    return false
+                }
+                if (look == 3) {
+                    // A ring that empties, the number inside.
+                    val size = 30f * d
+                    lv.nw = size
+                    lv.nh = size
+                    if (c != null) {
+                        val r = size / 2f - 2f * d
+                        stroke.strokeWidth = 2.4f * d
+                        stroke.color = Retro.withAlpha(tint(p, Retro.INK), a * 0.18f)
+                        c.drawCircle(size / 2f, size / 2f, r, stroke)
+                        stroke.color = Retro.withAlpha(levelCol, a)
+                        stroke.strokeCap = Paint.Cap.ROUND
+                        arc.set(size / 2f - r, size / 2f - r, size / 2f + r, size / 2f + r)
+                        c.drawArc(arc, -90f, 360f * (g.batteryPct / 100f).coerceIn(0.02f, 1f), false, stroke)
+                        stroke.strokeCap = Paint.Cap.BUTT
+                        style(small, p, Fonts.bodyMedium, 9.5f * d)
+                        small.letterSpacing = 0f
+                        val n = "${g.batteryPct}"
+                        small.color = Retro.withAlpha(tint(p, Retro.INK), a)
+                        small.getFontMetrics(fm)
+                        c.drawText(n, (size - small.measureText(n)) / 2f, size / 2f - (fm.ascent + fm.descent) / 2f, small)
+                    }
+                    return false
+                }
                 style(small, p, Fonts.bodyMedium, 12f * d)
-                val pct = cased(p, g.batteryText)
+                val pct = if (look == 2) "" else cased(p, g.batteryText)
                 val bw = 22f * d
                 val bh = 10f * d
-                lv.nw = bw + 9f * d + small.measureText(pct)
+                lv.nw = if (look == 2) bw + 3.5f * d else bw + 9f * d + small.measureText(pct)
                 lv.nh = bh
                 if (c != null) {
-                    val low = g.batteryPct <= 15 && !g.charging
+                    val low = lowNow
                     val col = when { g.charging -> Retro.RETRO_RING[2]; low -> Retro.RETRO_RING[3]; else -> tint(p, Retro.INK) }
                     val edge = tint(p, Retro.INK)
                     stroke.color = Retro.withAlpha(edge, a * 0.55f)
@@ -699,8 +758,10 @@ class HomePieces(private val view: View, private val env: Env) {
                     val inner = (bw - 4f * d) * (g.batteryPct / 100f)
                     tmp.set(2f * d, 2f * d, 2f * d + max(1.5f * d, inner), bh - 2f * d)
                     c.drawRoundRect(tmp, 1.5f * d, 1.5f * d, fill)
-                    small.color = Retro.withAlpha(tint(p, Retro.DIM), a)
-                    c.drawText(pct, bw + 9f * d, bh - 0.5f * d, small)
+                    if (pct.isNotEmpty()) {
+                        small.color = Retro.withAlpha(tint(p, Retro.DIM), a)
+                        c.drawText(pct, bw + 9f * d, bh - 0.5f * d, small)
+                    }
                 }
             }
             HomeWidgets.PORTRAIT -> {
@@ -745,9 +806,10 @@ class HomePieces(private val view: View, private val env: Env) {
                 val stale = gv == null || ageMin >= 15
                 style(text, p, Fonts.body, 15f * d)
                 val txt = cased(p, glucoseText(gl, stale, ageMin))
+                val noDrop = p.opt.optInt("look", 0) == 1
                 val dr = 4.2f * d
                 val cy = 9f * d
-                val tx = 2f * dr + 7f * d
+                val tx = if (noDrop) 0f else 2f * dr + 7f * d
                 lv.nw = tx + text.measureText(txt)
                 lv.nh = 16f * d
                 if (c != null) {
@@ -759,10 +821,17 @@ class HomePieces(private val view: View, private val env: Env) {
                         urgent = true
                         val ph = (frameNow % 1600L) / 1600f
                         val pulse = 0.5f - 0.5f * cos(ph * 2.0 * Math.PI).toFloat()
-                        fill.color = Retro.withAlpha(Retro.RETRO_RING[3], a * 0.22f * (0.5f + 0.5f * pulse))
-                        c.drawCircle(dr, cy, dr * (2.4f + 1.3f * pulse), fill)
+                        if (!noDrop) {
+                            fill.color = Retro.withAlpha(Retro.RETRO_RING[3], a * 0.22f * (0.5f + 0.5f * pulse))
+                            c.drawCircle(dr, cy, dr * (2.4f + 1.3f * pulse), fill)
+                        }
                         ga *= 0.72f + 0.28f * pulse
                         anim = true
+                    }
+                    if (noDrop) {
+                        text.color = Retro.withAlpha(col, ga)
+                        c.drawText(txt, 0f, cy + 5.5f * d, text)
+                        return anim
                     }
                     drop.reset()
                     drop.addCircle(dr, cy + 1.2f * d, dr, Path.Direction.CW)
@@ -795,7 +864,9 @@ class HomePieces(private val view: View, private val env: Env) {
                 val v = env.verse() ?: return placeholder(c, p, lv, a, "Turn on the daily verse in Settings")
                 val w = if (p.w > 0f) p.w * d else (view.width - 2f * padX) * 0.84f / max(1f, p.scale)
                 style(versePaint, p, italicDisplay(), 15f * d)
-                val shown = cased(p, v)
+                val quoted = p.opt.optBoolean("quotes", false)
+                val noRef = p.opt.optInt("ref", 0) == 1
+                val shown = cased(p, if (quoted) "\u201C$v\u201D" else v)
                 val key = "$shown|${w.toInt()}|${p.align}|${System.identityHashCode(versePaint.typeface)}|${p.case}"
                 var lay = lv.lay
                 if (lay == null || lv.layKey != key) {
@@ -810,13 +881,14 @@ class HomePieces(private val view: View, private val env: Env) {
                 }
                 val refBase = 2f * d + lay!!.height + 18f * d
                 lv.nw = w
-                lv.nh = refBase + 4f * d
+                lv.nh = if (noRef) 2f * d + lay.height + 4f * d else refBase + 4f * d
                 if (c != null) {
                     versePaint.color = Retro.withAlpha(tint(p, Retro.INK), a * 0.78f)
                     c.save()
                     c.translate(0f, 2f * d)
                     lay.draw(c)
                     c.restore()
+                    if (noRef) return false
                     style(small, p, Fonts.bodyMedium, 12f * d)
                     if (p.font == 7) small.typeface = Fonts.bodyMedium
                     val ref = when (p.case) { 2 -> (env.verseRef() ?: "").lowercase(); else -> env.verseRef() ?: "" }
@@ -918,10 +990,17 @@ class HomePieces(private val view: View, private val env: Env) {
     private fun musicLine(c: Canvas?, p: Piece, g: Glance, y: Float, alpha: Float): Float {
         style(text, p, Fonts.body, 14f * d)
         val shown = ell(cased(p, g.trackLine), text, lineMax(p))
-        val w = 22f * d + text.measureText(shown)
+        val icons = p.opt.optBoolean("icons", true)
+        val w = (if (icons) 22f * d else 0f) + text.measureText(shown)
         if (c == null || alpha <= 0.01f) return w
         haloFade(alpha)
         val ma = if (g.playing) 1f else 0.45f
+        if (!icons) {
+            text.color = Retro.withAlpha(tint(p, Retro.INK), alpha * 0.9f * (0.4f + 0.6f * ma))
+            c.drawText(shown, 0f, y, text)
+            haloFade(1f)
+            return w
+        }
         val accent = if (p.color == 0) Retro.RING[1] else tint(p, Retro.RING[1])
         for (k in bars.indices) {
             fill.color = Retro.withAlpha(accent, alpha * ma)
@@ -939,9 +1018,17 @@ class HomePieces(private val view: View, private val env: Env) {
     private fun countdownLine(c: Canvas?, p: Piece, cd: Countdowns.Line, y: Float, alpha: Float, slide: Float): Float {
         style(text, p, Fonts.body, 14f * d)
         val shown = ell(cased(p, cd.text), text, lineMax(p))
-        val w = 20f * d + text.measureText(shown)
+        val icons = p.opt.optBoolean("icons", true)
+        val tx = if (icons) 20f * d else 0f
+        val w = tx + text.measureText(shown)
         if (c == null || alpha <= 0.01f) return w
         haloFade(alpha)
+        if (!icons) {
+            text.color = Retro.withAlpha(tint(p, Retro.INK), alpha * 0.84f)
+            c.drawText(shown, 0f, y, text)
+            haloFade(1f)
+            return w
+        }
         val rx = 6f * d
         val ry = y - 5.5f * d
         val rr = 5.5f * d * (1f - 0.4f * slide)

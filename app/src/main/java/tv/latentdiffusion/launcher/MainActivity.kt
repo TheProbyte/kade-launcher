@@ -36,6 +36,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.io.File
 import kotlin.math.max
+import kotlin.math.min
 
 class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
@@ -87,6 +88,20 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private var iconTarget: String? = null
     @Volatile private var backdropBlur: Bitmap? = null
     private val backdropFile by lazy { File(filesDir, "backdrop.jpg") }
+    /** Photos that take turns as the backdrop. */
+    private val albumDir by lazy { File(filesDir, "album").apply { mkdirs() } }
+    /** This morning's develop is waiting for home to show. */
+    private var developPending = false
+
+    /** Screen off: a quiet moment to change the photo (nobody sees it swap). Unlock: maybe develop. */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> albumTurn(screenOff = true)
+                Intent.ACTION_USER_PRESENT -> unlocked()
+            }
+        }
+    }
 
     override val prefs: Store get() = store
     override val glance: Glance get() = glanceImpl
@@ -277,6 +292,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         getSystemService(LauncherApps::class.java)?.registerCallback(appsCallback, Handler(Looper.getMainLooper()))
 
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+        // Screen off (the next photo, out of sight) and unlock (this morning's develop) even while away.
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, Context.RECEIVER_NOT_EXPORTED)
         // A Settings page slides aside with the back gesture; anything open over Settings still closes first.
         setup.covered = { widgetBar.isOpen || iconMenu.isOpen || lookEditor.isOpen || sheet.isOpen }
         setup.otherBack = { handleBack() }
@@ -328,6 +348,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         Updater.installPending(this)
         wasStopped = true
         coveredSinceLaunch = true
+        // Away from home: if it's time for the next photo, it's swapped in out of sight.
+        albumTurn(screenOff = false)
         if (::undoPill.isInitialized) undoPill.dismiss()
         arc.closeHomeMenu()
         arc.clearReveal()
@@ -353,6 +375,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             if (!sheet.isOpen && !setup.isShowing) arc.arrive()
         }
         night.update()
+        if (developPending && store.developDay == java.time.LocalDate.now().toString() && !setup.isShowing) {
+            mainHandler.postDelayed({ if (isResumedNow) playDevelop() }, 120L)
+        }
         checkWallpaper()
         updateSubject(false)
         DailyVerse.refresh(store) { arc.invalidate() }
@@ -441,6 +466,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private var coveredSinceLaunch = false
 
     override fun onDestroy() {
+        try { unregisterReceiver(screenReceiver) } catch (e: Exception) { }
         mainHandler.removeCallbacksAndMessages(null)
         getSystemService(LauncherApps::class.java)?.unregisterCallback(appsCallback)
         super.onDestroy()
@@ -1116,6 +1142,131 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun backdropBlurred(): Bitmap? = backdropBlur
 
+    // ---------------------------------------------------------------- photos that take turns
+
+    override fun albumFiles(): List<File> =
+        albumDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }?.sortedBy { it.name } ?: emptyList()
+
+    override fun addAlbumPhotos() {
+        val room = ALBUM_MAX - albumFiles().size
+        if (room <= 0) { status("That's 20, the most it holds. Take one out to add another."); return }
+        val i = Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+        if (room > 1) i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, min(room, MediaStore.getPickImagesMaxLimit()))
+        try { startActivityForResult(i, REQ_ALBUM) } catch (e: Exception) { status("Couldn't open the photo picker.") }
+    }
+
+    override fun removeAlbumPhoto(name: String) {
+        File(albumDir, name).delete()
+        if (store.albumCurrent == name) store.albumCurrent = ""
+        if (setup.isShowing) setup.refreshAll()
+    }
+
+    /** Shows album photo [name] as the backdrop (copied in, then everything follows as for any new photo). */
+    override fun useAlbumPhoto(name: String) {
+        val src = File(albumDir, name)
+        if (!src.exists()) return
+        Thread {
+            val ok = try { src.copyTo(backdropFile, overwrite = true); true } catch (e: Exception) { false }
+            runOnUiThread {
+                if (!ok) return@runOnUiThread
+                store.albumCurrent = name
+                store.albumAt = System.currentTimeMillis()
+                store.backdrop = 2
+                loadBackdrop()
+                if (setup.isShowing) setup.refreshAll()
+                arc.invalidate()
+            }
+        }.start()
+    }
+
+    /** Time for the next photo? (Called when the screen goes off and when Bloom goes to the background.) */
+    private fun albumTurn(screenOff: Boolean) {
+        if (store.backdrop != 2) return
+        val every = store.albumEvery
+        if (every == 0) return
+        val files = albumFiles()
+        if (files.size < 2) return
+        val now = System.currentTimeMillis()
+        val at = store.albumAt
+        val due = when (every) {
+            1 -> screenOff
+            2 -> now - at >= 3600_000L
+            3 -> now - at >= 3L * 3600_000L
+            4 -> at == 0L || java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDate() != java.time.LocalDate.now()
+            5 -> now - at >= 7L * 86400_000L
+            else -> false
+        }
+        if (!due) return
+        val cur = files.indexOfFirst { it.name == store.albumCurrent }
+        val next = if (store.albumShuffle) {
+            var k: Int
+            do { k = kotlin.random.Random.nextInt(files.size) } while (k == cur)
+            k
+        } else (cur + 1) % files.size
+        useAlbumPhoto(files[next].name)
+    }
+
+    /** Opens the picked photos into the album (downsized like the backdrop), then shows one if there's no photo yet. */
+    private fun addToAlbum(uris: List<Uri>) {
+        Thread {
+            val added = ArrayList<String>()
+            val base = System.currentTimeMillis()
+            uris.take(ALBUM_MAX - albumFiles().size).forEachIndexed { k, u ->
+                val name = "${base + k}.jpg"
+                if (savePhoto(u, File(albumDir, name))) added.add(name)
+            }
+            runOnUiThread {
+                if (added.isEmpty()) { status("Couldn't use those photos."); return@runOnUiThread }
+                status(if (added.size == 1) "Added a photo." else "Added ${added.size} photos.")
+                if (store.backdrop != 2 || store.albumCurrent.isEmpty()) useAlbumPhoto(added.first())
+                if (setup.isShowing) setup.refreshAll()
+            }
+        }.start()
+    }
+
+    /** A picked photo, downsized to the screen and saved as a JPEG. */
+    private fun savePhoto(uri: Uri, to: File): Boolean = try {
+        val dm = resources.displayMetrics
+        val target = max(dm.widthPixels, dm.heightPixels)
+        val src = ImageDecoder.createSource(contentResolver, uri)
+        val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+            val big = max(info.size.width, info.size.height)
+            if (big > target) {
+                val s = target.toFloat() / big
+                decoder.setTargetSize((info.size.width * s).toInt(), (info.size.height * s).toInt())
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        to.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    // ---------------------------------------------------------------- develop
+
+    /** Unlocked: the first time this morning (from 4 am), home develops like a Polaroid. */
+    private fun unlocked() {
+        if (!store.developMorning) return
+        if (java.time.LocalTime.now().hour < 4) return
+        val today = java.time.LocalDate.now().toString()
+        if (store.developDay == today) return
+        store.developDay = today
+        developPending = true
+        if (isResumedNow && !setup.isShowing) playDevelop()
+    }
+
+    private fun playDevelop() {
+        if (!developPending) return
+        developPending = false
+        arc.develop()
+    }
+
+    override fun previewDevelop() {
+        setup.hide()
+        mainHandler.postDelayed({ arc.develop() }, 420L)
+    }
+
     override fun pickPhoto() {
         try {
             startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), REQ_PHOTO)
@@ -1143,6 +1294,14 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 if (pw != null) { if (resultCode == RESULT_OK) addWidgetPiece(pw.first, pw.second) else widgetHost.deleteAppWidgetId(pw.first) }
                 return
             }
+        }
+        if (requestCode == REQ_ALBUM) {
+            val uris = ArrayList<Uri>()
+            val clip = data?.clipData
+            if (clip != null) for (k in 0 until clip.itemCount) clip.getItemAt(k).uri?.let { uris.add(it) }
+            else data?.data?.let { uris.add(it) }
+            if (uris.isNotEmpty()) addToAlbum(uris)
+            return
         }
         if (requestCode != REQ_PHOTO) return
         val uri: Uri = data?.data ?: return
@@ -1821,6 +1980,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         /** Set before recreating for a font change, so Settings comes back open. */
         private var reopenSettings = false
         private const val REQ_PHOTO = 41
+        private const val REQ_ALBUM = 51
+        /** The most photos that take turns. */
+        private const val ALBUM_MAX = 20
         private const val REQ_LOCATION = 43
         /** A wallpaper is being set (kept across a restart caused by new system colors). */
         @Volatile private var wallpaperBusy = false

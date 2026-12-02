@@ -119,6 +119,11 @@ object HomeWidgets {
     val CASES = arrayOf("As is", "UPPER", "lower")
     val TURNS = arrayOf("Auto", "Upright", "Turned up", "Turned down")
     val VALIGNS = arrayOf("Down", "Up")
+    /** Letter spacing, added to each piece's own: tight, normal, wide, wider. */
+    val SPACING_NAMES = arrayOf("Tight", "Normal", "Wide", "Wider")
+    val SPACINGS = floatArrayOf(-0.03f, 0f, 0.08f, 0.18f)
+    /** Ways to write the date (the first is the usual). */
+    val DATE_PATTERNS = arrayOf("EEEE, MMMM d", "EEE, MMM d", "MMMM d", "EEEE", "EEE d", "M/d", "d MMMM")
 
     /** Can be turned on its side (real Android widgets and spacers can't). */
     fun turnable(type: Int) = type != APPWIDGET && type != SPACER

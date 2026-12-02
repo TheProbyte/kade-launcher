@@ -403,10 +403,14 @@ class WidgetBar(
         when {
             adding -> head.addView(action("Cancel", Retro.INK) { adding = false; rebuild(true) })
             collapsed -> Unit
-            p != null -> head.addView(action("Remove", Retro.RING[3]) { listener.remove() })
+            p != null -> head.addView(action("Remove", Retro.withAlpha(Retro.RING[3], 0.9f)) { listener.remove() })
             else -> head.addView(pillAction("+ Add") { adding = true; rebuild(true) })
         }
-        head.addView(action("Done", Retro.RING[1]) { listener.done() })
+        // Done: the one clear way out.
+        head.addView(pillAction("Done") { listener.done() }.apply {
+            background = GradientDrawable().apply { cornerRadius = 40f * d; setColor(Retro.RING[1]) }
+            setTextColor(Retro.BG)
+        })
     }
 
     private fun action(text: String, color: Int, onTap: () -> Unit): TextView = TextView(context).apply {
@@ -533,16 +537,16 @@ class WidgetBar(
 
     private fun buildPiece(p: HomeWidgets.Piece) {
         val k = HomeWidgets.kind(p.type)
+        // Style (what it shows and how it looks), Text (letters), Size, Pill (with a backing), Place.
         val tabs = ArrayList<String>()
-        tabs.add("Look")
-        if (k.text) tabs.add("Letters")
-        if (p.type in OPTION_KINDS) tabs.add("Options")
+        tabs.add("Style")
+        if (k.text) tabs.add("Text")
         tabs.add("Size")
         if (p.style != 0) tabs.add("Pill")
         tabs.add("Place")
         // Stay on the tab you picked when you choose another piece; if it hasn't got one, the nearest kind.
-        val want = wantTab.ifEmpty { tabName }
-        val fallback = when (want) { "Pill" -> "Size"; "Letters", "Options" -> "Look"; else -> "Look" }
+        val want = when (val w = wantTab.ifEmpty { tabName }) { "Look", "Options" -> "Style"; "Letters" -> "Text"; else -> w }
+        val fallback = when (want) { "Pill" -> "Size"; else -> "Style" }
         tab = when {
             want in tabs -> tabs.indexOf(want)
             fallback in tabs -> tabs.indexOf(fallback)
@@ -565,51 +569,82 @@ class WidgetBar(
         }
         body.addView(tabRow, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12f) })
         when (tabs[tab]) {
-            "Look" -> {
-                body.addView(Controls.pillsRow(context, "Backing", HomeWidgets.STYLES.toList(), p.style, ::tick) { v ->
-                    val had = p.style != 0
-                    // A joined pill shares one backing.
-                    for (m in listOf(p) + listener.partners(p)) m.style = v
-                    if (v == 0) { p.bw = 0f; p.bh = 0f }
-                    listener.changed()
-                    // The Pill tab comes and goes with a backing.
-                    if (had != (v != 0)) body.postDelayed({ if (isOpen && selPiece() === p) rebuild(false) }, 180L)
-                })
-                body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, final ->
-                    p.opacity = v / 100f
-                    if (final) listener.changed() else listener.redraw()
-                })
-                if (p.style == 0) {
-                    // Just the soft shadow behind it on a bright photo, not the piece itself.
-                    body.addView(Controls.sliderRow(context, "Shadow", 0, 200, (p.shade * 100).roundToInt(),
-                        { if (it == 0) "None" else "$it%" }, ::tick) { v, final ->
-                        p.shade = v / 100f
-                        if (final) listener.changed() else listener.redraw()
-                    })
-                }
-                if (k.text || p.type in TINTED) {
-                    val cols = intArrayOf(0, Retro.INK, Retro.DIM, Retro.RING[0], Retro.RING[1], Retro.RING[2], Retro.RING[3], Retro.RING[4])
-                    val box = LinearLayout(context)
-                    box.orientation = VERTICAL
-                    box.setPadding(0, dp(12f), 0, 0)
-                    box.addView(Controls.label(context, "Color"))
-                    box.addView(Controls.swatches(context, cols, p.color, ::tick) { v -> p.color = v; listener.changed() })
-                    body.addView(box)
-                }
-            }
-            "Letters" -> {
-                body.addView(Controls.pillsRow(context, "Font", HomeWidgets.FONTS.toList(), p.font, ::tick) { v ->
-                    p.font = v; listener.changed()
-                })
-                body.addView(Controls.pillsRow(context, "Letters", HomeWidgets.CASES.toList(), p.case, ::tick) { v ->
-                    p.case = v; listener.changed()
-                })
-            }
-            "Options" -> buildOptions(p)
+            "Style" -> buildStyle(p, k)
+            "Text" -> buildText(p)
             "Size" -> buildSize(p)
             "Pill" -> buildPill(p)
             else -> buildPlace(p)
         }
+    }
+
+    /** A small heading over a group of settings (with a fine line above it, after the first). */
+    private fun section(title: String, first: Boolean = false): View {
+        val box = LinearLayout(context)
+        box.orientation = VERTICAL
+        if (!first) {
+            box.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.1f)) },
+                LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, max(1, dp(1f))).apply { topMargin = dp(18f) })
+        }
+        box.addView(TextView(context).apply {
+            text = title
+            typeface = Fonts.display
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Retro.withAlpha(Retro.INK, 0.92f))
+            setPadding(0, dp(if (first) 10f else 14f), 0, 0)
+        })
+        return box
+    }
+
+    /** What it shows (its own options), then how it looks: backing, color, opacity, shadow. */
+    private fun buildStyle(p: HomeWidgets.Piece, k: HomeWidgets.Kind) {
+        if (p.type in OPTION_KINDS) {
+            body.addView(section("What it shows", first = true))
+            buildOptions(p)
+            body.addView(section("Look"))
+        }
+        body.addView(Controls.pillsRow(context, "Backing", HomeWidgets.STYLES.toList(), p.style, ::tick) { v ->
+            val had = p.style != 0
+            // A joined pill shares one backing.
+            for (m in listOf(p) + listener.partners(p)) m.style = v
+            if (v == 0) { p.bw = 0f; p.bh = 0f }
+            listener.changed()
+            // The Pill tab (and the shadow amount) come and go with a backing.
+            if (had != (v != 0)) body.postDelayed({ if (isOpen && selPiece() === p) rebuild(false) }, 180L)
+        })
+        if (k.text || p.type in TINTED) {
+            val cols = intArrayOf(0, Retro.INK, Retro.DIM, Retro.RING[0], Retro.RING[1], Retro.RING[2], Retro.RING[3], Retro.RING[4])
+            val box = LinearLayout(context)
+            box.orientation = VERTICAL
+            box.setPadding(0, dp(12f), 0, 0)
+            box.addView(Controls.label(context, "Color"))
+            box.addView(Controls.swatches(context, cols, p.color, ::tick) { v -> p.color = v; listener.changed() })
+            body.addView(box)
+        }
+        body.addView(Controls.sliderRow(context, "Opacity", 15, 100, (p.opacity * 100).roundToInt(), { "$it%" }, ::tick) { v, final ->
+            p.opacity = v / 100f
+            if (final) listener.changed() else listener.redraw()
+        })
+        if (p.style == 0) {
+            // Just the soft shadow behind it on a bright photo, not the piece itself.
+            body.addView(Controls.sliderRow(context, "Shadow", 0, 200, (p.shade * 100).roundToInt(),
+                { if (it == 0) "None" else "$it%" }, ::tick) { v, final ->
+                p.shade = v / 100f
+                if (final) listener.changed() else listener.redraw()
+            })
+        }
+    }
+
+    /** The letters: font, capitals and spacing. */
+    private fun buildText(p: HomeWidgets.Piece) {
+        body.addView(Controls.pillsRow(context, "Font", HomeWidgets.FONTS.toList(), p.font, ::tick) { v ->
+            p.font = v; listener.changed()
+        })
+        body.addView(Controls.pillsRow(context, "Capitals", HomeWidgets.CASES.toList(), p.case, ::tick) { v ->
+            p.case = v; listener.changed()
+        })
+        body.addView(Controls.pillsRow(context, "Spacing", HomeWidgets.SPACING_NAMES.toList(), p.opt.optInt("ls", 1).coerceIn(0, 3), ::tick) { v ->
+            p.opt.put("ls", v); listener.changed()
+        })
     }
 
     private fun optRow(name: String, options: List<String>, current: Int, onPick: (Int) -> Unit) =
@@ -629,7 +664,22 @@ class WidgetBar(
                     DailyPortrait.NUDGE_HOURS.indexOf(o.optInt("nudge", 0)).coerceAtLeast(0)) { v -> o.put("nudge", DailyPortrait.NUDGE_HOURS[v]) }
                 body.addView(note("A small note slides up when you come home after that time and today's pic isn't in. Tap it for the camera."))
             }
+            HomeWidgets.DATE -> {
+                // Each way, written with today's date.
+                val now = java.util.Date()
+                val samples = HomeWidgets.DATE_PATTERNS.map { java.text.SimpleDateFormat(it, java.util.Locale.getDefault()).format(now) }
+                optRow("Shows", samples, o.optInt("fmt", 0).coerceIn(0, samples.size - 1)) { v -> o.put("fmt", v) }
+            }
+            HomeWidgets.WEATHER -> optRow("Shows", listOf("58° cloudy", "Just 58°", "Cloudy · 58°"), o.optInt("fmt", 0)) { v -> o.put("fmt", v) }
+            HomeWidgets.BATTERY -> optRow("Style", listOf("Icon and number", "Just the number", "Just the icon", "Ring"), o.optInt("look", 0)) { v -> o.put("look", v) }
+            HomeWidgets.VERSE -> {
+                optRow("Reference", listOf("Below", "Hidden"), o.optInt("ref", 0)) { v -> o.put("ref", v) }
+                optRow("Quote marks", listOf("Off", "On"), if (o.optBoolean("quotes", false)) 1 else 0) { v -> o.put("quotes", v == 1) }
+            }
+            HomeWidgets.MUSIC, HomeWidgets.COUNTDOWN, HomeWidgets.NOW ->
+                optRow("Little icon", listOf("Show", "Hide"), if (o.optBoolean("icons", true)) 0 else 1) { v -> o.put("icons", v == 0) }
             HomeWidgets.GLUCOSE, HomeWidgets.GLUCOSE_GRAPH -> {
+                if (p.type == HomeWidgets.GLUCOSE) optRow("Style", listOf("With a drop", "Just the number"), o.optInt("look", 0)) { v -> o.put("look", v) }
                 optRow("Glass shows it", listOf("Off", "When high or low"), if (o.optBoolean("tint", false)) 1 else 0) { v -> o.put("tint", v == 1) }
                 body.addView(note("With a Pill or Glass backing, it warms amber when you're high and turns red when you're low, so you can tell at a glance."))
             }
@@ -1152,7 +1202,8 @@ class WidgetBar(
     companion object {
         private val OPTION_KINDS = setOf(HomeWidgets.CLOCK, HomeWidgets.NEXT_EVENT, HomeWidgets.WEEK, HomeWidgets.MOON,
             HomeWidgets.DIVIDER, HomeWidgets.STEPS, HomeWidgets.TEXT, HomeWidgets.BUTTONS, HomeWidgets.PORTRAIT,
-            HomeWidgets.GLUCOSE, HomeWidgets.GLUCOSE_GRAPH)
+            HomeWidgets.GLUCOSE, HomeWidgets.GLUCOSE_GRAPH, HomeWidgets.DATE, HomeWidgets.WEATHER, HomeWidgets.BATTERY,
+            HomeWidgets.VERSE, HomeWidgets.MUSIC, HomeWidgets.COUNTDOWN, HomeWidgets.NOW)
         private val TINTED = setOf(HomeWidgets.BATTERY, HomeWidgets.GLUCOSE_GRAPH, HomeWidgets.BUTTONS, HomeWidgets.DIVIDER)
     }
 }
