@@ -78,6 +78,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     var onAddWebApp: ((String) -> Unit)? = null
     private var onClear: (() -> Unit)? = null
     private var filtered: List<AppEntry> = emptyList()
+    /**
+     * What the grid shows. While searching, the best [TOP] app matches sit in their own row right above
+     * the search box (always in full view, nearest your thumb), so the grid only holds the rest.
+     */
+    private var gridApps: List<AppEntry> = emptyList()
 
     var isOpen = false
         private set
@@ -242,11 +247,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         grid.setFadingEdgeLength(dp(64))
         grid.adapter = adapter
         grid.setOnItemClickListener { _, _, position, _ ->
-            val app = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            val app = gridApps.getOrNull(position) ?: return@setOnItemClickListener
             if (selecting || mode == Mode.HIDDEN || mode == Mode.FOLDER) toggle(app) else choose(app)
         }
         grid.setOnItemLongClickListener { _, _, position, _ ->
-            val app = filtered.getOrNull(position)
+            val app = gridApps.getOrNull(position)
             when {
                 app == null || selecting || mode == Mode.FOLDER -> false
                 mode == Mode.HIDDEN -> {
@@ -599,8 +604,11 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
             }
         }
         val contactsBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        // When apps match too, keep the rest short so the apps row and the box never get squeezed.
+        val appsToo = filtered.isNotEmpty()
+        val maxContacts = if (appsToo) 2 else 3
         if (needle.length >= 2) {
-            settingsShortcuts.filter { (keys, _, _) -> keys.any { it.startsWith(needle) || needle.startsWith(it) } }.take(2).forEach { (_, label, act) ->
+            settingsShortcuts.filter { (keys, _, _) -> keys.any { it.startsWith(needle) || needle.startsWith(it) } }.take(if (appsToo) 1 else 2).forEach { (_, label, act) ->
                 extraRow("SETTINGS", label, Retro.RING[2]) { openIntent(Intent(act)) }
             }
             extrasBox.addView(contactsBox)
@@ -617,7 +625,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                             arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.LOOKUP_KEY, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
                             null, null, null,
                         )?.use { c ->
-                            while (c.moveToNext() && found.size < 3) {
+                            while (c.moveToNext() && found.size < maxContacts) {
                                 val name = c.getString(2) ?: continue
                                 found.add(Triple(c.getLong(0), c.getString(1) ?: "", name))
                             }
@@ -657,20 +665,29 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
     private fun buildRecents(q: String) {
         recentBox.removeAllViews()
         val hidden = store.hidden
-        val recents = if (mode == Mode.SEARCH && q.isBlank()) {
-            store.recents().mapNotNull { repo.get(it) }.filter { it.key !in hidden }.take(4)
-        } else {
-            emptyList()
+        val searching = mode == Mode.SEARCH && q.isNotBlank()
+        val recents = when {
+            mode == Mode.SEARCH && q.isBlank() -> store.recents().mapNotNull { repo.get(it) }.filter { it.key !in hidden }.take(TOP)
+            // Typing: the best app matches take this row, right above the box (Go opens the first).
+            searching -> filtered.take(TOP)
+            else -> emptyList()
         }
+        recentLabel.text = if (searching) "APPS" else "RECENT"
         val show = recents.isNotEmpty()
         recentLabel.visibility = if (show) VISIBLE else GONE
         recentBox.visibility = if (show) VISIBLE else GONE
-        for (k in 0 until 4) {
+        for (k in 0 until TOP) {
             val app = recents.getOrNull(k)
             val cell = AppCell(context)
             if (app != null) {
-                cell.bind(app, false)
-                cell.setOnClickListener { choose(app) }
+                cell.bind(app, app.key in selected)
+                cell.setOnClickListener { if (selecting) toggle(app) else choose(app) }
+                cell.setOnLongClickListener {
+                    if (store.haptics != 0) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    val cb = onAppMenu
+                    if (cb != null) cb(app, mode == Mode.SEARCH) else { selecting = true; toggle(app) }
+                    true
+                }
             } else {
                 cell.visibility = INVISIBLE
             }
@@ -686,6 +703,7 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         if (!selected.add(app.key)) selected.remove(app.key)
         if (selected.isEmpty() && mode != Mode.HIDDEN) selecting = false
         adapter.notifyDataSetChanged()
+        if (mode == Mode.SEARCH) buildRecents(search.text?.toString() ?: "")
         updateHeader()
     }
 
@@ -765,18 +783,19 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                 .sortedByDescending { it.second + SearchSmarts.useBonus(uses[it.first.key] ?: 0) }
                 .map { it.first }
         }
+        gridApps = if (mode == Mode.SEARCH && needle.isNotEmpty()) filtered.drop(TOP) else filtered
         adapter.notifyDataSetChanged()
         buildRecents(q)
         buildExtras(q)
     }
 
     private inner class AppAdapter : BaseAdapter() {
-        override fun getCount() = filtered.size
-        override fun getItem(position: Int): Any = filtered[position]
+        override fun getCount() = gridApps.size
+        override fun getItem(position: Int): Any = gridApps[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val cell = (convertView as? AppCell) ?: AppCell(context)
-            val app = filtered[position]
+            val app = gridApps[position]
             cell.bind(app, app.key in selected)
             return cell
         }
@@ -784,6 +803,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
     companion object {
         const val REQ_CONTACTS = 42
+        /** How many app matches get the row above the search box. */
+        private const val TOP = 4
         /** One background thread for contact lookups, shared across restarts (not one per sheet). */
         private val CONTACTS_WORKER = java.util.concurrent.Executors.newSingleThreadExecutor()
     }
