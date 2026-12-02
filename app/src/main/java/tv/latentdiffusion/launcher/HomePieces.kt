@@ -3,6 +3,7 @@ package tv.latentdiffusion.launcher
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -177,6 +178,17 @@ class HomePieces(private val view: View, private val env: Env) {
             p.case == 1 -> 0.06f
             else -> 0f
         } + HomeWidgets.SPACINGS.getOrElse(p.opt.optInt("ls", 1)) { 0f }
+    }
+
+    private val capR = Rect()
+
+    /**
+     * The baseline that puts [tp]'s capitals and figures in the middle of an [h]-tall line, so
+     * pieces sit optically centred in their pills and line up with each other when joined.
+     */
+    private fun midBase(tp: TextPaint, h: Float): Float {
+        tp.getTextBounds("H8", 0, 2, capR)
+        return h / 2f - capR.exactCenterY()
     }
 
     // A date written your way (once a minute per way).
@@ -662,7 +674,7 @@ class HomePieces(private val view: View, private val env: Env) {
                 lv.nh = 17f * d
                 if (c != null) {
                     text.color = Retro.withAlpha(tint(p, Retro.DIM), a)
-                    c.drawText(s, 0f, 13f * d, text)
+                    c.drawText(s, 0f, midBase(text, lv.nh), text)
                 }
             }
             HomeWidgets.WEATHER -> {
@@ -681,7 +693,7 @@ class HomePieces(private val view: View, private val env: Env) {
                 if (c != null) {
                     val fresh = g.weatherAge < 2L * 60 * 60 * 1000
                     text.color = Retro.withAlpha(tint(p, Retro.INK), a * (if (fresh) 0.9f else 0.45f))
-                    c.drawText(s, 0f, 13f * d, text)
+                    c.drawText(s, 0f, midBase(text, lv.nh), text)
                 }
             }
             HomeWidgets.STRIPE -> {
@@ -709,7 +721,7 @@ class HomePieces(private val view: View, private val env: Env) {
                     lv.nh = 16f * d
                     if (c != null) {
                         text.color = Retro.withAlpha(if (lowNow || g.charging) levelCol else tint(p, Retro.INK), a)
-                        c.drawText(pct, 0f, 13f * d, text)
+                        c.drawText(pct, 0f, midBase(text, lv.nh), text)
                     }
                     return false
                 }
@@ -775,7 +787,7 @@ class HomePieces(private val view: View, private val env: Env) {
                     else -> "No portrait yet"
                 })
                 val r = 5.2f * d
-                val cy = 9f * d
+                val cy = 8.5f * d
                 val tx = 2f * r + 8f * d
                 lv.nw = tx + text.measureText(txt)
                 lv.nh = 17f * d
@@ -795,7 +807,7 @@ class HomePieces(private val view: View, private val env: Env) {
                     fill.color = Retro.withAlpha(ring, a * (if (t.taken) 1f else 0.85f))
                     c.drawCircle(r, cy, if (t.taken) r * 0.55f else r * 0.28f, fill)
                     text.color = Retro.withAlpha(tint(p, Retro.INK), a * (if (t.done) 0.7f else 1f))
-                    c.drawText(txt, tx, 14f * d, text)
+                    c.drawText(txt, tx, midBase(text, lv.nh), text)
                 }
             }
             HomeWidgets.GLUCOSE -> {
@@ -808,7 +820,7 @@ class HomePieces(private val view: View, private val env: Env) {
                 val txt = cased(p, glucoseText(gl, stale, ageMin))
                 val noDrop = p.opt.optInt("look", 0) == 1
                 val dr = 4.2f * d
-                val cy = 9f * d
+                val cy = 8f * d + 1.7f * d // the drop's middle (its point reaches higher than its round)
                 val tx = if (noDrop) 0f else 2f * dr + 7f * d
                 lv.nw = tx + text.measureText(txt)
                 lv.nh = 16f * d
@@ -830,7 +842,7 @@ class HomePieces(private val view: View, private val env: Env) {
                     }
                     if (noDrop) {
                         text.color = Retro.withAlpha(col, ga)
-                        c.drawText(txt, 0f, cy + 5.5f * d, text)
+                        c.drawText(txt, 0f, midBase(text, lv.nh), text)
                         return anim
                     }
                     drop.reset()
@@ -842,7 +854,7 @@ class HomePieces(private val view: View, private val env: Env) {
                     fill.color = Retro.withAlpha(col, ga)
                     c.drawPath(drop, fill)
                     text.color = Retro.withAlpha(col, ga)
-                    c.drawText(txt, tx, cy + 5.5f * d, text)
+                    c.drawText(txt, tx, midBase(text, lv.nh), text)
                     return anim
                 }
             }
