@@ -184,7 +184,7 @@ class Store(ctx: Context) {
     var vaultUpdates: Boolean
         get() = bool("vault_updates", true)
         set(v) = setBool("vault_updates", v)
-    /** When Bloom last looked for a newer Vault. */
+    /** When Bloom last looked for a newer Vault (on its own, or asked to). */
     var vaultCheckedAt: Long
         get() = prefs.getLong("vault_checked_at", 0L)
         set(v) = prefs.edit().putLong("vault_checked_at", v).apply()

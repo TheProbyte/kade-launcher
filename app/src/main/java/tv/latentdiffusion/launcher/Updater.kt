@@ -245,7 +245,10 @@ class InstallReceiver : BroadcastReceiver() {
                     try { context.startActivity(confirm) } catch (e: Exception) { }
                 }
             }
-            PackageInstaller.STATUS_SUCCESS -> Unit
+            PackageInstaller.STATUS_SUCCESS -> {
+                // Bloom restarts itself after its own update; another app (Vault) just says it's done.
+                intent.getStringExtra(EXTRA_APP)?.let { Toast.makeText(context, "$it updated", Toast.LENGTH_SHORT).show() }
+            }
             else -> {
                 val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "unknown error"
                 val app = intent.getStringExtra(EXTRA_APP)

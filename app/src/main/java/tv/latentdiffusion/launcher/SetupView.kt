@@ -1118,6 +1118,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         switchRow("Update by itself", { "New builds install on their own while you're in another app, then Bloom says it updated" },
             "update automatic auto install", get = { store.autoUpdate }, set = { store.autoUpdate = it })
         if (VaultUpdates.installedBuild(context) != null) {
+            linkRow({ "Check for Vault updates" }, { VaultUpdates.summary(context, store) }, "vault password update check version") {
+                VaultUpdates.checkNow(context, store, report())
+            }
             switchRow("Keep Vault up to date", { "Vault has no internet, so Bloom fetches its new builds and installs them while you're on the home screen" },
                 "vault password update", get = { store.vaultUpdates }, set = { store.vaultUpdates = it })
         }
