@@ -138,10 +138,10 @@ class WidgetBar(
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downY = e.rawY
-                    grab.animate().scaleX(1.3f).setDuration(120L).start()
+                    grab.animate().scaleX(1.3f).setDuration(Motion.ms(120L)).start()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    grab.animate().scaleX(1f).setDuration(200L).start()
+                    grab.animate().scaleX(1f).setDuration(Motion.ms(200L)).start()
                     if (e.actionMasked == MotionEvent.ACTION_CANCEL) return@setOnTouchListener true
                     val dy = e.rawY - downY
                     val towardEdge = if (atTop) -dy else dy
@@ -197,7 +197,7 @@ class WidgetBar(
         rebuild(false)
         alpha = 0f
         translationY = (if (atTop) -120f else 120f) * d
-        animate().translationY(0f).alpha(1f).setDuration(420L).setInterpolator(OvershootInterpolator(0.8f)).start()
+        animate().translationY(0f).alpha(1f).setDuration(Motion.ms(420L)).setInterpolator(OvershootInterpolator(0.8f)).start()
     }
 
     fun hide() {
@@ -207,7 +207,7 @@ class WidgetBar(
         heightAnim?.cancel()
         numberDialog?.dismiss()
         numberDialog = null
-        animate().translationY((if (atTop) -100f else 100f) * d).alpha(0f).setDuration(220L).setInterpolator(DecelerateInterpolator())
+        animate().translationY((if (atTop) -100f else 100f) * d).alpha(0f).setDuration(Motion.ms(220L)).setInterpolator(DecelerateInterpolator())
             .withEndAction { if (!isOpen) visibility = GONE }.start()
     }
 
@@ -251,7 +251,7 @@ class WidgetBar(
     /** While a piece is moved the bar steps back a little. */
     fun dragging(on: Boolean) {
         dragAlpha = if (on) 0.55f else 1f
-        if (!flipping) animate().alpha(dragAlpha).setDuration(160L).start()
+        if (!flipping) animate().alpha(dragAlpha).setDuration(Motion.ms(160L)).start()
     }
 
     /** The chosen piece moved or changed size: keep out of its way and show its new numbers. */
@@ -286,7 +286,7 @@ class WidgetBar(
         flipping = true
         val out = (if (atTop) -46f else 46f) * d
         animate().cancel()
-        animate().alpha(0f).translationY(out).setDuration(130L).setInterpolator(DecelerateInterpolator()).withEndAction {
+        animate().alpha(0f).translationY(out).setDuration(Motion.ms(130L)).setInterpolator(DecelerateInterpolator()).withEndAction {
             atTop = top
             val lp = layoutParams as? FrameLayout.LayoutParams
             if (lp != null) {
@@ -296,7 +296,7 @@ class WidgetBar(
             glass?.flipped = atTop
             applyPadding()
             translationY = (if (atTop) -46f else 46f) * d
-            animate().alpha(dragAlpha).translationY(0f).setDuration(260L).setInterpolator(OvershootInterpolator(1f))
+            animate().alpha(dragAlpha).translationY(0f).setDuration(Motion.ms(260L)).setInterpolator(OvershootInterpolator(1f))
                 .withEndAction { flipping = false; post { avoid(lastBox) } }.start()
         }.start()
     }
@@ -367,7 +367,7 @@ class WidgetBar(
             body.alpha = 0f
             body.translationX = dir * 28f * d
             body.translationY = if (dir == 0) 10f * d else 0f
-            body.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260L)
+            body.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(Motion.ms(260L))
                 .setInterpolator(DecelerateInterpolator(2f)).start()
         }
         // Taller now? Make sure it isn't sitting over the piece.
@@ -397,7 +397,7 @@ class WidgetBar(
         if (animated && t != shownTitle) {
             title.alpha = 0f
             title.translationY = 6f * d
-            title.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+            title.animate().alpha(1f).translationY(0f).setDuration(Motion.ms(200L)).start()
         }
         shownTitle = t
         when {
@@ -474,7 +474,7 @@ class WidgetBar(
             Controls.paintPill(t, on, Retro.RING[1])
             if (on && !was) {
                 t.scaleX = 0.9f; t.scaleY = 0.9f
-                t.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(3f)).start()
+                t.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(240L)).setInterpolator(OvershootInterpolator(3f)).start()
             }
             t.tag = on
             if (on) selView = t
@@ -843,8 +843,8 @@ class WidgetBar(
             Controls.paintPill(t, false)
             t.setOnClickListener {
                 tick()
-                t.animate().scaleX(1.08f).scaleY(1.08f).setDuration(90L).withEndAction {
-                    t.animate().scaleX(1f).scaleY(1f).setDuration(200L).setInterpolator(OvershootInterpolator(2.5f)).start()
+                t.animate().scaleX(1.08f).scaleY(1.08f).setDuration(Motion.ms(90L)).withEndAction {
+                    t.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(200L)).setInterpolator(OvershootInterpolator(2.5f)).start()
                 }.start()
                 onPick(o)
             }
@@ -939,14 +939,14 @@ class WidgetBar(
             t.setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(90L).start()
+                        v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(Motion.ms(90L)).start()
                         held = 0
                         interval = 110L
                         t.postDelayed(repeat, 380L)
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         t.removeCallbacks(repeat)
-                        v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(3f)).start()
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(220L)).setInterpolator(OvershootInterpolator(3f)).start()
                         // A tap is one step; a scroll that started here changes nothing.
                         val tapped = e.actionMasked == MotionEvent.ACTION_UP && held == 0
                         if (tapped) { tick(); bump() }
@@ -1044,8 +1044,8 @@ class WidgetBar(
             Controls.paintPill(t, false)
             t.setOnClickListener {
                 tick()
-                t.animate().scaleX(1.06f).scaleY(1.06f).setDuration(90L).withEndAction {
-                    t.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+                t.animate().scaleX(1.06f).scaleY(1.06f).setDuration(Motion.ms(90L)).withEndAction {
+                    t.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(180L)).start()
                 }.start()
                 listener.moveTo(i)
                 // "Grows from" may have changed with it.
@@ -1103,14 +1103,14 @@ class WidgetBar(
         t.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(90L).start()
+                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(Motion.ms(90L)).start()
                     held = 0
                     interval = 120L
                     t.postDelayed(repeat, 380L)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     t.removeCallbacks(repeat)
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(3f)).start()
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(220L)).setInterpolator(OvershootInterpolator(3f)).start()
                     // A tap is one step; a scroll that started here moves nothing.
                     val tapped = e.actionMasked == MotionEvent.ACTION_UP && held == 0
                     if (tapped) { tick(); listener.nudge(dx, dy) }
@@ -1148,7 +1148,7 @@ class WidgetBar(
                 // The library's cells arrive one after another.
                 cell.alpha = 0f
                 cell.translationY = 12f * d
-                cell.animate().alpha(1f).translationY(0f).setStartDelay(30L + n * 18L).setDuration(240L)
+                cell.animate().alpha(1f).translationY(0f).setStartDelay(30L + n * 18L).setDuration(Motion.ms(240L))
                     .setInterpolator(DecelerateInterpolator(2f)).withEndAction { cell.animate().setStartDelay(0L) }.start()
                 n++
                 row!!.addView(cell, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1188,8 +1188,8 @@ class WidgetBar(
         cell.setOnClickListener {
             if (!isOpen || !adding) return@setOnClickListener
             tick()
-            cell.animate().setStartDelay(0L).scaleX(0.94f).scaleY(0.94f).setDuration(80L).withEndAction {
-                cell.animate().scaleX(1f).scaleY(1f).setDuration(160L).start()
+            cell.animate().setStartDelay(0L).scaleX(0.94f).scaleY(0.94f).setDuration(Motion.ms(80L)).withEndAction {
+                cell.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(160L)).start()
             }.start()
             adding = false
             listener.add(k.type)

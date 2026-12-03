@@ -146,7 +146,7 @@ object Controls {
                 field = v
                 animate().cancel()
                 val a = android.animation.ValueAnimator.ofFloat(shown, if (v) 1f else 0f)
-                a.duration = 220L
+                a.duration = Motion.ms(220L)
                 a.interpolator = android.view.animation.OvershootInterpolator(2.2f)
                 a.addUpdateListener { shown = it.animatedValue as Float; invalidate() }
                 a.start()
@@ -218,7 +218,7 @@ class GlassSlider(
 
     private fun press(on: Boolean) {
         val a = android.animation.ValueAnimator.ofFloat(pressed, if (on) 1f else 0f)
-        a.duration = 160L
+        a.duration = Motion.ms(160L)
         a.addUpdateListener { pressed = it.animatedValue as Float; invalidate() }
         a.start()
     }

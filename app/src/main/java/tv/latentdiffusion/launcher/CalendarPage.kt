@@ -660,7 +660,7 @@ class CalendarPage(
         month.animate().cancel()
         month.alpha = 0f
         month.translationY = dir * 28f * d
-        month.animate().alpha(1f).translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
+        month.animate().alpha(1f).translationY(0f).setDuration(Motion.ms(260L)).setInterpolator(DecelerateInterpolator(2f)).start()
         showMonth()
         load(m)
     }
@@ -875,7 +875,7 @@ class CalendarPage(
             cardLayer.alpha = 0f
             card.translationY = resources.displayMetrics.heightPixels * 0.55f
         }
-        cardLayer.animate().alpha(1f).setStartDelay(0L).setDuration(220L).start()
+        cardLayer.animate().alpha(1f).setStartDelay(0L).setDuration(Motion.ms(220L)).start()
         cardSpring.start(card.translationY, 0f, 0f) {}
     }
 
@@ -883,7 +883,7 @@ class CalendarPage(
         if (!cardShowing) return
         cardShowing = false
         cardLayer.animate().cancel()
-        cardLayer.animate().alpha(0f).setStartDelay(60L).setDuration(220L).start()
+        cardLayer.animate().alpha(0f).setStartDelay(60L).setDuration(Motion.ms(220L)).start()
         val away = max(card.height.toFloat(), resources.displayMetrics.heightPixels * 0.5f) + 40f * d
         cardSpring.start(card.translationY, max(v, 0f), away) {
             if (!cardShowing) {
@@ -900,7 +900,7 @@ class CalendarPage(
             v.animate().cancel()
             v.alpha = 0f
             v.translationY = 12f * d
-            v.animate().alpha(1f).translationY(0f).setStartDelay(70L + i * 38L).setDuration(300L)
+            v.animate().alpha(1f).translationY(0f).setStartDelay(70L + i * 38L).setDuration(Motion.ms(300L))
                 .setInterpolator(DecelerateInterpolator(2f)).start()
         }
     }
@@ -1220,13 +1220,13 @@ class CalendarPage(
         val parts = r.tag as? RowParts ?: return
         parts.sub.text = subText(parts.base, pinned)
         parts.sub.alpha = 0.25f
-        parts.sub.animate().alpha(1f).setDuration(320L).start()
+        parts.sub.animate().alpha(1f).setDuration(Motion.ms(320L)).start()
         val ring = parts.ring
         ring.animate().cancel()
         if (pinned) {
             ring.visibility = VISIBLE
             ring.scaleX = 0.2f; ring.scaleY = 0.2f; ring.alpha = 0f
-            ring.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(460L).setInterpolator(android.view.animation.OvershootInterpolator(2.4f)).start()
+            ring.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(Motion.ms(460L)).setInterpolator(android.view.animation.OvershootInterpolator(2.4f)).start()
             ring.wind(progress)
             val glow = GradientDrawable().apply { cornerRadius = 14f * d; setColor(Retro.withAlpha(Retro.RING[1], 0.18f)) }
             r.background = glow
@@ -1237,7 +1237,7 @@ class CalendarPage(
                 start()
             }
         } else {
-            ring.animate().scaleX(0.3f).scaleY(0.3f).alpha(0f).setDuration(220L).withEndAction { ring.visibility = GONE }.start()
+            ring.animate().scaleX(0.3f).scaleY(0.3f).alpha(0f).setDuration(Motion.ms(220L)).withEndAction { ring.visibility = GONE }.start()
         }
     }
 

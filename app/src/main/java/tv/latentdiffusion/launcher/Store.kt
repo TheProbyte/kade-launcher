@@ -99,7 +99,7 @@ class Store(ctx: Context) {
         get() = bool("haptic_ripple", false)
         set(v) = setBool("haptic_ripple", v)
 
-    /** 0 calm, 1 normal, 2 snappy. */
+    /** 0 calm, 1 normal, 2 snappy, 3 even snappier. */
     var animSpeed: Int
         get() = int("anim_speed", 1)
         set(v) = setInt("anim_speed", v)

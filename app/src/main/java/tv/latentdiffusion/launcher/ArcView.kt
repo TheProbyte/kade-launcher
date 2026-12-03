@@ -433,6 +433,11 @@ class ArcView(context: Context, private val host: Host) : View(context) {
     private var fy = 0f
     private var fingerDist = 0f
     private var movedOut = false
+    /**
+     * Once your finger has gone out toward a ring, that ring is yours until you come all the way back
+     * to the dot: sliding straight down from the top ring to a low app no longer grabs the middle ring.
+     */
+    private var catLocked = false
     private var cat = -1
     private var slot = -1
     private var armSearch = false
@@ -647,7 +652,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         rings = p.ringCount
         slots = p.slotCount
         quickN = p.quickCount
-        speed = when (p.animSpeed) { 0 -> 0.72f; 2 -> 1.4f; else -> 1f }
+        speed = when (p.animSpeed) { 0 -> 0.72f; 2 -> 1.4f; 3 -> 2f; else -> 1f }
+        Motion.speed = speed
         val scale = when (p.ringSize) { 0 -> 0.86f; 2 -> 1.12f; else -> 1f }
         catRadius = 150f * d * scale
         slotRadius = 272f * d * scale
@@ -1062,6 +1068,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         dragY.snap(y)
         fingerDist = 0f
         movedOut = false
+        catLocked = false
         cat = -1
         slot = -1
         armSearch = false
@@ -1126,11 +1133,12 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         var newCat: Int
         var newSlot = -1
         when {
-            fingerDist < cancelR -> newCat = -1 // back on the dot: cancel
-            // A picked ring stays picked anywhere out here, so you can slide across the other
-            // ring names to reach any of its slots. Pull back toward the dot to switch rings.
-            cat >= 0 && fingerDist > catRadius * 0.72f -> {
+            fingerDist < cancelR -> { newCat = -1; catLocked = false } // back on the dot: cancel, pick again
+            // A picked ring stays picked anywhere off the dot, so you can slide across (or past) the other
+            // rings to reach any of its slots. Only the dot lets go of it.
+            cat >= 0 && (catLocked || fingerDist > catRadius * 0.72f) -> {
                 newCat = cat
+                catLocked = true
                 if (fingerDist >= switchR) newSlot = nearestSlot(ang)
             }
             fingerDist < switchR -> newCat = nearestCat(ang) // inner band: choose a ring

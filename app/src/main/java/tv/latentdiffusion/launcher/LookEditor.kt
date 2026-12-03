@@ -119,14 +119,14 @@ class LookEditor(
         buildContent()
         panel.translationY = 60f * d
         panel.alpha = 0f
-        panel.animate().translationY(0f).alpha(1f).setDuration(280L).setInterpolator(DecelerateInterpolator(2f)).start()
+        panel.animate().translationY(0f).alpha(1f).setDuration(Motion.ms(280L)).setInterpolator(DecelerateInterpolator(2f)).start()
     }
 
     fun hide() {
         if (!isOpen) return
         isOpen = false
         setPreview(-1)
-        panel.animate().translationY(60f * d).alpha(0f).setDuration(200L).withEndAction {
+        panel.animate().translationY(60f * d).alpha(0f).setDuration(Motion.ms(200L)).withEndAction {
             if (!isOpen) visibility = GONE
         }.start()
         listener.closed()

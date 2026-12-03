@@ -420,9 +420,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         t.isClickable = true
         t.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> v.animate().setStartDelay(0L).scaleX(0.96f).scaleY(0.96f).setDuration(90L).start()
+                MotionEvent.ACTION_DOWN -> v.animate().setStartDelay(0L).scaleX(0.96f).scaleY(0.96f).setDuration(Motion.ms(90L)).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    v.animate().setStartDelay(0L).scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(OvershootInterpolator(2.5f)).start()
+                    v.animate().setStartDelay(0L).scaleX(1f).scaleY(1f).setDuration(Motion.ms(260L)).setInterpolator(OvershootInterpolator(2.5f)).start()
             }
             false
         }
@@ -660,8 +660,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             cell.setOnClickListener {
                 if (!isShowing) return@setOnClickListener
                 tick()
-                pic.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).withEndAction {
-                    pic.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(2.5f)).start()
+                pic.animate().scaleX(0.94f).scaleY(0.94f).setDuration(Motion.ms(90L)).withEndAction {
+                    pic.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(220L)).setInterpolator(OvershootInterpolator(2.5f)).start()
                 }.start()
                 pic.postDelayed({ actions.useLayout(i) }, 160L)
             }
@@ -1108,7 +1108,9 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         val openVals = intArrayOf(0, 1, 2, 3, 5)
         pillRow("Opening apps", listOf("Color + name", "Color", "Fade", "Zoom from icon", "Glass zoom"), "launch animation",
             get = { openVals.indexOf(if (store.openAnim == 4) 2 else store.openAnim).coerceAtLeast(0) }, set = { store.openAnim = openVals[it] })
-        pillRow("Animation", listOf("Calm", "Normal", "Snappy"), "speed motion", get = { store.animSpeed.coerceIn(0, 2) }, set = { store.animSpeed = it })
+        pillRow("Animation", listOf("Calm", "Normal", "Snappy", "Even snappier"), "speed motion fast faster quick snappier",
+            sub = { if (store.animSpeed == 3) "Everything moves about twice as fast as Normal" else null },
+            get = { store.animSpeed.coerceIn(0, 3) }, set = { store.animSpeed = it })
         pages.last().col.addView(pages.last().status)
 
         // ---- Updates & backup
@@ -1173,12 +1175,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         val w = width.toFloat().coerceAtLeast(1f)
         p.scroll.translationX = w * 0.6f
         p.scroll.alpha = 0f
-        p.scroll.animate().translationX(0f).alpha(1f).setDuration(300L).setInterpolator(DecelerateInterpolator(2.2f)).withEndAction {
+        p.scroll.animate().translationX(0f).alpha(1f).setDuration(Motion.ms(300L)).setInterpolator(DecelerateInterpolator(2.2f)).withEndAction {
             if (highlight != null) reveal(p, highlight)
         }.start()
         // Its sections follow one after another.
         for (k in 2 until p.col.childCount) ease(p.col.getChildAt(k), 60L + (k - 2) * 34L, 18f)
-        hub.animate().translationX(-w * 0.25f).alpha(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
+        hub.animate().translationX(-w * 0.25f).alpha(0f).setDuration(Motion.ms(260L)).setInterpolator(DecelerateInterpolator(2f)).start()
         watchBack(true)
     }
 
@@ -1193,12 +1195,12 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         val left = (1f - p.scroll.translationX / w).coerceIn(0f, 1f)
         val time = if (swiped) (120L + 200L * left).toLong() else 240L
         p.scroll.animate().cancel()
-        p.scroll.animate().translationX(if (swiped) w else w * 0.6f).alpha(0f).setStartDelay(0L).setDuration(time)
+        p.scroll.animate().translationX(if (swiped) w else w * 0.6f).alpha(0f).setStartDelay(0L).setDuration(Motion.ms(time))
             .setInterpolator(DecelerateInterpolator(if (swiped) 1.4f else 2f))
             .withEndAction { if (current !== p) p.scroll.visibility = GONE }.start()
         hub.visibility = VISIBLE
         hub.animate().cancel()
-        hub.animate().translationX(0f).alpha(1f).setStartDelay(0L).setDuration(if (swiped) time + 40L else 280L)
+        hub.animate().translationX(0f).alpha(1f).setStartDelay(0L).setDuration(Motion.ms(if (swiped) time + 40L else 280L))
             .setInterpolator(DecelerateInterpolator(2f)).start()
     }
 
@@ -1269,10 +1271,10 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         val p = current ?: return
         val w = width.toFloat().coerceAtLeast(1f)
         p.scroll.animate().cancel()
-        p.scroll.animate().translationX(0f).alpha(1f).setStartDelay(0L).setDuration(260L)
+        p.scroll.animate().translationX(0f).alpha(1f).setStartDelay(0L).setDuration(Motion.ms(260L))
             .setInterpolator(OvershootInterpolator(0.8f)).start()
         hub.animate().cancel()
-        hub.animate().translationX(-w * 0.25f).alpha(0f).setStartDelay(0L).setDuration(220L)
+        hub.animate().translationX(-w * 0.25f).alpha(0f).setStartDelay(0L).setDuration(Motion.ms(220L))
             .setInterpolator(DecelerateInterpolator(2f)).start()
     }
 
@@ -1467,7 +1469,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         visibility = VISIBLE
         alpha = 0f
         translationY = 24f * d
-        animate().alpha(1f).translationY(0f).setDuration(320L).setInterpolator(DecelerateInterpolator(2f)).start()
+        animate().alpha(1f).translationY(0f).setDuration(Motion.ms(320L)).setInterpolator(DecelerateInterpolator(2f)).start()
         // The tiles arrive one after another.
         if (!first) tileViews.forEachIndexed { i, t -> ease(t, 90L + i * 38L, 22f) }
     }
@@ -1477,7 +1479,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         v.animate().cancel()
         v.alpha = 0f
         v.translationY = rise * d
-        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(320L)
+        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(Motion.ms(320L))
             .setInterpolator(DecelerateInterpolator(2.2f)).withEndAction { v.animate().setStartDelay(0L) }.start()
     }
 
@@ -1491,7 +1493,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         hideKeyboard()
         watchBack(false)
         swiping = false
-        animate().alpha(0f).translationY(-16f * d).setDuration(240L).withEndAction {
+        animate().alpha(0f).translationY(-16f * d).setDuration(Motion.ms(240L)).withEndAction {
             visibility = GONE
             current?.scroll?.visibility = GONE
             current = null
@@ -1534,7 +1536,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             anim?.cancel()
             if (!animate) { pos = target; invalidate(); return }
             anim = ValueAnimator.ofFloat(pos, target).apply {
-                duration = 260L
+                duration = Motion.ms(260L)
                 interpolator = OvershootInterpolator(1.8f)
                 addUpdateListener { pos = it.animatedValue as Float; invalidate() }
                 start()
@@ -1572,8 +1574,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
                 t.setOnClickListener {
                     if (cur == i) return@setOnClickListener
                     select(i)
-                    t.animate().scaleX(1.06f).scaleY(1.06f).setDuration(90L).withEndAction {
-                        t.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+                    t.animate().scaleX(1.06f).scaleY(1.06f).setDuration(Motion.ms(90L)).withEndAction {
+                        t.animate().scaleX(1f).scaleY(1f).setDuration(Motion.ms(180L)).start()
                     }.start()
                     onPick(i)
                 }

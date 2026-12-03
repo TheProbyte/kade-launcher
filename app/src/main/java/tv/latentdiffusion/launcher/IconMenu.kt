@@ -160,17 +160,17 @@ class IconMenu(ctx: Context, private val store: Store) : FrameLayout(ctx) {
         isOpen = true
         visibility = VISIBLE
         scrim.alpha = 0f
-        scrim.animate().alpha(1f).setDuration(180L).start()
+        scrim.animate().alpha(1f).setDuration(Motion.ms(180L)).start()
         card.alpha = 0f
         card.translationY = 40f * d
-        card.animate().alpha(1f).translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
+        card.animate().alpha(1f).translationY(0f).setDuration(Motion.ms(260L)).setInterpolator(DecelerateInterpolator(2f)).start()
     }
 
     fun hide() {
         if (!isOpen) return
         isOpen = false
-        scrim.animate().alpha(0f).setDuration(160L).start()
-        card.animate().alpha(0f).translationY(30f * d).setDuration(180L).withEndAction { if (!isOpen) visibility = GONE }.start()
+        scrim.animate().alpha(0f).setDuration(Motion.ms(160L)).start()
+        card.animate().alpha(0f).translationY(30f * d).setDuration(Motion.ms(180L)).withEndAction { if (!isOpen) visibility = GONE }.start()
     }
 
     /** The app just changed (a new picture loaded): redraw the previews. */

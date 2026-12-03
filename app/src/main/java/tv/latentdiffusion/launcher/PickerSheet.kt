@@ -335,9 +335,9 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
 
         visibility = VISIBLE
         isOpen = true
-        scrim.animate().alpha(1f).setDuration(200L).start()
+        scrim.animate().alpha(1f).setDuration(Motion.ms(200L)).start()
         panel.translationY = h.toFloat()
-        panel.animate().translationY(0f).setDuration(360L).setInterpolator(DecelerateInterpolator(2.4f)).start()
+        panel.animate().translationY(0f).setDuration(Motion.ms(360L)).setInterpolator(DecelerateInterpolator(2.4f)).start()
 
         // No keyboard until you tap the search box (it sits at the bottom, under your thumb).
     }
@@ -368,8 +368,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
         isOpen = false
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(search.windowToken, 0)
         search.clearFocus()
-        scrim.animate().alpha(0f).setDuration(200L).start()
-        panel.animate().translationY(max(panel.height, dp(600)).toFloat()).setDuration(240L)
+        scrim.animate().alpha(0f).setDuration(Motion.ms(200L)).start()
+        panel.animate().translationY(max(panel.height, dp(600)).toFloat()).setDuration(Motion.ms(240L))
             .setInterpolator(DecelerateInterpolator())
             .withEndAction {
                 if (!isOpen) {
@@ -443,8 +443,8 @@ class PickerSheet(ctx: Context, private val repo: AppRepo, private val store: St
                     if (dy > 100f * d || vy > 900f * d) {
                         hide()
                     } else {
-                        panel.animate().translationY(0f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
-                        scrim.animate().alpha(1f).setDuration(220L).start()
+                        panel.animate().translationY(0f).setDuration(Motion.ms(220L)).setInterpolator(DecelerateInterpolator()).start()
+                        scrim.animate().alpha(1f).setDuration(Motion.ms(220L)).start()
                     }
                     return true
                 }

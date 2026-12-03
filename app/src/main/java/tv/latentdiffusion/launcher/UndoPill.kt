@@ -65,7 +65,7 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
             translationY = 18f * d
             visibility = VISIBLE
         }
-        animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+        animate().alpha(1f).translationY(0f).setDuration(Motion.ms(220)).setInterpolator(DecelerateInterpolator()).start()
         postDelayed(hideLater, stayMs)
     }
 
@@ -87,7 +87,7 @@ class UndoPill(ctx: Context, private val haptics: () -> Boolean) : TextView(ctx)
         onUndo = null
         if (visibility != VISIBLE) return
         animate().cancel()
-        animate().alpha(0f).translationY(14f * d).setDuration(180).withEndAction { visibility = GONE }.start()
+        animate().alpha(0f).translationY(14f * d).setDuration(Motion.ms(180)).withEndAction { visibility = GONE }.start()
     }
 
     companion object {
