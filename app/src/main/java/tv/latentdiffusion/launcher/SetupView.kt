@@ -372,11 +372,13 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
                 row = r
                 tiles.addView(r, lp().apply { topMargin = dp(10) })
             }
-            row!!.addView(tile(name, blurb, icon) { openPage(i, null) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                if (i % 2 == 0) rightMargin = dp(10)
-            })
+            // An odd one out at the end gets the full width (in a half-empty row it collapsed to nothing).
+            val alone = i == tileInfo.size - 1 && i % 2 == 0
+            row!!.addView(tile(name, blurb, icon) { openPage(i, null) },
+                LinearLayout.LayoutParams(0, if (alone) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (i % 2 == 0 && !alone) rightMargin = dp(10)
+                })
         }
-        if (tileInfo.size % 2 == 1) row?.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         hubCol.addView(tiles, lp().apply { topMargin = dp(6) })
 
         hubStatus.typeface = Fonts.body
@@ -1678,7 +1680,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             Triple("Apps & icons", "Icon style, hidden apps and web apps", 3),
             Triple("Info", "Weather, battery, glucose and music", 4),
             Triple("Gestures & feel", "Swipes, taps, vibration and speed", 5),
-            Triple("Updates & backup", "Get the newest Bloom, save or restore your layout", 6),
+            Triple("Updates & backup", "Bloom and Vault updates, save or restore your layout", 6),
         )
     }
 }
