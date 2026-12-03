@@ -1059,6 +1059,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         invalidate()
     }
 
+    /** A choreography wait at the chosen Animation speed. */
+    private fun ms(v: Long): Long = (v / speed).toLong()
+
     private fun startDrag(x: Float, y: Float, now: Long) {
         dragging = true
         dragStartTime = now
@@ -1074,13 +1077,14 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         armSearch = false
         editArmed = false
         // A tiny wait before the rings bloom, so a quick tap (or the first of a double-tap) doesn't flash them.
-        val wait = 70L
+        // Like every wait in the choreography, it follows the Animation speed.
+        val wait = ms(70L)
         bloom.to(1f, wait, now)
         topFade.to(1f, wait, now)
         press.to(1f)
         quickVis.to(0f, wait, now)
-        for (i in 0 until rings) catP[i].to(1f, wait + i * 40L, now)
-        sweepStart = now + wait + 60L
+        for (i in 0 until rings) catP[i].to(1f, wait + ms(i * 40L), now)
+        sweepStart = now + wait + ms(60L)
         buzz(TICK)
         invalidate()
     }
@@ -1164,9 +1168,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
             }
             if (newCat >= 0) {
                 catHi[newCat].to(1f)
-                for (j in 0 until slots) slotP[newCat][j].to(1f, j * 30L, now)
+                for (j in 0 until slots) slotP[newCat][j].to(1f, ms(j * 30L), now)
                 // One buzz for the ring, or a little ripple, one per bubble as they rise.
-                if (sRipple) tickRise(slots, 30L) else { tickHandler.removeCallbacksAndMessages(null); buzz(TICK) }
+                if (sRipple) tickRise(slots, ms(30L)) else { tickHandler.removeCallbacksAndMessages(null); buzz(TICK) }
             } else {
                 tickHandler.removeCallbacksAndMessages(null)
                 buzz(TICK)
@@ -1271,7 +1275,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         bloom.to(0f)
         topFade.to(0f)
         press.to(0f)
-        quickVis.to(1f, 120L, now)
+        quickVis.to(1f, ms(120L), now)
         for (i in 0 until maxRings) {
             catP[i].to(0f, (rings - 1 - i).coerceAtLeast(0) * 25L, now)
             catHi[i].to(0f)
@@ -1345,8 +1349,8 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         for (s in folderSelS) s.to(0f)
         folderSel = -1
         if (cat >= 0) {
-            for (j in 0 until slots) slotP[cat][j].to(1f, 60L + j * 30L, now)
-            tickRise(slots, 30L)
+            for (j in 0 until slots) slotP[cat][j].to(1f, ms(60L + j * 30L), now)
+            tickRise(slots, ms(30L))
         }
         slot = -1
     }
@@ -1388,9 +1392,9 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         quickVis.to(0f)
         for (k in 0 until maxSlots) {
             folderRise[k].snap(0f)
-            if (k < f.apps.size) folderRise[k].to(1f, 40L + k * 35L, now)
+            if (k < f.apps.size) folderRise[k].to(1f, ms(40L + k * 35L), now)
         }
-        tickRise(f.apps.size, 35L)
+        tickRise(f.apps.size, ms(35L))
         invalidate()
     }
 
@@ -1438,7 +1442,7 @@ class ArcView(context: Context, private val host: Host) : View(context) {
                     folderP.to(0f)
                     bloom.to(0f)
                     for (r in folderRise) r.to(0f)
-                    quickVis.to(1f, 300L, now)
+                    quickVis.to(1f, ms(300L), now)
                     startReveal(app, Retro.RING[folderRing], p, now)
                 } else if (folderDown == -1) {
                     closeFolder()
@@ -1470,10 +1474,10 @@ class ArcView(context: Context, private val host: Host) : View(context) {
         puckArrive.snap(0.55f)
         puckArrive.to(1f, 0L, now)
         topArrive.snap(0f)
-        topArrive.to(1f, 40L, now)
+        topArrive.to(1f, ms(40L), now)
         for (i in arriveS.indices) {
             arriveS[i].snap(0f)
-            arriveS[i].to(1f, 70L + i * 55L, now)
+            arriveS[i].to(1f, ms(70L + i * 55L), now)
         }
         invalidate()
     }

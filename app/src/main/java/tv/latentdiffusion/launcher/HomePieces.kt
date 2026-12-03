@@ -2574,7 +2574,7 @@ class HomePieces(private val view: View, private val env: Env) {
             lv.started = true
             lv.joinA.snap(if (p.group != 0) 1f else 0f)
             lv.appear.snap(0f)
-            lv.appear.to(1f, 140L + 70L * i, now)
+            lv.appear.to(1f, Motion.ms(140L + 70L * i), now)
         }
         view.invalidate()
     }
