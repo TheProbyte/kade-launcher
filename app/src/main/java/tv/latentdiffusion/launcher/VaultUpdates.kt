@@ -127,7 +127,7 @@ object VaultUpdates {
     private fun install(app: Context, f: File, build: Long?, report: ((String) -> Unit)?) {
         if (!app.packageManager.canRequestPackageInstalls()) {
             // Keep the download; the next check (or going home, once allowed) installs it.
-            report?.invoke("Allow Bloom to install apps, then check again.")
+            report?.invoke("Allow Pane to install apps, then check again.")
             if (report != null) {
                 val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

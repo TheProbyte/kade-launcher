@@ -725,7 +725,7 @@ class WidgetBar(
                 hs.addView(row)
                 box.addView(hs)
                 body.addView(box)
-                if ("dnd" in have) body.addView(note("Do Not Disturb needs Bloom to be allowed to change it; the first tap takes you there."))
+                if ("dnd" in have) body.addView(note("Do Not Disturb needs Pane to be allowed to change it; the first tap takes you there."))
             }
         }
     }

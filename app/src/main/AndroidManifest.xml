@@ -37,7 +37,7 @@
     </queries>
 
     <application
-        android:label="Bloom"
+        android:label="Pane"
         android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher"
         android:theme="@style/LauncherTheme"
@@ -112,7 +112,7 @@
         <service
             android:name=".LockService"
             android:exported="true"
-            android:label="Bloom"
+            android:label="Pane"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -125,7 +125,7 @@
         <service
             android:name=".MediaListener"
             android:exported="true"
-            android:label="Bloom"
+            android:label="Pane"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

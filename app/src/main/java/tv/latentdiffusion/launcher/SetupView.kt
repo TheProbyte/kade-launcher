@@ -393,7 +393,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         val now = Updater.build(context)
         val f = Updater.found?.takeIf { it.build > now }
         updTitle.text = if (f != null) "Build ${f.build} is ready" else "Updates"
-        updSub.text = if (f != null) "You're on build $now · tap to update" else "Bloom build $now · tap to check for a newer one"
+        updSub.text = if (f != null) "You're on build $now · tap to update" else "Pane build $now · tap to check for a newer one"
         updAction.text = if (f != null) "Update" else "Check"
     }
 
@@ -1121,13 +1121,13 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         page(6)
         group()
         linkRow({ "Check for updates" }, { "Version ${Updater.versionName(context)}" }, "update version new") { actions.checkUpdates(report()) }
-        switchRow("Update by itself", { "New builds install on their own while you're in another app, then Bloom says it updated" },
+        switchRow("Update by itself", { "New builds install on their own while you're in another app, then Pane says it updated" },
             "update automatic auto install", get = { store.autoUpdate }, set = { store.autoUpdate = it })
         if (VaultUpdates.installedBuild(context) != null) {
             linkRow({ "Check for Vault updates" }, { VaultUpdates.summary(context, store) }, "vault password update check version") {
                 VaultUpdates.checkNow(context, store, report())
             }
-            switchRow("Keep Vault up to date", { "Vault has no internet, so Bloom fetches its new builds and installs them while you're on the home screen" },
+            switchRow("Keep Vault up to date", { "Vault has no internet, so Pane fetches its new builds and installs them while you're on the home screen" },
                 "vault password update", get = { store.vaultUpdates }, set = { store.vaultUpdates = it })
         }
         linkRow({ "Match home wallpaper to the launcher" }, null, "wallpaper sync") { actions.matchWallpaper(report()) }
@@ -1680,7 +1680,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             Triple("Apps & icons", "Icon style, hidden apps and web apps", 3),
             Triple("Info", "Weather, battery, glucose and music", 4),
             Triple("Gestures & feel", "Swipes, taps, vibration and speed", 5),
-            Triple("Updates & backup", "Bloom and Vault updates, save or restore your layout", 6),
+            Triple("Updates & backup", "Pane and Vault updates, save or restore your layout", 6),
         )
     }
 }

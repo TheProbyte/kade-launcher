@@ -12,7 +12,7 @@ class HealthInfoActivity : Activity() {
         super.onCreate(savedInstanceState)
         val d = resources.displayMetrics.density
         val t = TextView(this)
-        t.text = "Bloom reads today's step count from Health Connect to show it on your home screen. " +
+        t.text = "Pane reads today's step count from Health Connect to show it on your home screen. " +
             "It doesn't write anything, keep a history, or send your steps anywhere.\n\nTap to close."
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
         t.setTextColor(Retro.INK)

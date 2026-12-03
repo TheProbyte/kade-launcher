@@ -251,18 +251,18 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
                     if (strikes >= 2) {
                         store.dexcomPaused = true
                         retryAt = 0L
-                        "Dexcom turned the login down twice, so Bloom stopped trying. If her password changed, sign out and connect with the new one; " +
+                        "Dexcom turned the login down twice, so Pane stopped trying. If her password changed, sign out and connect with the new one; " +
                             "if not, wait 15 minutes and tap Try again."
                     } else {
                         retryAt = System.currentTimeMillis() + COOL_OFF
-                        "Dexcom said the password was wrong. It says that during a short lockout too, so Bloom will try once more at ${clock(retryAt)}." +
+                        "Dexcom said the password was wrong. It says that during a short lockout too, so Pane will try once more at ${clock(retryAt)}." +
                             (if (report != null) " If you just typed it in, check it: her Dexcom username, email, or phone with +1 in front." else "")
                     }
                 } else if ((lastError ?: "").startsWith("locked")) {
                     // Dexcom said outright that it's locked: any try now only extends it.
                     forgetSession()
                     retryAt = System.currentTimeMillis() + LOCK_WAIT
-                    "Dexcom has locked sign-ins for a while (too many tries). Bloom will leave it alone and try again at ${clock(retryAt)}."
+                    "Dexcom has locked sign-ins for a while (too many tries). Pane will leave it alone and try again at ${clock(retryAt)}."
                 } else {
                     failures++
                     "Dexcom: $lastError"

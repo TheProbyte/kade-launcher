@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="lock_service_desc">Lets Bloom lock your phone when you double-tap the home screen, and pull down notifications when you swipe down. It does not read your screen.</string>
-    <string name="home_wallpaper_name">Bloom background</string>
-    <string name="home_wallpaper_desc">Your Bloom backdrop, held perfectly still when you swipe home.</string>
+    <string name="lock_service_desc">Lets Pane lock your phone when you double-tap the home screen, and pull down notifications when you swipe down. It does not read your screen.</string>
+    <string name="home_wallpaper_name">Pane background</string>
+    <string name="home_wallpaper_desc">Your Pane backdrop, held perfectly still when you swipe home.</string>
 </resources>

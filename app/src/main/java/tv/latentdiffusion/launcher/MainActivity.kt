@@ -884,7 +884,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             "dnd" -> {
                 val nm = getSystemService(android.app.NotificationManager::class.java) ?: return
                 if (!nm.isNotificationPolicyAccessGranted) {
-                    toast("Allow Bloom here to switch Do Not Disturb from the home screen.")
+                    toast("Allow Pane here to switch Do Not Disturb from the home screen.")
                     try { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (e: Exception) { }
                     return
                 }
@@ -1473,13 +1473,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
 
     override fun expandShade() {
         if (!SystemUi.expandNotifications(this)) {
-            toast("To pull down notifications, turn on Bloom in Settings → Accessibility.")
+            toast("To pull down notifications, turn on Pane in Settings → Accessibility.")
         }
     }
 
     override fun lockScreen() {
         if (!LockService.lock()) {
-            toast("Double-tap to lock needs Bloom turned on in Settings → Accessibility.")
+            toast("Double-tap to lock needs Pane turned on in Settings → Accessibility.")
         }
     }
 
@@ -1546,11 +1546,11 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             val at = java.time.Instant.ofEpochMilli(retry).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
                 .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a"))
             val note = when {
-                paused -> "\n\nDexcom turned the login down twice, so Bloom stopped trying (more tries can keep her account locked). " +
+                paused -> "\n\nDexcom turned the login down twice, so Pane stopped trying (more tries can keep her account locked). " +
                     "Dexcom says \"wrong password\" during a short lockout too. If her password hasn't changed, wait 15 minutes and tap Try again. " +
                     "If it has, sign out and connect with the new one."
                 retry > System.currentTimeMillis() -> "\n\nDexcom turned the login down once. That also happens during a short lockout, " +
-                    "so Bloom is leaving it alone and will try once more at $at."
+                    "so Pane is leaving it alone and will try once more at $at."
                 else -> ""
             }
             android.app.AlertDialog.Builder(this, theme)
@@ -1782,8 +1782,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     /** "Check for updates" found one: one confirm, then it downloads, installs and restarts on its own. */
     override fun confirmUpdate(f: Updater.Found, report: (String) -> Unit) {
         android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Update Bloom?")
-            .setMessage("Build ${f.build} is out (you're on build ${Updater.build(this)}). Bloom downloads it, installs it and restarts by itself. " +
+            .setTitle("Update Pane?")
+            .setMessage("Build ${f.build} is out (you're on build ${Updater.build(this)}). Pane downloads it, installs it and restarts by itself. " +
                 "Your layout and settings stay as they are.")
             .setPositiveButton("Update") { _, _ -> Updater.update(this, f, report) }
             .setNegativeButton("Not now", null)
@@ -1838,7 +1838,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             return
         }
         startSafely(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        report("Turn on Bloom under Notification access. If it's greyed out: Settings → Apps → Bloom → ⋮ → Allow restricted settings, then try again.")
+        report("Turn on Pane under Notification access. If it's greyed out: Settings → Apps → Pane → ⋮ → Allow restricted settings, then try again.")
     }
 
     override fun requestLock(report: (String) -> Unit) {
@@ -1847,7 +1847,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             return
         }
         startSafely(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        report("Open Downloaded apps → Bloom and turn it on. If it's greyed out: Settings → Apps → Bloom → ⋮ → Allow restricted settings, then try again.")
+        report("Open Downloaded apps → Pane and turn it on. If it's greyed out: Settings → Apps → Pane → ⋮ → Allow restricted settings, then try again.")
     }
 
     override fun appFontChanged() {
@@ -1958,7 +1958,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             } catch (e: Exception) { null }
             val prefs = root?.optJSONObject("prefs")
             if (root == null || prefs == null || root.optString("app") != "kade-launcher") {
-                runOnUiThread { setup.setStatus("That file isn't a Bloom backup.") }
+                runOnUiThread { setup.setStatus("That file isn't a Pane backup.") }
                 return@Thread
             }
             val photo = root.optString("backdrop", "")
@@ -1995,7 +1995,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         val mode = ops?.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
         if (mode != AppOpsManager.MODE_ALLOWED) {
             startSafely(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-            report("Allow usage access for Bloom, then come back and tap Fill again.")
+            report("Allow usage access for Pane, then come back and tap Fill again.")
             return
         }
         val usm = getSystemService(UsageStatsManager::class.java)

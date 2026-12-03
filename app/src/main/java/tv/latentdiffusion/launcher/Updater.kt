@@ -169,7 +169,7 @@ object Updater {
         if (!ctx.packageManager.canRequestPackageInstalls()) {
             // In the background (nobody asked just now): keep it waiting rather than pop a settings screen up.
             if (report == null) { pending = apk; return }
-            report.invoke("Allow Bloom to install updates, then check again.")
+            report.invoke("Allow Pane to install updates, then check again.")
             val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try { ctx.startActivity(i) } catch (e: Exception) { }
@@ -194,7 +194,7 @@ object Updater {
                 )
                 session.commit(pending.intentSender)
             }
-            report?.invoke("Installing… Bloom restarts by itself in a moment.")
+            report?.invoke("Installing… Pane restarts by itself in a moment.")
         } catch (e: Exception) {
             report?.invoke("Update failed to install.")
         }
