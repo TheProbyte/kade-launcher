@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
@@ -70,11 +72,24 @@ jobs:
           name: Pane-0.1.${{ github.run_number }}
           path: Pane-*.apk
 
+      - name: Write the update notes (what changed since the last build)
+        run: |
+          prev=$(git tag --list 'build-*' --sort=-v:refname | head -1)
+          {
+            echo "## What's new"
+            if [ -n "$prev" ]; then range="$prev..HEAD"; else range="-1"; fi
+            git log --no-merges --pretty='- %s' $range | head -40
+            echo
+            echo "## Install"
+            echo "Tap the .apk below to download and install. It installs over the previous version and keeps your setup."
+          } > notes.md
+          cat notes.md
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Bloom 0.1.${{ github.run_number }}
-          body: Tap the .apk below to download and install. It installs over the previous version and keeps your rings and slots.
+          name: Pane 0.1.${{ github.run_number }}
+          body_path: notes.md
           files: Pane-*.apk
           make_latest: "true"

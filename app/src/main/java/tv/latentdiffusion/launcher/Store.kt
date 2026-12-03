@@ -257,6 +257,15 @@ class Store(ctx: Context) {
         set(v) = setBool("contacts_declined", v)
 
     // Recently opened apps (newest first)
+    /** What's new in a build (from its release), kept so it shows without the network. */
+    fun notesFor(build: Long): List<String>? {
+        if (prefs.getLong("notes_build", 0L) != build) return null
+        return prefs.getString("notes_text", null)?.split("\n")?.filter { it.isNotBlank() }
+    }
+    fun setNotes(build: Long, lines: List<String>) {
+        prefs.edit().putLong("notes_build", build).putString("notes_text", lines.joinToString("\n")).apply()
+    }
+
     /** The first-run tour has been seen (or skipped). */
     var tourDone: Boolean
         get() = bool("tour_done", false)

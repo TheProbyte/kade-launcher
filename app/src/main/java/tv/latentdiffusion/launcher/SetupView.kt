@@ -54,6 +54,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun checkUpdates(report: (String) -> Unit)
         fun confirmUpdate(f: Updater.Found, report: (String) -> Unit)
         fun showTour()
+        fun showNotes(build: Long, notes: List<String>)
+        fun whatsNew(report: (String) -> Unit)
         fun matchWallpaper(report: (String) -> Unit)
         fun moveDot()
         fun openHidden()
@@ -1158,6 +1160,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         page(6)
         group()
         linkRow({ "Check for updates" }, { "Version ${Updater.versionName(context)}" }, "update version new") { actions.checkUpdates(report()) }
+        linkRow({ "What's new" }, { "The changes in build ${Updater.build(context)}" }, "update log changelog patch notes new changes") { actions.whatsNew(report()) }
         switchRow("Update by itself", { "New builds install on their own while you're in another app, then Pane says it updated" },
             "update automatic auto install", get = { store.autoUpdate }, set = { store.autoUpdate = it })
         if (VaultUpdates.installedBuild(context) != null) {

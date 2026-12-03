@@ -411,7 +411,32 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         if (before == now) return
         store.seenBuild = now
         if (before == 0L || before > now || !::undoPill.isInitialized) return
-        mainHandler.postDelayed({ undoPill.show("Updated to build $now", Retro.RING[1], "OK", 4000L) {} }, 700L)
+        // Once the notes are in: "Updated to build N · WHAT'S NEW".
+        Updater.loadNotes(store, now) { notes ->
+            mainHandler.postDelayed({
+                if (notes.isEmpty()) undoPill.show("Updated to build $now", Retro.RING[1], "OK", 4000L) {}
+                else undoPill.show("Updated to build $now", Retro.RING[1], "WHAT'S NEW", 7000L) { showNotes(now, notes) }
+            }, 700L)
+        }
+    }
+
+    /** "What's new in build N": the changes, one per line. */
+    override fun showNotes(build: Long, notes: List<String>) {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("What's new in build $build")
+            .setMessage(if (notes.isEmpty()) "No notes for this build." else notes.joinToString("\n\n") { "• $it" })
+            .setPositiveButton("Nice", null)
+            .show()
+    }
+
+    override fun whatsNew(report: (String) -> Unit) {
+        val now = Updater.build(this)
+        report("Loading what's new…")
+        Updater.loadNotes(store, now) { notes ->
+            report("")
+            if (notes.isEmpty()) report("Couldn't load the notes for build $now. Check your connection and try again.")
+            else showNotes(now, notes)
+        }
     }
 
     /** Found in the background (not updating by itself): a one-tap pill on the home screen. */
@@ -1795,7 +1820,9 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Update Pane?")
             .setMessage("Build ${f.build} is out (you're on build ${Updater.build(this)}). Pane downloads it, installs it and restarts by itself. " +
-                "Your layout and settings stay as they are.")
+                "Your layout and settings stay as they are." +
+                (if (f.notes.isEmpty()) "" else "\n\nWhat's new:\n" + f.notes.take(8).joinToString("\n") { "• $it" } +
+                    (if (f.notes.size > 8) "\n• …and ${f.notes.size - 8} more" else "")))
             .setPositiveButton("Update") { _, _ -> Updater.update(this, f, report) }
             .setNegativeButton("Not now", null)
             .show()

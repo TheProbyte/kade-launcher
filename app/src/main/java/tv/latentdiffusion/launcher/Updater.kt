@@ -26,7 +26,9 @@ import java.net.URL
  * Needs the repo's releases to be readable without signing in (a public repo).
  */
 object Updater {
-    private const val LATEST = "https://api.github.com/repos/TheProbyte/kade-launcher/releases/latest"
+    // GitHub keeps redirecting the old repo name, so this keeps working if the repo is renamed.
+    private const val REPO = "https://api.github.com/repos/TheProbyte/kade-launcher"
+    private const val LATEST = "$REPO/releases/latest"
     private const val EVERY_MS = 3L * 60 * 60 * 1000
 
     @Volatile private var busy = false
@@ -46,8 +48,39 @@ object Updater {
     private fun versionCode(ctx: Context): Long =
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode
 
-    /** A newer build on GitHub: its number and where its APK is. */
-    class Found(val build: Long, val url: String)
+    /** A newer build on GitHub: its number, where its APK is, and what's new in it. */
+    class Found(val build: Long, val url: String, val notes: List<String> = emptyList())
+
+    /**
+     * The "What's new" lines from a release's notes: the bullet lines CI writes under "## What's new"
+     * (one per change since the build before).
+     */
+    fun notesFrom(body: String): List<String> {
+        val lines = body.lines()
+        val start = lines.indexOfFirst { it.trim().equals("## What's new", ignoreCase = true) }
+        if (start < 0) return emptyList()
+        return lines.drop(start + 1).takeWhile { !it.startsWith("## ") }
+            .map { it.trim() }.filter { it.startsWith("- ") }.map { it.removePrefix("- ").trim() }.filter { it.isNotEmpty() }
+    }
+
+    /** What's new in build [build] (this one, usually), from its release page; null if it can't be reached. Call off the main thread. */
+    fun notesFor(build: Long): List<String>? = try {
+        notesFrom(JSONObject(get("$REPO/releases/tags/build-$build")).optString("body"))
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Fetches [build]'s notes in the background, keeps them, then hands them to [done] on the main thread. */
+    fun loadNotes(store: Store, build: Long, done: (List<String>) -> Unit) {
+        val have = store.notesFor(build)
+        if (have != null) { done(have); return }
+        val main = Handler(Looper.getMainLooper())
+        Thread {
+            val n = notesFor(build)
+            if (n != null) store.setNotes(build, n)
+            main.post { done(n ?: emptyList()) }
+        }.start()
+    }
 
     /** The newest build seen on the last check, when it's newer than this one (shown in Settings). */
     @Volatile var found: Found? = null
@@ -85,7 +118,7 @@ object Updater {
                         if (a.optString("name").endsWith(".apk")) url = a.optString("browser_download_url")
                     }
                     if (url == null) throw IllegalStateException("no apk")
-                    val f = Found(remote, url)
+                    val f = Found(remote, url, notesFrom(json.optString("body")))
                     found = f
                     if (report == null && auto) {
                         // Found on its own with "Update by itself" on: fetch it now, install when you're away from home.
