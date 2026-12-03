@@ -59,6 +59,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     private val lookFile by lazy { File(filesDir, HomeBackdrop.LOOK_FILE) }
     private lateinit var undoPill: UndoPill
     private lateinit var iconMenu: IconMenu
+    private lateinit var tour: Tour
     private lateinit var calendar: CalendarPage
     private lateinit var lookEditor: LookEditor
     private lateinit var widgetBar: WidgetBar
@@ -282,6 +283,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         widgetBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (undoPill.visibility == android.view.View.VISIBLE) undoPill.reposition() }
         iconMenu = IconMenu(this, store) { sheet.glassSource?.invoke() }
         root.addView(iconMenu, FrameLayout.LayoutParams(match, match))
+        tour = Tour(this, store) { sheet.glassSource?.invoke() }
+        root.addView(tour, FrameLayout.LayoutParams(match, match))
         sheet.onAppMenu = { app, fromList -> openIconMenu(app, fromList) }
         root.addView(night, FrameLayout.LayoutParams(match, match))
         setContentView(root)
@@ -306,6 +309,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         when {
             widgetBar.isOpen -> if (!widgetBar.back()) closeWidgetEditor()
             iconMenu.isOpen -> iconMenu.hide()
+            tour.isOpen -> tour.hide()
             lookEditor.isOpen -> lookEditor.hide()
             calendar.isOpen && !sheet.isOpen && !setup.isShowing -> { if (!calendar.back()) calendar.close() }
             sheet.isOpen -> sheet.hide()
@@ -1546,8 +1550,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             val at = java.time.Instant.ofEpochMilli(retry).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
                 .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a"))
             val note = when {
-                paused -> "\n\nDexcom turned the login down twice, so Pane stopped trying (more tries can keep her account locked). " +
-                    "Dexcom says \"wrong password\" during a short lockout too. If her password hasn't changed, wait 15 minutes and tap Try again. " +
+                paused -> "\n\nDexcom turned the login down twice, so Pane stopped trying (more tries can keep the account locked). " +
+                    "Dexcom says \"wrong password\" during a short lockout too. If the password hasn't changed, wait 15 minutes and tap Try again. " +
                     "If it has, sign out and connect with the new one."
                 retry > System.currentTimeMillis() -> "\n\nDexcom turned the login down once. That also happens during a short lockout, " +
                     "so Pane is leaving it alone and will try once more at $at."
@@ -1588,8 +1592,8 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         box.addView(pass)
         android.app.AlertDialog.Builder(this, theme)
             .setTitle("Show glucose on home")
-            .setMessage("Uses Dexcom Share with the account of the person wearing the sensor (Share must be on in her Dexcom app). " +
-                "The password is encrypted on this phone. Unofficial and for glancing only; use her Dexcom app or meter for decisions.")
+            .setMessage("Uses Dexcom Share with the account of the person wearing the sensor (Share must be on in the Dexcom app). " +
+                "The password is encrypted on this phone. Unofficial and for glancing only; use the Dexcom app or meter for decisions.")
             .setView(box)
             .setPositiveButton("Connect") { _, _ ->
                 val u = user.text.toString().trim()
@@ -1764,6 +1768,13 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
     override fun onDone() {
         arc.applySettings()
         matchWallpaperOnce()
+        // First time through: the short tour, once the home screen has settled in.
+        if (!store.tourDone) mainHandler.postDelayed({ if (!setup.isShowing) tour.show() }, 900L)
+    }
+
+    override fun showTour() {
+        setup.hide()
+        mainHandler.postDelayed({ tour.show() }, 450L)
     }
 
     override fun settingsChanged() {

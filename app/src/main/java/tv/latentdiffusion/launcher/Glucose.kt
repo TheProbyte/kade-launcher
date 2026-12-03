@@ -236,7 +236,7 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
                 if (store.dexcomStrikes != 0 || retryAt != 0L) clearStrikes()
                 saveLast()
                 val v = value
-                if (v == null) "Signed in to Dexcom, but there's no reading from the last 24 hours. Check that Share is on in her Dexcom app."
+                if (v == null) "Signed in to Dexcom, but there's no reading from the last 24 hours. Check that Share is on in the Dexcom app."
                 else "Connected: $v mg/dL ${arrow(trend)}"
             } catch (e: TooSoon) {
                 // Not an error: just holding off so sign-ins don't pile up. scheduleNext waits for the right moment.
@@ -251,12 +251,12 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
                     if (strikes >= 2) {
                         store.dexcomPaused = true
                         retryAt = 0L
-                        "Dexcom turned the login down twice, so Pane stopped trying. If her password changed, sign out and connect with the new one; " +
+                        "Dexcom turned the login down twice, so Pane stopped trying. If the password changed, sign out and connect with the new one; " +
                             "if not, wait 15 minutes and tap Try again."
                     } else {
                         retryAt = System.currentTimeMillis() + COOL_OFF
                         "Dexcom said the password was wrong. It says that during a short lockout too, so Pane will try once more at ${clock(retryAt)}." +
-                            (if (report != null) " If you just typed it in, check it: her Dexcom username, email, or phone with +1 in front." else "")
+                            (if (report != null) " If you just typed it in, check it: the Dexcom username, email, or phone with +1 in front." else "")
                     }
                 } else if ((lastError ?: "").startsWith("locked")) {
                     // Dexcom said outright that it's locked: any try now only extends it.

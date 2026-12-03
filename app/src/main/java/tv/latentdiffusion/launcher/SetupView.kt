@@ -53,6 +53,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         fun settingsChanged()
         fun checkUpdates(report: (String) -> Unit)
         fun confirmUpdate(f: Updater.Found, report: (String) -> Unit)
+        fun showTour()
         fun matchWallpaper(report: (String) -> Unit)
         fun moveDot()
         fun openHidden()
@@ -142,6 +143,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         val scroll = ScrollView(context)
         val col = LinearLayout(context)
         val status = TextView(context)
+        /** A short "what's in here" note, shown until it's been read once. */
+        var intro: View? = null
     }
 
     private class Item(val page: Int, val title: String, val hay: String, val view: View)
@@ -374,7 +377,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             }
             // An odd one out at the end gets the full width (in a half-empty row it collapsed to nothing).
             val alone = i == tileInfo.size - 1 && i % 2 == 0
-            row!!.addView(tile(name, blurb, icon) { openPage(i, null) },
+            val words = if (i == 6 && VaultUpdates.installedBuild(context) != null) "Pane and Vault updates, save or restore your layout" else blurb
+            row!!.addView(tile(name, words, icon) { openPage(i, null) },
                 LinearLayout.LayoutParams(0, if (alone) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                     if (i % 2 == 0 && !alone) rightMargin = dp(10)
                 })
@@ -516,6 +520,38 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
             setTextColor(Retro.INK)
         }, lp().apply { topMargin = dp(4); leftMargin = dp(4) })
+        introText.getOrNull(i)?.let { words ->
+            val box = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(14), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(Retro.withAlpha(Retro.INK, 0.07f))
+                    cornerRadius = 18f * d
+                    setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.12f))
+                }
+            }
+            box.addView(TextView(context).apply {
+                text = words
+                typeface = Fonts.body
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                setTextColor(Retro.DIM)
+                setLineSpacing(0f, 1.25f)
+            })
+            box.addView(TextView(context).apply {
+                text = "Got it"
+                typeface = Fonts.bodyMedium
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                setTextColor(Retro.RING[1])
+                setPadding(0, dp(8), dp(8), dp(8))
+                setOnClickListener {
+                    tick()
+                    store.markIntroSeen(i)
+                    box.animate().alpha(0f).translationY(-6f * d).setDuration(Motion.ms(180L)).withEndAction { box.visibility = GONE }.start()
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            p.intro = box
+            p.col.addView(box, lp().apply { topMargin = dp(14) })
+        }
         p.status.typeface = Fonts.body
         p.status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         p.status.setTextColor(Retro.DIM)
@@ -1102,6 +1138,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             if (!v) store.doubleTapLock = false else { store.doubleTapLock = true; actions.requestLock(report()) }
         }
         switchRow("Double-tap the dot for the last app", null, "recent previous switch", get = { store.doubleTapDot }, set = { store.doubleTapDot = it })
+        linkRow({ "Show the tour again" }, { "A quick walk through the dot, search, swipes and the menu" }, "tutorial help guide onboarding how") { actions.showTour() }
         pillRow("Newest recent app", listOf("On the left", "On the right"), "recents search drawer order reverse direction",
             sub = { "In search's Recent row" }, get = { if (store.recentsRight) 1 else 0 }, set = { store.recentsRight = it == 1 })
         group("FEEL")
@@ -1175,6 +1212,7 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
         refreshAll()
         p.scroll.scrollTo(0, 0)
         p.status.text = ""
+        p.intro?.let { it.visibility = if (store.introSeen(i)) GONE else VISIBLE; it.alpha = 1f; it.translationY = 0f }
         p.scroll.visibility = VISIBLE
         val w = width.toFloat().coerceAtLeast(1f)
         p.scroll.translationX = w * 0.6f
@@ -1680,7 +1718,18 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             Triple("Apps & icons", "Icon style, hidden apps and web apps", 3),
             Triple("Info", "Weather, battery, glucose and music", 4),
             Triple("Gestures & feel", "Swipes, taps, vibration and speed", 5),
-            Triple("Updates & backup", "Pane and Vault updates, save or restore your layout", 6),
+            Triple("Updates & backup", "Get the newest Pane, save or restore your layout", 6),
+        )
+
+        /** What each section is for, shown the first time it's opened. */
+        private val introText = arrayOf(
+            "Your widgets and how they're laid out, the daily verse, and night mode. Quickest way to edit widgets: hold the home screen and tap Widgets, then drag them where you want.",
+            "Your background photo (or a set that takes turns), how blurred and tinted it is, rain on the glass, and the fonts.",
+            "Name and color your rings, choose how many app spots each has, and set the quick apps beside the dot.",
+            "How app icons look, which apps are hidden from search, and web apps you've added.",
+            "Connect what your widgets show: weather, battery, glucose from a Dexcom account, and what's playing.",
+            "What swipes and double-taps do, how strong the vibration is, and how fast everything moves. The tour lives here too.",
+            "Check for a newer version of Pane, and save your whole setup to a file (or bring one back) to move it to another phone.",
         )
     }
 }

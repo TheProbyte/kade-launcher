@@ -257,6 +257,18 @@ class Store(ctx: Context) {
         set(v) = setBool("contacts_declined", v)
 
     // Recently opened apps (newest first)
+    /** The first-run tour has been seen (or skipped). */
+    var tourDone: Boolean
+        get() = bool("tour_done", false)
+        set(v) = setBool("tour_done", v)
+    /** Settings sections whose little intro has been read ("Got it"). */
+    fun introSeen(page: Int): Boolean = prefs.getStringSet("intros_seen", emptySet())!!.contains(page.toString())
+    fun markIntroSeen(page: Int) {
+        val s = HashSet(prefs.getStringSet("intros_seen", emptySet())!!)
+        s.add(page.toString())
+        prefs.edit().putStringSet("intros_seen", s).apply()
+    }
+
     /** Search's Recent row puts the newest app on the right (nearest a right thumb). */
     var recentsRight: Boolean
         get() = bool("recents_right", false)
