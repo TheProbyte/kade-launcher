@@ -1100,6 +1100,8 @@ class SetupView(ctx: Context, private val store: Store, private val actions: Act
             if (!v) store.doubleTapLock = false else { store.doubleTapLock = true; actions.requestLock(report()) }
         }
         switchRow("Double-tap the dot for the last app", null, "recent previous switch", get = { store.doubleTapDot }, set = { store.doubleTapDot = it })
+        pillRow("Newest recent app", listOf("On the left", "On the right"), "recents search drawer order reverse direction",
+            sub = { "In search's Recent row" }, get = { if (store.recentsRight) 1 else 0 }, set = { store.recentsRight = it == 1 })
         group("FEEL")
         pillRow("Vibration", listOf("Off", "Light", "Strong"), "haptics buzz", get = { store.haptics.coerceIn(0, 2) }, set = { store.haptics = it })
         pillRow("Opening a ring", listOf("One buzz", "A ripple"), "haptics buzz vibration ripple category",

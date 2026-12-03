@@ -257,6 +257,11 @@ class Store(ctx: Context) {
         set(v) = setBool("contacts_declined", v)
 
     // Recently opened apps (newest first)
+    /** Search's Recent row puts the newest app on the right (nearest a right thumb). */
+    var recentsRight: Boolean
+        get() = bool("recents_right", false)
+        set(v) = setBool("recents_right", v)
+
     fun recents(): List<String> = (prefs.getString("recents", "") ?: "").split('\n').filter { it.isNotEmpty() }
     fun pushRecent(key: String) {
         val list = (listOf(key) + recents().filter { it != key }).take(12)
