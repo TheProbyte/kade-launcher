@@ -280,7 +280,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         undoPill.above = { widgetBar.coverBottom() }
         // The bar hops and changes height; the undo pill keeps just above it.
         widgetBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (undoPill.visibility == android.view.View.VISIBLE) undoPill.reposition() }
-        iconMenu = IconMenu(this, store)
+        iconMenu = IconMenu(this, store) { sheet.glassSource?.invoke() }
         root.addView(iconMenu, FrameLayout.LayoutParams(match, match))
         sheet.onAppMenu = { app, fromList -> openIconMenu(app, fromList) }
         root.addView(night, FrameLayout.LayoutParams(match, match))

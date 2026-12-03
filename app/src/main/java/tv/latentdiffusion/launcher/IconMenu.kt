@@ -15,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -83,7 +84,12 @@ object CustomIcons {
  * use a picture instead, and a few app actions. A card near the bottom, under your thumb.
  */
 @SuppressLint("ViewConstructor")
-class IconMenu(ctx: Context, private val store: Store) : FrameLayout(ctx) {
+class IconMenu(
+    ctx: Context,
+    private val store: Store,
+    /** The blurred backdrop, for the same frosted glass as search and the hold menu. */
+    private val glassSource: () -> Pair<Bitmap, Bitmap>?,
+) : FrameLayout(ctx) {
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -106,12 +112,7 @@ class IconMenu(ctx: Context, private val store: Store) : FrameLayout(ctx) {
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         card.orientation = LinearLayout.VERTICAL
-        card.background = GradientDrawable().apply {
-            setColor(Retro.withAlpha(Retro.SHEET, 0.98f))
-            cornerRadius = 28f * d
-            setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.12f))
-        }
-        card.setPadding(dp(22), dp(20), dp(22), dp(10))
+        card.setPadding(dp(22), dp(20), dp(22), dp(12))
         card.isClickable = true // taps on the card don't close it
 
         title.typeface = Fonts.display
@@ -154,23 +155,71 @@ class IconMenu(ctx: Context, private val store: Store) : FrameLayout(ctx) {
         this.app = app
         this.onStyle = onStyle
         title.text = app.label
+        applyLook()
         buildChips()
         rows.removeAllViews()
-        for ((text, act) in actions) rows.addView(row(text) { hide(); act() })
+        for ((i, pair) in actions.withIndex()) {
+            val (text, act) = pair
+            if (i > 0) rows.addView(View(context).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
+            rows.addView(row(text) { hide(); act() })
+        }
         isOpen = true
         visibility = VISIBLE
+        if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         scrim.alpha = 0f
-        scrim.animate().alpha(1f).setDuration(Motion.ms(180L)).start()
+        scrim.animate().alpha(1f).setDuration(Motion.ms(200L)).start()
+        // Springs up from the bottom like Bloom's other glass, a touch of overshoot, then the parts settle in.
         card.alpha = 0f
-        card.translationY = 40f * d
-        card.animate().alpha(1f).translationY(0f).setDuration(Motion.ms(260L)).setInterpolator(DecelerateInterpolator(2f)).start()
+        card.translationY = 36f * d
+        card.scaleX = 0.94f
+        card.scaleY = 0.94f
+        card.pivotY = card.height.toFloat().takeIf { it > 0f } ?: (300f * d)
+        card.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(0L)
+            .setDuration(Motion.ms(380L)).setInterpolator(OvershootInterpolator(1.15f)).start()
+        for (k in 0 until chips.childCount) {
+            val v = chips.getChildAt(k)
+            v.alpha = 0f; v.scaleX = 0.7f; v.scaleY = 0.7f
+            v.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(Motion.ms(60L + k * 35L))
+                .setDuration(Motion.ms(320L)).setInterpolator(OvershootInterpolator(1.6f)).start()
+        }
+        for (k in 0 until rows.childCount) {
+            val v = rows.getChildAt(k)
+            v.alpha = 0f; v.translationY = 8f * d
+            v.animate().alpha(1f).translationY(0f).setStartDelay(Motion.ms(120L + k * 22L))
+                .setDuration(Motion.ms(260L)).setInterpolator(DecelerateInterpolator(2f)).start()
+        }
     }
 
     fun hide() {
         if (!isOpen) return
         isOpen = false
-        scrim.animate().alpha(0f).setDuration(Motion.ms(160L)).start()
-        card.animate().alpha(0f).translationY(30f * d).setDuration(Motion.ms(180L)).withEndAction { if (!isOpen) visibility = GONE }.start()
+        scrim.animate().alpha(0f).setDuration(Motion.ms(180L)).start()
+        card.animate().alpha(0f).translationY(24f * d).scaleX(0.96f).scaleY(0.96f).setStartDelay(0L)
+            .setDuration(Motion.ms(200L)).setInterpolator(DecelerateInterpolator(1.5f))
+            .withEndAction { if (!isOpen) visibility = GONE }.start()
+    }
+
+    /** Frosted glass over the photo, like search and the hold menu (a plain card if there's no photo). */
+    private fun applyLook() {
+        val src = glassSource()
+        if (src != null) {
+            card.background = GlassDrawable(card, src.first, src.second, 28f * d, d).also { it.allCorners = true }
+            scrim.setBackgroundColor(Retro.withAlpha(Retro.BG, 0.28f))
+        } else {
+            card.background = GradientDrawable().apply {
+                setColor(Retro.withAlpha(Retro.SHEET, 0.98f))
+                cornerRadius = 28f * d
+                setStroke(dp(1).coerceAtLeast(1), Retro.withAlpha(Retro.INK, 0.12f))
+            }
+            scrim.setBackgroundColor(Retro.withAlpha(Retro.BG, 0.55f))
+        }
+        card.clipToOutline = true
+        card.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, 28f * d)
+            }
+        }
     }
 
     /** The app just changed (a new picture loaded): redraw the previews. */
@@ -213,8 +262,17 @@ class IconMenu(ctx: Context, private val store: Store) : FrameLayout(ctx) {
         t.typeface = Fonts.bodyMedium
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         t.setTextColor(if (text.startsWith("Delete")) Retro.RING[0] else Retro.INK)
-        t.setPadding(0, dp(13), 0, dp(13))
-        t.setOnClickListener { onTap() }
+        t.setPadding(dp(10), dp(13), dp(10), dp(13))
+        // A soft glass press, instead of nothing.
+        t.background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                setColor(Retro.withAlpha(Retro.INK, 0.09f)); cornerRadius = 12f * d
+            })
+        }
+        t.setOnClickListener {
+            if (store.haptics != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onTap()
+        }
         return t
     }
 

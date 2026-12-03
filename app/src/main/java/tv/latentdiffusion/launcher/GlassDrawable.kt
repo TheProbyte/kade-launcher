@@ -46,6 +46,9 @@ class GlassDrawable(
     /** Round the bottom corners instead of the top (a panel along the top of the screen). */
     var flipped = false
         set(v) { field = v; invalidateSelf() }
+    /** Round all four corners (a floating card rather than a sheet along an edge). */
+    var allCorners = false
+        set(v) { field = v; invalidateSelf() }
 
     override fun draw(c: Canvas) {
         val b = bounds
@@ -72,7 +75,7 @@ class GlassDrawable(
         val r = topRadius
         path.reset()
         rect.set(b)
-        path.addRoundRect(rect, if (flipped) floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r) else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
+        path.addRoundRect(rect, if (allCorners) floatArrayOf(r, r, r, r, r, r, r, r) else if (flipped) floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r) else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
         c.drawPath(path, glass)
         veil.color = Retro.withAlpha(Retro.BG, VEIL)
         c.drawPath(path, veil)
