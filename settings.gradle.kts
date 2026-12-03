@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "KadeLauncher"
+rootProject.name = "Pane"
 include(":app")

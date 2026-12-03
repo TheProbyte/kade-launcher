@@ -355,7 +355,7 @@ class Glucose(private val store: Store, private val onChange: () -> Unit) {
             c.readTimeout = 15000
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("Accept", "application/json")
-            c.setRequestProperty("User-Agent", "KadeLauncher")
+            c.setRequestProperty("User-Agent", "Pane")
             c.outputStream.use { it.write(json.toByteArray()) }
             val code = c.responseCode
             val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""

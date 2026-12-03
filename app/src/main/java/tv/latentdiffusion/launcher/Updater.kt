@@ -129,7 +129,7 @@ object Updater {
 
     private fun open(url: String): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.setRequestProperty("User-Agent", "KadeLauncher")
+        c.setRequestProperty("User-Agent", "Pane")
         c.setRequestProperty("Accept", "application/vnd.github+json, application/octet-stream")
         c.connectTimeout = 15000
         c.readTimeout = 30000

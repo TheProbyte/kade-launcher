@@ -142,7 +142,7 @@ object WebMeta {
         c.connectTimeout = 10000
         c.readTimeout = 10000
         c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) KadeLauncher")
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) Pane")
         return c
     }
 

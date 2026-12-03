@@ -1923,7 +1923,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/json")
-                .putExtra(Intent.EXTRA_TITLE, "bloom-backup.json"), REQ_EXPORT)
+                .putExtra(Intent.EXTRA_TITLE, "pane-backup.json"), REQ_EXPORT)
         } catch (e: Exception) {
             report("Couldn't open the file picker.")
         }
@@ -1945,7 +1945,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
         Thread {
             val msg = try {
                 val root = org.json.JSONObject()
-                    .put("app", "kade-launcher")
+                    .put("app", "pane")
                     .put("format", 1)
                     .put("savedAt", System.currentTimeMillis())
                     .put("prefs", prefsJson)
@@ -1968,7 +1968,7 @@ class MainActivity : Activity(), ArcView.Host, SetupView.Actions {
                 contentResolver.openInputStream(uri)?.use { org.json.JSONObject(it.readBytes().toString(Charsets.UTF_8)) }
             } catch (e: Exception) { null }
             val prefs = root?.optJSONObject("prefs")
-            if (root == null || prefs == null || root.optString("app") != "kade-launcher") {
+            if (root == null || prefs == null || root.optString("app") !in setOf("pane", "kade-launcher")) {
                 runOnUiThread { setup.setStatus("That file isn't a Pane backup.") }
                 return@Thread
             }

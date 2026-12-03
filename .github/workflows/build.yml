@@ -63,12 +63,12 @@ jobs:
           ./gradlew --no-daemon assembleRelease
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk KadeLauncher-0.1.${{ github.run_number }}.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Pane-0.1.${{ github.run_number }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KadeLauncher-0.1.${{ github.run_number }}
-          path: KadeLauncher-*.apk
+          name: Pane-0.1.${{ github.run_number }}
+          path: Pane-*.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -76,5 +76,5 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: Bloom 0.1.${{ github.run_number }}
           body: Tap the .apk below to download and install. It installs over the previous version and keeps your rings and slots.
-          files: KadeLauncher-*.apk
+          files: Pane-*.apk
           make_latest: "true"
